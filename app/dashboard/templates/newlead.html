@@ -1,0 +1,63 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}New lead{% endblock %}
+{% block crumbs %}<a href="{{ base }}/leads?tab=hot">Leads</a>{{ icon("chevron-right", "sm") }}<h1>New lead</h1>{% endblock %}
+{% block page %}
+{% if error %}<div class="alert" role="alert" style="margin-bottom:16px">{{ error }}</div>{% endif %}
+<form method="post" action="{{ base }}/new-lead" class="detail newlead">
+  <div class="detail-main">
+    <section class="panel">
+      <header class="panel-h"><h2>Customer</h2></header>
+      <div class="form pad">
+        <div class="two">
+          <label class="field"><span class="lbl">Name</span><input name="name" maxlength="60" value="{{ f.name }}" placeholder="e.g. Rashid"></label>
+          <label class="field"><span class="lbl">WhatsApp number</span><input name="phone" type="tel" inputmode="tel" required value="{{ f.phone }}" placeholder="98XXXXXXXX" autocomplete="off"></label>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <header class="panel-h"><h2>What do they need?</h2><span class="muted-d">Fill what they told you</span></header>
+      <div class="form pad">
+        <div class="two">
+          <label class="field"><span class="lbl">Car model</span><input name="models" maxlength="80" value="{{ f.models }}" placeholder="e.g. Swift, Baleno"></label>
+          <label class="field"><span class="lbl">Budget up to (₹ lakh)</span><input name="budget" inputmode="decimal" value="{{ f.budget }}" placeholder="e.g. 6.5"></label>
+        </div>
+        <div class="three">
+          <label class="field"><span class="lbl">Fuel</span>
+            <select name="fuel"><option value="">Any</option>{% for o in ("petrol", "diesel", "cng", "electric", "hybrid") %}<option value="{{ o }}"{% if f.fuel == o %} selected{% endif %}>{{ o | title }}</option>{% endfor %}</select></label>
+          <label class="field"><span class="lbl">Gearbox</span>
+            <select name="gearbox"><option value="">Any</option>{% for o in ("manual", "automatic") %}<option value="{{ o }}"{% if f.gearbox == o %} selected{% endif %}>{{ o | title }}</option>{% endfor %}</select></label>
+          <label class="field"><span class="lbl">Body type</span>
+            <select name="body_type"><option value="">Any</option>{% for o in ("hatchback", "sedan", "suv", "muv", "pickup") %}<option value="{{ o }}"{% if f.body_type == o %} selected{% endif %}>{{ o | upper if o in ("suv", "muv") else o | title }}</option>{% endfor %}</select></label>
+        </div>
+        <label class="field"><span class="lbl">Anything else (colour, km, owners)</span>
+          <textarea name="notes" rows="3" maxlength="300" placeholder="e.g. white colour, under 60,000 km">{{ f.notes }}</textarea></label>
+      </div>
+    </section>
+  </div>
+
+  <aside class="detail-side">
+    <section class="panel">
+      <header class="panel-h"><h2>WhatsApp alerts</h2></header>
+      <div class="form pad">
+        <label class="check">
+          <input type="checkbox" name="consent" value="1"{% if f.consent %} checked{% endif %}>
+          <span><b>The customer agreed</b> to get a WhatsApp message when a matching car arrives.</span>
+        </label>
+        <p class="muted-d" style="margin:0">Tick this only if they said yes to you. Not ticked: we ask them to reply YES on WhatsApp (works if they messaged us in the last 24 hours).</p>
+      </div>
+    </section>
+    {% if user.role == "admin" %}
+    <section class="panel">
+      <header class="panel-h"><h2>Showroom</h2></header>
+      <div class="form pad">
+        <label class="field"><span class="lbl">Which showroom is this customer for?</span>
+          <select name="showroom"><option value="">Not set</option>{% for r in rooms %}<option{% if f.showroom == r %} selected{% endif %}>{{ r }}</option>{% endfor %}</select></label>
+      </div>
+    </section>
+    {% endif %}
+    <button class="btn primary big" type="submit">{{ icon("plus") }}Save lead</button>
+  </aside>
+</form>
+{% endblock %}

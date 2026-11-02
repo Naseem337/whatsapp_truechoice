@@ -227,6 +227,64 @@ class Lead:
     updated_at: datetime | None = None
 
 
+Temperature = Literal["cold", "warm", "hot"]
+TEMPERATURES: tuple[Temperature, ...] = ("cold", "warm", "hot")
+
+
+@dataclass
+class Rating:
+    """How hot a customer is (user, 2026-10-31): cold = plain enquiry, warm = interested but not now,
+    hot = needs a car now or wants a salesman. `auto` ratings only ever go up; once a salesman sets
+    one by hand (`source="salesman"`) the bot leaves it alone."""
+
+    client_id: str
+    phone: str
+    created_at: datetime
+    temp: Temperature = "cold"
+    reason: str = ""
+    source: str = "auto"  # auto | salesman
+    showroom: str | None = None  # showroom of the car they asked about: the salesman who gets the lead
+    updated_at: datetime | None = None
+    updated_by: str | None = None  # salesman username when set by hand
+    # Dashboard work on the lead (user, 2026-10-31).
+    assigned_to: str | None = None  # salesman username; None = unassigned (any salesman may take it)
+    stage: str = "new"  # one of SALES_STAGES
+    follow_up_at: datetime | None = None  # when to call back
+    last_call_at: datetime | None = None
+
+
+SALES_STAGES: tuple[str, ...] = ("new", "contacted", "follow_up", "visit_booked", "sold", "lost")
+CLOSED_STAGES: frozenset[str] = frozenset({"sold", "lost"})
+
+
+@dataclass
+class StaffUser:
+    """A dashboard login. Salesmen see their showroom's leads; the admin sees everything.
+    The PIN is stored only as a salted hash."""
+
+    client_id: str
+    username: str
+    name: str
+    created_at: datetime
+    role: str = "salesman"  # salesman | admin
+    pin_hash: str = ""
+    showroom: str | None = None
+    active: bool = True
+
+
+@dataclass
+class LeadActivity:
+    """One line in a lead's history: a call, a note, a rating or stage change, an assignment."""
+
+    client_id: str
+    phone: str
+    kind: str  # call | note | rating | stage | assign | follow_up
+    by: str  # salesman username, or "bot"
+    created_at: datetime
+    text: str = ""
+    id: str = field(default_factory=new_id)
+
+
 @dataclass
 class Requirement:
     """A wishlist entry the alert engine matches new cars against."""

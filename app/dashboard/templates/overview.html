@@ -1,0 +1,92 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% from "_cards.html" import status %}
+{% set is_admin = user.role == "admin" %}
+{% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
+{% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}
+{% block actions %}<a class="btn" href="{{ base }}/leads?tab=hot">{{ icon("list") }}All leads</a><a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}New lead</a>{% if is_admin %}<a class="btn" href="{{ base }}/team">{{ icon("users") }}Team</a>{% endif %}{% endblock %}
+{% macro card(label, value, hint, link, tone="") -%}
+<a class="stat {{ tone }}" href="{{ link }}"><span class="l">{{ label }}</span><span class="v num">{{ value }}</span><span class="h">{{ hint }}</span></a>
+{%- endmacro %}
+{% block page %}
+<section class="stats" aria-label="Numbers">
+  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot") }}
+  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "") }}
+  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm") }}
+  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups") }}
+  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won") }}
+</section>
+
+<div class="grid-2">
+  <section class="panel">
+    <header class="panel-h"><h2>Needs attention</h2><a href="{{ base }}/leads?tab=followups">View all</a></header>
+    {% if data.attention %}
+    <ul class="rows">
+      {% for c in data.attention %}
+      <li><a class="row" href="{{ base }}/lead/{{ c.key }}">
+        <span class="avatar" style="--h: {{ c.name | hue }}">{{ c.name | initials }}</span>
+        <span class="row-t"><b>{{ c.name }}</b><small>{{ c.interest or c.reason or "New lead" }}</small></span>
+        <span class="row-r">{{ status(c) }}
+          {% if c.overdue %}<small class="late num">Overdue · {{ c.follow_up_at | day }}</small>
+          {% elif c.follow_up_at %}<small class="num">{{ c.follow_up_at | day }}</small>
+          {% else %}<small class="num">{{ ago(c.last_at) }}</small>{% endif %}</span>
+      </a></li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty slim"><div class="t">You are all caught up</div><div class="s">New hot leads and due follow-ups will show up here.</div></div>
+    {% endif %}
+  </section>
+
+  {% if is_admin %}
+  <section class="panel">
+    <header class="panel-h"><h2>Pipeline</h2><span class="muted-d">All leads, by stage</span></header>
+    {% set top = (data.stages | map(attribute=1) | max) or 1 %}
+    <ul class="bars">
+      {% for label, n, s in data.stages %}
+      <li><span class="bl">{{ label }}</span><span class="track"><i class="fill {{ s }}" style="width: {{ (n * 100 / top) | round(0) }}%"></i></span><span class="bn num">{{ n }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% else %}
+  <section class="panel">
+    <header class="panel-h"><h2>Your pipeline</h2><span class="muted-d">Open leads by rating</span></header>
+    {% set top = ([counts.hot, counts.warm, counts.cold] | max) or 1 %}
+    <ul class="bars">
+      {% for key, label in (("hot", "Hot"), ("warm", "Warm"), ("cold", "Cold")) %}
+      <li><span class="bl">{{ label }}</span><span class="track"><i class="fill {{ key }}" style="width: {{ (counts[key] * 100 / top) | round(0) }}%"></i></span><span class="bn num">{{ counts[key] }}</span></li>
+      {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+</div>
+
+{% if is_admin %}
+<div class="grid-2 wide-first">
+  <section class="panel">
+    <header class="panel-h"><h2>Team today</h2><a href="{{ base }}/team">Manage</a></header>
+    {% if data.team %}
+    <div class="scroll-x"><table class="mini">
+      <thead><tr><th>Salesman</th><th class="r">Calls today</th><th class="r">Last call</th></tr></thead>
+      <tbody>{% for t in data.team %}
+        <tr{% if not t.user.active %} class="off"{% endif %}>
+          <td><span class="who"><span class="avatar" style="--h: {{ t.user.name | hue }}">{{ t.user.name | initials }}</span><span class="who-t"><b>{{ t.user.name }}</b><small>{{ t.user.showroom }}</small></span></span></td>
+          <td class="r num">{{ t.called_today }}</td><td class="r num">{{ ago(t.last_at) if t.last_at else "—" }}</td>
+        </tr>{% endfor %}
+      </tbody></table></div>
+    {% else %}
+    <div class="empty slim"><div class="t">No salesmen yet</div><div class="s"><a href="{{ base }}/team">Add your first salesman</a> so they can sign in.</div></div>
+    {% endif %}
+  </section>
+  <section class="panel">
+    <header class="panel-h"><h2>Open leads by showroom</h2></header>
+    {% set top = (data.showrooms | map(attribute=1) | max) or 1 %}
+    <ul class="bars">
+      {% for room, n in data.showrooms %}
+      <li><span class="bl">{{ room }}</span><span class="track"><i class="fill brand" style="width: {{ (n * 100 / top) | round(0) }}%"></i></span><span class="bn num">{{ n }}</span></li>
+      {% else %}<li class="muted-d">No open leads.</li>{% endfor %}
+    </ul>
+  </section>
+</div>
+{% endif %}
+{% endblock %}

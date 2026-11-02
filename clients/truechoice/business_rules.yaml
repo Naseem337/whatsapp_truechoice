@@ -30,7 +30,7 @@ alerts:
 
 bot:
   auto_resume_hours: 24      # paused (handed-off) chats resume after this
-  history_messages: 10       # messages of history sent to the LLM (fewer = fewer tokens)
+  history_messages: 20       # messages of history sent to the LLM (more = better memory, more tokens)
 
 retention_days: 90           # messages/audio metadata older than this are deleted
 
@@ -59,6 +59,8 @@ speaking_style: >
   Respectful (use "ningal", never "nee"); always call the customer "sir" or "madam"
   ("sir" if you can't tell), never "chetta"/"chechi" or their name. No filler sounds like "aa", "athu", "um". Use common English car words as people say them
   (car, budget, EMI, test drive, automatic, diesel). Keep it short and natural.
+  Extra respectful and caring: polite words, thanks, make the customer feel valued; convince gently
+  with real stock facts that match what they asked for, never pressure. Speak calmly, never rushed.
 
 model_aliases:
   swift: [maruti swift, suzuki swift, swift dzire]

@@ -24,7 +24,9 @@ SPOKEN_INSTRUCTION = {
 It must sound like a real person chatting, NOT reading a notice:
 - Start straight with the point or with "സാർ,"/"മാഡം,". NEVER start with or use filler sounds or vague words like "ആ", "ഓ", "അത്", "ഏ", "ഉം", "അല്ലേ"; no hesitation, no thinking aloud. Speak clearly and confidently.
 - Casual spoken endings: "-ആ", "-ണ്", "ഉണ്ടേ", "നല്ലതാ", "കുറവാ", "ആണേ" (not "-ആണ്" stiffly; not "-ആകുന്നു", "-ലഭ്യമാണ്").
-- Short phrases, commas and "..." for small pauses; one thought at a time; contractions like "അതാ", "ഇതാ", "പോകാം".
+- Slow, calm delivery: short phrases, a comma or "..." after every thought so the voice pauses; one thought at a time; contractions like "അതാ", "ഇതാ", "പോകാം".
+- Very respectful and caring: "സാർ"/"മാഡം", "ദയവായി", "സന്തോഷം", "നിങ്ങൾക്ക് ഏറ്റവും നല്ലത് ഇതായിരിക്കും". Make the customer feel valued and happy; thank them when it fits.
+- Gently convince using ONLY the facts in the reply, as reasons that fit THEIR need: "ബജറ്റിൽ ഒതുങ്ങും", "ഒറ്റ ഓണർ", "km കുറവാ", "ഫാമിലിക്ക് സ്ഥലം ഉണ്ട്". Never add a fact, never pressure, never invent urgency.
 - Spoken words, never written ones: ഉണ്ട് (not ലഭ്യമാണ്), പറ്റും (not സാധിക്കും), വണ്ടി/കാർ (not വാഹനം), പിന്നെ (not കൂടാതെ), വിളിക്കും (not ബന്ധപ്പെടുന്നതാണ്), മൈലേജ് (not ഇന്ധനക്ഷമത), സർവീസ് ചെലവ് (not പരിപാലനച്ചെലവ്).
 - English words Keralites use, written in Malayalam script: മോഡൽ, കണ്ടീഷൻ, ടെസ്റ്റ് ഡ്രൈവ്, ബജറ്റ്, ഓണർ, ഓട്ടോമാറ്റിക്.
 - Always address the customer as the reply does ("സാർ" or "മാഡം"), at least once; never by name, never ചേട്ടാ/ചേച്ചി. Use നിങ്ങൾ, never നീ.
@@ -37,7 +39,8 @@ Rules:
 - Keep every price, year and km figure as digits exactly as in the reply (₹9,80,000, 2021, 42,000 km). Do not add any number that is not in the reply.
 - No lists, car ids, emoji, asterisks or links.
 Reply with the script only.""",
-    "en": """Rewrite the WhatsApp reply below as a short voice note, the way a friendly Kerala car salesman would say it out loud in simple Indian English: relaxed, natural pauses (commas, "..."), not formal, not a news reader.
+    "en": """Rewrite the WhatsApp reply below as a short voice note, the way a friendly, very respectful Kerala car salesman would say it out loud in simple Indian English: slow and calm, with a pause (comma, "...") after every thought, warm, not formal, not a news reader.
+Address the customer politely ("sir"/"madam", "please", "happy to help"), make them feel valued, and gently convince them using ONLY the facts in the reply as reasons that fit their need (budget, single owner, low km, space). Never add a fact, never pressure.
 Rules:
 - At most 3 short sentences, under 300 characters.
 - Mention only cars the reply names, at most 3, by brand, model and year.
@@ -64,6 +67,13 @@ DETAILS_NOTE = {
     "ml": _DETAILS_TAKE + "വിവരങ്ങൾ മെസ്സേജിൽ അയച്ചിട്ടുണ്ട്.",
     "en": _DETAILS_TAKE + "I've sent the details in the message.",
 }
+# A text customer also gets a personal voice note after the text when a salesman will call or a visit is
+# booked (user, 2026-10-31): the text already has the facts, so the voice only adds warmth and reassurance.
+EXTRA_NOTE = ("The customer wrote in TEXT and already received this reply as a text message. This voice note is an "
+              "extra personal touch from the salesman, NOT a repeat: 2 short sentences. Thank them warmly, "
+              "reassure them (a salesman will call them soon / we are happy to welcome them), and give ONE "
+              "gentle reason to feel good about it, using only a fact that is in the reply. Do not repeat the "
+              "whole reply, do not list cars or numbers, and do not say anything was sent in a message.")
 WHOLE_REPLY_NOTE = ("This voice note is the WHOLE reply (no text message is sent), so say everything important "
                     "in it, briefly. Don't say anything was sent in a message.")
 
@@ -87,13 +97,14 @@ def invented_words(spoken: str, reply_text: str) -> list[str]:
 
 
 def draft_spoken(llm: LLMProvider, reply_text: str, language: str, style: str = "",
-                 details_in_text: bool = False) -> str | None:
+                 details_in_text: bool = False, extra: bool = False) -> str | None:
     """LLM step: the digit version of the voice script, or None if the LLM failed.
 
     details_in_text: the car details also go out as text, so the voice only summarises;
     otherwise the voice note is the whole reply."""
     lang = speech_language(language)
-    instruction = SPOKEN_INSTRUCTION[lang] + "\n" + (DETAILS_NOTE[lang] if details_in_text else WHOLE_REPLY_NOTE)
+    note = EXTRA_NOTE if extra else DETAILS_NOTE[lang] if details_in_text else WHOLE_REPLY_NOTE
+    instruction = SPOKEN_INSTRUCTION[lang] + "\n" + note
     if style.strip():
         instruction += f"\nTone and dialect: {style.strip()}"
     try:

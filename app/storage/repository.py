@@ -21,11 +21,14 @@ from app.storage.models import (
     Enquiry,
     EnquiryStatus,
     Lead,
+    LeadActivity,
     LeadStatus,
     Message,
     PendingAction,
+    Rating,
     Requirement,
     RequirementStatus,
+    StaffUser,
 )
 
 
@@ -48,6 +51,32 @@ class Repository(Protocol):
         ...
 
     def list_paused_customers(self, client_id: str) -> list[Customer]: ...
+
+    # ------------------------------------------------------------------ hot / warm / cold ratings
+    def get_rating(self, client_id: str, phone: str) -> Rating | None: ...
+
+    def save_rating(self, rating: Rating) -> None:
+        """Insert or replace (one rating per customer)."""
+        ...
+
+    def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
+        """Most recently changed first; optionally only one temperature and/or showroom."""
+        ...
+
+    # ------------------------------------------------------------------ dashboard logins and lead history
+    def get_staff(self, client_id: str, username: str) -> StaffUser | None: ...
+
+    def save_staff(self, user: StaffUser) -> None:
+        """Insert or update (the username is the key)."""
+        ...
+
+    def list_staff(self, client_id: str, active_only: bool = True) -> list[StaffUser]: ...
+
+    def add_activity(self, activity: LeadActivity) -> None: ...
+
+    def list_activity(self, client_id: str, phone: str, limit: int = 50) -> list[LeadActivity]:
+        """Newest first."""
+        ...
 
     def set_consent(self, client_id: str, phone: str, *, source: ConsentSource,
                     recorded_by: str, at: datetime) -> None:

@@ -1,0 +1,49 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Team{% endblock %}
+{% block crumbs %}<span>Manage</span>{{ icon("chevron-right", "sm") }}<h1>Team</h1><span class="count-chip num">{{ rows | length }}</span>{% endblock %}
+{% block page %}
+{% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
+<div class="grid-2 wide-first">
+  <section class="panel">
+    <header class="panel-h"><h2>Salesmen</h2><span class="muted-d">Everyone sees all leads</span></header>
+    {% if rows %}
+    <ul class="rows">
+      {% for t in rows %}
+      <li class="person{% if not t.user.active %} off{% endif %}">
+        <span class="avatar" style="--h: {{ t.user.name | hue }}">{{ t.user.name | initials }}</span>
+        <span class="row-t"><b>{{ t.user.name }}{% if not t.user.active %} <span class="tag">Inactive</span>{% endif %}</b>
+          <small>{{ t.user.showroom }} · sign-in name <span class="num">{{ t.user.username }}</span></small>
+          <small class="num">{{ t.called_today }} call{{ "" if t.called_today == 1 else "s" }} today</small></span>
+        <span class="person-actions">
+          <details class="pop"><summary class="btn sm">{{ icon("key", "sm") }}New PIN</summary>
+            <form method="post" action="{{ base }}/team/{{ t.user.username }}/pin" class="pop-body">
+              <input name="pin" type="password" minlength="4" required placeholder="New PIN" autocomplete="new-password" aria-label="New PIN">
+              <button class="btn primary sm" type="submit">Save</button>
+            </form></details>
+          <form method="post" action="{{ base }}/team/{{ t.user.username }}/active">
+            <input type="hidden" name="active" value="{{ 0 if t.user.active else 1 }}">
+            <button class="btn sm" type="submit">{{ icon("power", "sm") }}{% if t.user.active %}Deactivate{% else %}Activate{% endif %}</button>
+          </form>
+        </span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <div class="empty slim"><div class="t">No salesmen yet</div><div class="s">Add one on the right. Each gets their own sign-in.</div></div>
+    {% endif %}
+  </section>
+
+  <section class="panel">
+    <header class="panel-h"><h2>Add a salesman</h2></header>
+    <form method="post" action="{{ base }}/team/add" class="form pad">
+      <label class="field"><span class="lbl">Full name</span><input name="name" required maxlength="60" placeholder="e.g. Anil Kumar"></label>
+      <label class="field"><span class="lbl">Sign-in name</span><input name="username" required maxlength="30" autocapitalize="none" spellcheck="false" placeholder="e.g. anil"></label>
+      <label class="field"><span class="lbl">Showroom</span>
+        <select name="showroom" required>{% for r in rooms %}<option>{{ r }}</option>{% endfor %}</select></label>
+      <label class="field"><span class="lbl">PIN (at least 4)</span><input name="pin" type="password" minlength="4" required autocomplete="new-password"></label>
+      <button class="btn primary" type="submit">{{ icon("plus") }}Add salesman</button>
+    </form>
+  </section>
+</div>
+{% endblock %}

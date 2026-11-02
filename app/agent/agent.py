@@ -16,6 +16,7 @@ from app.agent import prompts
 from app.agent.confirmation import resolve_pending
 from app.agent.prefetch import stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
+from app.leads.rating import update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import TOOL_SPECS, HandoffRequest, ToolContext, run_tool
 from app.core.client_config import ClientConfig
@@ -111,7 +112,7 @@ def plain_dashes(text: str) -> str:
     return text.translate(_ODD_DASHES)
 
 MAX_TOOL_ROUNDS = 5
-HISTORY_CHARS = 300
+HISTORY_CHARS = 400
 RECENT_CHARS = 1200  # the last two messages stay (nearly) whole: the customer is almost always answering them
 DATA_TOOLS = frozenset({"search_cars", "get_car_details", "emi_estimate"})
 MAX_REPLY_TOKENS = 700
@@ -128,6 +129,7 @@ class AgentReply:
     provider: str = ""
     saved: list[str] = field(default_factory=list)
     spoken_text: str | None = None  # set when a voice reply was requested and passed the checks
+    voice_extra: bool = False  # spoken_text is a personal add-on AFTER the full text reply (text customers)
     usage: dict[str, int] = field(default_factory=dict)  # AI calls and tokens spent on this turn
     photos: list[str] = field(default_factory=list)  # car ids: send their main photo after the reply
 
@@ -171,7 +173,7 @@ class Agent:
 
     def handle(self, phone: str, text: str, *, source: str = "text",
                message_id: str | None = None, want_voice: bool = False,
-               profile_name: str | None = None) -> AgentReply:
+               profile_name: str | None = None, extra_voice: bool = False) -> AgentReply:
         now = self.clock.now()
         cid = self.config.client_id
         if profile_name and not re.search(r"[A-Za-zഀ-ൿ]", profile_name):
@@ -232,12 +234,18 @@ class Agent:
         if stock and stock[1] and "search_cars" not in reply.tools_used:
             reply.tools_used.append("search_cars")  # the stock was searched in code: the car list goes out as usual
         reply.saved = list(ctx.saved)
+        update_rating(self.repo, cid, phone, now, text, reply.tools_used,
+                      reply.handoff.reason if reply.handoff else None, ctx.showroom)
         reply.photos = list(ctx.photos) if reply.guardrail in ("ok", "rewritten") else []
         if want_voice:
             spoken = self._spoken(reply, facts, meter)
             reply.spoken_text = spoken
             if invited and reply.spoken_text and mentions_sulaimani(reply.spoken_text):
                 reply.spoken_text = without_sulaimani(reply.spoken_text) or None
+        elif extra_voice and (reply.handoff or "save_enquiry" in reply.tools_used):
+            # Text customer, a salesman will call or a visit is booked: add a warm voice note after the text.
+            reply.spoken_text = self._spoken(reply, facts, meter, extra=True)
+            reply.voice_extra = reply.spoken_text is not None
         reply.usage = dict(meter.totals)
         day = ist_today(self.clock).isoformat()
         for name in TOKEN_COUNTERS:  # daily totals: python -m app.usage --client <id>
@@ -252,7 +260,7 @@ class Agent:
 
     # ------------------------------------------------------------------ internals
 
-    def _spoken(self, reply: AgentReply, facts: SourcedFacts, llm: LLMProvider) -> str | None:
+    def _spoken(self, reply: AgentReply, facts: SourcedFacts, llm: LLMProvider, extra: bool = False) -> str | None:
         """Voice-note script for the reply, or None to send text only.
 
         Apologies (AI down, "let me check with the team") stay text only: speaking them
@@ -262,7 +270,7 @@ class Agent:
         draft = None
         for _ in range(2):  # a script that invents a car or fact gets one more try
             draft = draft_spoken(llm, reply.text, reply.language, self.config.business_rules.speaking_style,
-                                 details_in_text=reply.has_car_details)
+                                 details_in_text=reply.has_car_details, extra=extra)
             if not draft:
                 return None
             invented = invented_words(draft, reply.text)

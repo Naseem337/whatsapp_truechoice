@@ -18,7 +18,8 @@ from app.core.clock import Clock
 from app.core.phone import mask_phone
 from app.leads.parse import extract_requirement, is_lead_command, split_lead_command
 from app.providers.llm import LLMProvider
-from app.storage.models import OPEN_LEAD_STATUSES, Customer, Lead, LeadRequirement, Message
+from app.leads.rating import rate_yard_visitor
+from app.storage.models import OPEN_LEAD_STATUSES, Customer, Lead, LeadActivity, LeadRequirement, Message
 from app.storage.repository import Repository
 from app.whatsapp.client import WhatsAppClient, WhatsAppError
 
@@ -113,12 +114,76 @@ class LeadService:
         else:
             lead = Lead(cid, phone, now, expires, staff_phone, requirement, name=name)
             self.repo.create_lead(lead)
+            rate_yard_visitor(self.repo, cid, phone, now)  # interested but not now = warm
             verb = "Saved new lead"
         summary = requirement.summary()
         line = f"✅ {verb} for {phone}{f' ({lead.name})' if lead.name else ''}: {summary}."
         if lead.status == "active":
             return f"{line} The customer already said YES, so alerts stay on."
         return f"{line} {self._ask_consent(lead, customer, summary)}"
+
+    # ------------------------------------------------------------------ salesman: dashboard "New lead" form
+
+    def _canonical_model(self, text: str) -> str:
+        wanted = text.strip().lower()
+        for canonical, aliases in self.config.business_rules.model_aliases.items():
+            if wanted == canonical.lower() or wanted in (a.lower() for a in aliases):
+                return canonical
+        return text.strip().title()
+
+    def create_from_form(self, *, username: str, name: str, phone_raw: str, models_text: str, budget_lakh: str,
+                         fuel: str, gearbox: str, body_type: str, notes: str, consent: bool,
+                         showroom: str | None) -> str:
+        """A salesman adds a lead from the dashboard. Returns a message for them; raises ValueError (safe text)
+        when nothing was saved. consent=True means the customer agreed in person: alerts start at once.
+        Otherwise the customer gets the usual YES request (only possible inside their 24 h window)."""
+        from app.core.phone import InvalidPhone, normalize_phone
+        from app.leads.rating import update_rating
+
+        try:
+            phone = normalize_phone(phone_raw)
+        except InvalidPhone as exc:
+            raise ValueError("That phone number does not look right. Use the 10-digit mobile number.") from exc
+        budget = None
+        if budget_lakh.strip():
+            try:
+                budget = int(float(budget_lakh.strip().replace(",", "")) * 100_000)
+            except ValueError as exc:
+                raise ValueError("Budget should be a number of lakhs, like 6 or 7.5.") from exc
+            if not 50_000 <= budget <= 100_000_000:
+                raise ValueError("Budget looks wrong. Enter it in lakhs, like 6 or 7.5.")
+        models = [self._canonical_model(m) for m in models_text.replace("/", ",").split(",") if m.strip()][:5]
+        requirement = LeadRequirement(budget_max=budget, models=models, body_type=body_type or None, fuel=fuel or None,
+                                      gearbox=gearbox or None, notes=notes.strip()[:300] or None)
+        if requirement.is_empty():
+            raise ValueError("Tell us what they need: a model, budget, fuel, gearbox or body type.")
+
+        now, cid = self.clock.now(), self.config.client_id
+        customer = self.repo.get_customer(cid, phone)
+        if customer and customer.opted_out and not consent:
+            raise ValueError("This customer opted out of WhatsApp alerts. Tick the box only if they agreed again in person.")
+        name = name.strip()[:60] or None
+        existing = self.repo.find_open_lead(cid, phone)
+        expires = now + timedelta(days=self.config.leads.expiry_days)
+        if existing:
+            existing.requirement, existing.expires_at, existing.updated_at = requirement, expires, now
+            existing.name = name or existing.name
+            lead, verb = existing, "Updated the lead"
+        else:
+            lead, verb = Lead(cid, phone, now, expires, username, requirement, name=name, source="dashboard"), "Lead saved"
+        if consent:
+            self.repo.set_consent(cid, phone, source="dashboard", recorded_by=username, at=now)
+            lead.status, lead.consent_at = "active", now
+        if existing:
+            self.repo.update_lead(lead)
+        else:
+            self.repo.create_lead(lead)
+        update_rating(self.repo, cid, phone, now, "", ["save_requirement"], None, showroom)
+        self.repo.add_activity(LeadActivity(cid, phone, "note", username, now,
+                                            f"Lead added from the dashboard: {requirement.summary()}"))
+        if consent:
+            return f"{verb}. It is in the shared lead list, and the customer gets a WhatsApp when a matching car arrives."
+        return f"{verb}. {self._ask_consent(lead, customer, requirement.summary())}"
 
     def _ask_consent(self, lead: Lead, customer: Customer | None, summary: str) -> str:
         now = self.clock.now()

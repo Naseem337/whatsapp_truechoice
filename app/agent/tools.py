@@ -42,6 +42,7 @@ class ToolContext:
     handoff: HandoffRequest | None = None
     saved: list[str] = field(default_factory=list)  # e.g. ["enquiry:<id>"], for logs/tests
     photos: list[str] = field(default_factory=list)  # car ids whose main photo the router sends
+    showroom: str | None = None  # showroom of the car shown this turn: decides which salesman gets the lead
     enforce_language: bool = True  # check the reply is in `language` (off for a new customer's "Hi")
 
 
@@ -186,6 +187,8 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         limit=SEARCH_LIMIT,
     )
     cars = ctx.inventory.search_cars(query)
+    if cars and cars[0].location:
+        ctx.showroom = cars[0].location
     # One line per car instead of a JSON object each: same facts, about a third of the tokens.
     return ToolResult(_dump({"count": len(cars), "cars": [c.to_line() for c in cars]}))
 
@@ -196,6 +199,8 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if car is None:
         return ToolResult(_dump({"error": f"no car with id {car_id or '(missing)'}"}), is_error=True)
     details = car.to_summary()
+    if car.location:
+        ctx.showroom = car.location  # the car they ask about is more specific than a search result
     if not car.is_available:
         why = {"booked": "already booked by another customer", "sold": "sold",
                "coming_soon": "not ready for sale yet (under inspection); it may be available soon"}

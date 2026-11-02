@@ -21,7 +21,10 @@ from app.storage.models import (
     LeadStatus,
     Message,
     PendingAction,
+    LeadActivity,
+    Rating,
     Requirement,
+    StaffUser,
     RequirementStatus,
 )
 from app.storage.repository import NotFound
@@ -83,6 +86,44 @@ CREATE TABLE IF NOT EXISTS enquiries (
     PRIMARY KEY (client_id, id)
 );
 CREATE INDEX IF NOT EXISTS enquiries_by_client_date ON enquiries (client_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS ratings (
+    client_id TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    temp TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    source TEXT NOT NULL,
+    showroom TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT,
+    updated_by TEXT,
+    assigned_to TEXT,
+    stage TEXT NOT NULL DEFAULT 'new',
+    follow_up_at TEXT,
+    last_call_at TEXT,
+    PRIMARY KEY (client_id, phone)
+);
+CREATE TABLE IF NOT EXISTS staff_users (
+    client_id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    pin_hash TEXT NOT NULL,
+    showroom TEXT,
+    active INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, username)
+);
+CREATE TABLE IF NOT EXISTS lead_activity (
+    client_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    phone TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    by TEXT NOT NULL,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, id)
+);
+CREATE INDEX IF NOT EXISTS lead_activity_by_phone ON lead_activity (client_id, phone, created_at DESC);
 CREATE TABLE IF NOT EXISTS leads (
     client_id TEXT NOT NULL,
     id TEXT NOT NULL,
@@ -191,6 +232,7 @@ class SQLiteRepository:
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._migrate_old_leads_table()
         self._connection.executescript(_SCHEMA)
+        self._migrate_ratings_table()
         self._connection.commit()
 
     def _migrate_old_leads_table(self) -> None:
@@ -203,6 +245,15 @@ class SQLiteRepository:
             self._connection.execute("ALTER TABLE leads RENAME TO enquiries")
             self._connection.execute("DROP INDEX IF EXISTS leads_by_client_date")
             self._connection.commit()
+
+    def _migrate_ratings_table(self) -> None:
+        """Ratings made before the dashboard (2026-10-31) lack the sales-work columns."""
+        columns = {row[1] for row in self._connection.execute("PRAGMA table_info(ratings)")}
+        for name, ddl in (("assigned_to", "TEXT"), ("stage", "TEXT NOT NULL DEFAULT 'new'"),
+                          ("follow_up_at", "TEXT"), ("last_call_at", "TEXT")):
+            if name not in columns:
+                self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
+        self._connection.commit()
 
     def close(self) -> None:
         with self._lock:
@@ -656,8 +707,93 @@ class SQLiteRepository:
         )
         return cursor.rowcount == 1
 
+    @staticmethod
+    def _rating(row: sqlite3.Row) -> Rating:
+        return Rating(
+            client_id=row["client_id"], phone=row["phone"], created_at=_read_dt(row["created_at"]),
+            temp=row["temp"], reason=row["reason"], source=row["source"], showroom=row["showroom"],
+            updated_at=_read_dt(row["updated_at"]), updated_by=row["updated_by"],
+            assigned_to=row["assigned_to"], stage=row["stage"], follow_up_at=_read_dt(row["follow_up_at"]),
+            last_call_at=_read_dt(row["last_call_at"]),
+        )
+
+    def get_rating(self, client_id: str, phone: str) -> Rating | None:
+        row = self._one("SELECT * FROM ratings WHERE client_id=? AND phone=?", (client_id, phone))
+        return self._rating(row) if row else None
+
+    def save_rating(self, rating: Rating) -> None:
+        self._execute(
+            """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
+                                    updated_by, assigned_to, stage, follow_up_at, last_call_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (client_id, phone) DO UPDATE SET
+              temp=excluded.temp, reason=excluded.reason, source=excluded.source,
+              showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
+              assigned_to=excluded.assigned_to, stage=excluded.stage, follow_up_at=excluded.follow_up_at,
+              last_call_at=excluded.last_call_at""",
+            (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
+             _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
+             rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at)),
+        )
+
+    def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
+        sql, values = "SELECT * FROM ratings WHERE client_id=?", [client_id]
+        if temp:
+            sql, values = sql + " AND temp=?", values + [temp]
+        if showroom:
+            sql, values = sql + " AND showroom=?", values + [showroom]
+        with self._lock:
+            rows = self._connection.execute(
+                sql + " ORDER BY COALESCE(updated_at, created_at) DESC", values).fetchall()
+        return [self._rating(row) for row in rows]
+
+    # ---- dashboard logins and lead history
+
+    @staticmethod
+    def _staff(row: sqlite3.Row) -> StaffUser:
+        return StaffUser(client_id=row["client_id"], username=row["username"], name=row["name"],
+                         created_at=_read_dt(row["created_at"]), role=row["role"], pin_hash=row["pin_hash"],
+                         showroom=row["showroom"], active=bool(row["active"]))
+
+    def get_staff(self, client_id: str, username: str) -> StaffUser | None:
+        row = self._one("SELECT * FROM staff_users WHERE client_id=? AND username=?", (client_id, username))
+        return self._staff(row) if row else None
+
+    def save_staff(self, user: StaffUser) -> None:
+        self._execute(
+            """INSERT INTO staff_users (client_id, username, name, role, pin_hash, showroom, active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (client_id, username) DO UPDATE SET
+              name=excluded.name, role=excluded.role, pin_hash=excluded.pin_hash,
+              showroom=excluded.showroom, active=excluded.active""",
+            (user.client_id, user.username, user.name, user.role, user.pin_hash, user.showroom,
+             int(user.active), _dt(user.created_at)),
+        )
+
+    def list_staff(self, client_id: str, active_only: bool = True) -> list[StaffUser]:
+        sql = "SELECT * FROM staff_users WHERE client_id=?" + (" AND active=1" if active_only else "")
+        with self._lock:
+            rows = self._connection.execute(sql + " ORDER BY name", (client_id,)).fetchall()
+        return [self._staff(row) for row in rows]
+
+    def add_activity(self, activity: LeadActivity) -> None:
+        self._execute(
+            "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (activity.client_id, activity.id, activity.phone, activity.kind, activity.by, activity.text,
+             _dt(activity.created_at)),
+        )
+
+    def list_activity(self, client_id: str, phone: str, limit: int = 50) -> list[LeadActivity]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM lead_activity WHERE client_id=? AND phone=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (client_id, phone, limit)).fetchall()
+        return [LeadActivity(client_id=r["client_id"], phone=r["phone"], kind=r["kind"], by=r["by"],
+                             created_at=_read_dt(r["created_at"]), text=r["text"], id=r["id"]) for r in rows]
+
     def delete_customer_data(self, client_id: str, phone: str) -> DeletionReport:
-        tables = ("messages", "pending_actions", "enquiries", "leads", "requirements", "alerts", "customers")
+        tables = ("messages", "pending_actions", "enquiries", "leads", "requirements", "alerts", "ratings",
+                  "lead_activity", "customers")
         counts: dict[str, int] = {}
         with self._lock:
             for table in tables:

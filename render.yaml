@@ -1,0 +1,23 @@
+# Render blueprint: the bot + dashboard as one always-on Docker service with a persistent disk for SQLite.
+# The free plan sleeps and wipes its disk, so a paid plan (Starter) with a disk is needed for real customers.
+# Secrets (API keys, Meta token, passwords) are NOT here: add them in the Render dashboard
+# (Environment > "Add from .env", using data/railway.env made by scripts/railway_env.py).
+services:
+  - type: web
+    name: whatsapp-truechoice
+    runtime: docker
+    plan: starter
+    region: singapore
+    healthCheckPath: /health
+    autoDeploy: true
+    disk:
+      name: data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: SQLITE_PATH
+        value: /data/app.sqlite3
+      - key: ALERTS_EVERY_MINUTES
+        value: "60"
+      - key: SESSION_SECRET
+        generateValue: true

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}Sign in{% endblock %}
+{% block body %}
+<main class="center">
+  <div class="sheet">
+    <div class="brand-lg">
+      {% if logo_url %}<img src="{{ logo_url }}" alt="{{ shop }}" style="height:40px">{% else %}<span class="mark" aria-hidden="true">{{ shop[:1] }}</span>{% endif %}
+      <div><div class="bigtitle">Welcome back</div><div class="muted">Sign in to {{ shop }} leads</div></div>
+    </div>
+    <form method="post" action="{{ base }}/login" class="form">
+      {% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+      <label class="field"><span class="lbl">Name</span>
+        <input type="text" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required autofocus placeholder="e.g. anil">
+      </label>
+      <label class="field"><span class="lbl">PIN or password</span>
+        <input type="password" name="pin" autocomplete="current-password" required>
+      </label>
+      <button class="btn primary" type="submit">Sign in</button>
+    </form>
+  </div>
+</main>
+{% endblock %}

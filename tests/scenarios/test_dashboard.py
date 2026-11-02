@@ -1,0 +1,211 @@
+"""The leads dashboard end to end: login, who sees what, calling, saving the outcome (PLAN Step 12b)."""
+
+from __future__ import annotations
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.client_config import load_client_config
+from urllib.parse import unquote
+
+from app.dashboard import routes
+from app.dashboard.auth import hash_pin, verify_pin
+from app.dashboard.service import DashboardService
+from app.leads.rating import update_rating
+from app.main import create_app
+from app.runtime import Runtime
+from app.settings import SecretNotFound, get_settings
+from app.storage.models import StaffUser
+from app.storage.sqlite_repo import SQLiteRepository
+
+CID = "truechoice"
+BASE = f"/d/{CID}"
+HOT_PHONE = "+919847012345"
+FREE_PHONE = "+919847000001"
+
+
+class Secrets:
+    def get(self, name: str) -> str:
+        if name == "truechoice/dashboard_password":
+            return "boss-pass"
+        if "whatsapp" in name:
+            return "test-token"
+        raise SecretNotFound(name)
+
+
+@pytest.fixture
+def env(monkeypatch, clients_dir, tmp_path, clock):
+    monkeypatch.setenv("TRUECHOICE_STAFF_NUMBERS", "")
+    config = load_client_config(CID, clients_dir)
+    repo = SQLiteRepository(tmp_path / "dash.db")
+    for username, name, showroom in (("anil", "Anil", "Pattambi"), ("ben", "Ben", "Cochin")):
+        repo.save_staff(StaffUser(CID, username, name, clock.now(), pin_hash=hash_pin("4821"), showroom=showroom))
+    now = clock.now()
+    update_rating(repo, CID, HOT_PHONE, now, "salesman vilikkamo", ["handoff_to_human"], "customer request", "Pattambi")
+    update_rating(repo, CID, FREE_PHONE, now, "swift undo", ["search_cars"])  # no showroom: unassigned
+    routes._throttle._failures.clear()  # the lock-out list is process-wide
+    client = TestClient(create_app(Runtime({CID: config}, repo, Secrets(), clock)), follow_redirects=False)
+    service = DashboardService(config, repo, clock, get_settings().session_secret)
+    yield client, repo, service
+    repo.close()
+
+
+def sign_in(client: TestClient, username: str = "anil", pin: str = "4821"):
+    client.cookies.clear()  # a new person on the same test browser
+    return client.post(f"{BASE}/login", data={"username": username, "pin": pin})
+
+
+def test_pin_hash_roundtrip() -> None:
+    stored = hash_pin("4821")
+    assert verify_pin("4821", stored) and not verify_pin("0000", stored) and "4821" not in stored
+
+
+def test_leads_are_not_assigned(env) -> None:
+    _, repo, _ = env
+    assert repo.get_rating(CID, HOT_PHONE).assigned_to is None  # shared: nobody owns a lead
+    assert repo.get_rating(CID, HOT_PHONE).showroom == "Pattambi"
+
+
+def test_login_required_and_wrong_pin(env) -> None:
+    client, _, _ = env
+    assert client.get(f"{BASE}/").headers["location"] == f"{BASE}/login"
+    assert "Wrong name or PIN" in sign_in(client, pin="0000").text
+    assert sign_in(client).status_code == 303
+    assert client.get(f"{BASE}/?tab=hot").status_code == 200
+
+
+def test_lockout_after_five_wrong_pins(env) -> None:
+    client, _, _ = env
+    for _ in range(5):
+        sign_in(client, "ben", "bad")
+    assert "Too many" in sign_in(client, "ben", "4821").text  # even the right PIN is refused while locked
+
+
+def test_everyone_sees_every_lead_but_salesmen_see_masked_numbers(env) -> None:
+    client, _, service = env
+    sign_in(client)
+    page = client.get(f"{BASE}/?tab=hot").text
+    assert "Wants to talk to a salesman" in page and HOT_PHONE not in page and "+91" in page  # masked
+    assert FREE_PHONE[-4:] in client.get(f"{BASE}/?tab=cold").text
+    sign_in(client, "ben")  # a different showroom still sees and opens the same lead
+    assert "Wants to talk to a salesman" in client.get(f"{BASE}/?tab=hot").text
+    assert client.get(f"{BASE}/lead/{service.key(HOT_PHONE)}").status_code == 200
+
+
+def test_anyone_can_call_any_lead_and_the_call_is_logged(env) -> None:
+    client, repo, service = env
+    key = service.key(HOT_PHONE)
+    sign_in(client, "ben")
+    page = client.get(f"{BASE}/lead/{key}").text
+    assert "Call now" in page and HOT_PHONE not in page
+    called = client.post(f"{BASE}/lead/{key}/call")
+    assert f"tel:{HOT_PHONE}" in called.text
+    assert repo.get_rating(CID, HOT_PHONE).stage == "contacted" and repo.get_rating(CID, HOT_PHONE).last_call_at
+    last = repo.list_activity(CID, HOT_PHONE)[0]
+    assert (last.kind, last.by) == ("call", "ben")
+    sign_in(client, "anil")
+    assert "Ben" in client.get(f"{BASE}/lead/{key}").text  # who called last, so nobody calls twice
+    free = client.post(f"{BASE}/lead/{service.key(FREE_PHONE)}/call")
+    assert f"tel:{FREE_PHONE}" in free.text
+
+
+def test_salesman_changes_rating_stage_followup_and_comment(env) -> None:
+    client, repo, service = env
+    key = service.key(HOT_PHONE)
+    sign_in(client)
+    done = client.post(f"{BASE}/lead/{key}/update", data={
+        "temp": "warm", "stage": "follow_up", "follow_up": "2026-10-20", "comment": "Will decide after Onam bonus"})
+    assert done.status_code == 303
+    rating = repo.get_rating(CID, HOT_PHONE)
+    assert (rating.temp, rating.source, rating.updated_by, rating.stage) == ("warm", "salesman", "anil", "follow_up")
+    assert rating.follow_up_at is not None
+    kinds = {a.kind: a.text for a in repo.list_activity(CID, HOT_PHONE)}
+    assert kinds["rating"] == "Hot → Warm" and "Onam" in kinds["note"] and kinds["stage"].endswith("Follow-up")
+    # the bot never undoes the salesman's choice
+    update_rating(repo, CID, HOT_PHONE, service.clock.now(), "innu venam", ["handoff_to_human"], "customer request")
+    assert repo.get_rating(CID, HOT_PHONE).temp == "warm"
+    # shows up in Follow-ups once due (16 Oct clock, due 20 Oct = not yet); back it up to today
+    client.post(f"{BASE}/lead/{key}/update", data={"follow_up": "2026-10-16"})
+    assert "Wants to talk to a salesman" in client.get(f"{BASE}/?tab=followups").text
+    client.post(f"{BASE}/lead/{key}/update", data={"stage": "sold"})
+    assert "Wants to talk to a salesman" in client.get(f"{BASE}/?tab=closed").text
+    assert repo.get_rating(CID, HOT_PHONE).follow_up_at is None
+
+
+def test_admin_sees_full_numbers(env) -> None:
+    client, _, _ = env
+    assert "Wrong name or PIN" in sign_in(client, "admin", "nope").text
+    sign_in(client, "admin", "boss-pass")
+    assert FREE_PHONE in client.get(f"{BASE}/?tab=cold").text
+
+
+def test_deactivated_salesman_is_signed_out(env) -> None:
+    client, repo, _ = env
+    sign_in(client)
+    user = repo.get_staff(CID, "anil")
+    user.active = False
+    repo.save_staff(user)
+    assert client.get(f"{BASE}/").headers["location"] == f"{BASE}/login"
+
+
+def test_pwa_files(env) -> None:
+    client, _, _ = env
+    manifest = client.get(f"{BASE}/manifest.webmanifest").json()
+    assert manifest["display"] == "standalone" and manifest["start_url"] == f"{BASE}/"
+    sw = client.get(f"{BASE}/sw.js")
+    assert f'"{BASE}"' in sw.text and "__BASE__" not in sw.text
+    assert client.get("/dash-static/icon-192.png").content[:4] == b"\x89PNG"
+    assert client.get("/dash-static/app.css").status_code == 200
+
+
+def test_home_pages_for_salesman_and_manager(env) -> None:
+    client, repo, _ = env
+    sign_in(client)
+    mine = client.get(f"{BASE}/").text
+    assert "My day" in mine and "Needs attention" in mine and "Team today" not in mine
+    assert client.get(f"{BASE}/team").status_code == 404  # manager only
+    sign_in(client, "admin", "boss-pass")
+    page = client.get(f"{BASE}/").text
+    assert "Overview" in page and "Team today" in page and "Pipeline" in page and "Anil" in page
+    assert "Calls today" in page
+
+
+def test_manager_manages_the_team(env) -> None:
+    client, repo, _ = env
+    sign_in(client, "admin", "boss-pass")
+    client.post(f"{BASE}/team/add", data={"name": "Cara", "username": "cara", "pin": "9911", "showroom": "Cochin"})
+    assert repo.get_staff(CID, "cara").showroom == "Cochin"
+    assert "at least 4" in unquote(client.post(f"{BASE}/team/add", data={
+        "name": "Dev", "username": "dev", "pin": "1", "showroom": "Cochin"}).headers["location"])
+    client.post(f"{BASE}/team/cara/active", data={"active": "0"})
+    assert not repo.get_staff(CID, "cara").active
+    client.post(f"{BASE}/team/ben/pin", data={"pin": "7777"})
+    assert sign_in(client, "ben", "7777").status_code == 303
+    # a salesman cannot use the manager actions
+    client.post(f"{BASE}/team/add", data={"name": "X", "username": "xx", "pin": "1234", "showroom": "Cochin"})
+    assert repo.get_staff(CID, "xx") is None
+
+
+def test_salesman_adds_a_lead_with_consent(env) -> None:
+    client, repo, service = env
+    sign_in(client)
+    assert client.get(f"{BASE}/new-lead").status_code == 200
+    done = client.post(f"{BASE}/new-lead", data={
+        "name": "Rashid", "phone": "98470 55512", "models": "swift", "budget": "6.5", "fuel": "petrol", "consent": "1"})
+    assert done.status_code == 303 and "/lead/" in done.headers["location"]
+    lead = repo.find_open_lead(CID, "+919847055512")
+    assert lead.status == "active" and lead.requirement.budget_max == 650_000 and lead.requirement.fuel == "petrol"
+    assert lead.requirement.models and repo.get_customer(CID, "+919847055512").consent
+    rating = repo.get_rating(CID, "+919847055512")
+    assert rating.assigned_to is None and rating.temp == "warm" and rating.showroom == "Pattambi"
+    assert client.get(done.headers["location"]).status_code == 200
+
+
+def test_new_lead_needs_phone_and_a_need(env) -> None:
+    client, repo, _ = env
+    sign_in(client)
+    bad = client.post(f"{BASE}/new-lead", data={"name": "X", "phone": "123", "models": "swift"})
+    assert bad.status_code == 422 and "phone number" in bad.text
+    empty = client.post(f"{BASE}/new-lead", data={"name": "X", "phone": "9847055513"})
+    assert empty.status_code == 422 and "what they need" in empty.text
+    assert repo.find_open_lead(CID, "+919847055513") is None

@@ -23,7 +23,7 @@ from app.conversation.photos import PhotoSender
 from app.conversation.voice_out import VoiceOut
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock
-from app.core.language import classify_confirmation, is_emoji_only, is_opt_in, is_opt_out
+from app.core.language import classify_confirmation, is_closer, is_emoji_only, is_opt_in, is_opt_out
 from app.core.phone import mask_phone
 from app.handoff.handoff import HandoffService
 from app.handoff.staff_commands import StaffCommands
@@ -94,6 +94,11 @@ class MessageRouter:
             # A reaction, sticker or lone emoji needs no answer (user, 2026-10-21): keep a record, say nothing.
             self.repo.add_message(Message(cid, phone, "in", msg.text or f"[{msg.type}]", now, id=msg.id))
             return "ignored"
+        if msg.is_text and is_closer(msg.text) and not self.repo.get_pending_action(cid, phone) \
+                and not self._we_asked_something(cid, phone):
+            # "ok" / "thanks" after our answer just ends the chat (user, 2026-10-31): no bot-like reply.
+            self.repo.add_message(Message(cid, phone, "in", msg.text, now, id=msg.id))
+            return "ignored"
         if msg.is_text and (outcome := self._keywords(customer, msg.text, msg.id, now, "text")):
             return outcome
         if customer.bot_paused and not (self.handoff and self.handoff.resume_if_due(customer, now)):
@@ -127,8 +132,10 @@ class MessageRouter:
 
         voice_out = self._voice_out()
         want_voice = bool(voice_out and voice_out.wants_voice(source, text))
+        extra_voice = bool(voice_out and not want_voice and self.config.voice.policy != "never"
+                           and self.config.voice.salesman_voice)
         reply = self._agent().handle(phone, text, source=source, message_id=msg.id, want_voice=want_voice,
-                                     profile_name=msg.profile_name)
+                                     profile_name=msg.profile_name, extra_voice=extra_voice)
         if reply.handoff:
             if self.handoff:
                 self.handoff.handle(customer, reply.handoff, msg.profile_name)
@@ -143,10 +150,23 @@ class MessageRouter:
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
         return outcome
 
+    def _we_asked_something(self, cid: str, phone: str) -> bool:
+        """Did our last message end with a question? Then a short 'ok' is an answer, not a goodbye."""
+        last = self.repo.list_messages(cid, phone, limit=1)
+        if not last or last[-1].direction != "out":
+            return True  # no recent message from us to close: let the agent handle it
+        return "?" in last[-1].text[-160:]
+
     def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> Outcome:
         """Text in → text out. Voice in → voice out, never the same words again as text (user rule,
         2026-10-20); only the car details (list, prices, EMI figures) follow as text to read. If the
         voice note fails, the full text goes instead, so the customer always gets an answer."""
+        if voice_out and reply.spoken_text and reply.voice_extra:
+            # Text customer: the full text goes first, then a short warm voice note on top (never instead).
+            if not self._send(phone, reply.text, store=False):
+                return "send_failed"
+            voice_out.send(phone, reply.spoken_text, reply.language)  # a failed add-on is fine: the text went
+            return "replied"
         details = car_details_text(reply.text) if reply.has_car_details else ""
         if voice_out and reply.spoken_text:
             # Cars: the list goes FIRST as text, then a short voice note that names the cars and

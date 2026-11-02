@@ -1,0 +1,31 @@
+{% from "_icons.html" import icon, empty_art %}
+{% set stage_names = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked", "sold": "Sold", "lost": "Lost"} %}
+
+{#- A rating or outcome as a soft "indicator" pill, as in Frappe. -#}
+{% macro status(c) -%}
+{% if c.stage in ("sold", "lost") %}<span class="pill {{ c.stage }}">{{ stage_names[c.stage] }}</span>{% else %}<span class="pill {{ c.temp }}"><i></i>{{ c.temp | title }}</span>{% endif %}
+{%- endmacro %}
+
+{#- One lead in the inbox list, like a conversation: avatar, name, time, last message, then rating and showroom. -#}
+{% macro conv_row(c, ago, selected="") -%}
+<a class="conv{% if selected == c.key %} sel{% endif %}" href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}">
+  <span class="avatar" style="--h: {{ c.name | hue }}" aria-hidden="true">{{ c.name | initials }}</span>
+  <span class="conv-b">
+    <span class="conv-top"><b>{{ c.name }}</b><time>{{ ago(c.last_at) }}</time></span>
+    <span class="conv-msg">{{ c.preview or c.interest or c.reason or "New lead" }}</span>
+    <span class="conv-meta">{{ status(c) }}<span class="loc num">{{ c.phone_shown }}</span>{% if c.showroom %}<span class="loc">{{ icon("map-pin", "sm") }}{{ c.showroom }}</span>{% endif %}
+      {% if c.follow_up_at %}<span class="due{% if c.overdue %} late{% endif %} num">{{ icon("clock", "sm") }}{{ c.follow_up_at | day }}</span>{% endif %}
+      {% if not c.last_call_at %}<span class="loc">Not called</span>{% endif %}</span>
+  </span>
+</a>
+{%- endmacro %}
+
+{% macro empty_state(tab) -%}
+<div class="empty">
+  {{ empty_art() }}
+  {% if tab == "hot" %}<div class="t">No hot leads right now</div><div class="s">Check Follow-ups, or look through the Warm leads.</div>
+  {% elif tab == "followups" %}<div class="t">No follow-ups due</div><div class="s">When you set a follow-up date on a lead, it shows up here on that day.</div>
+  {% elif tab == "closed" %}<div class="t">Nothing closed yet</div><div class="s">Leads marked Sold or Lost are kept here.</div>
+  {% else %}<div class="t">No {{ tab }} leads yet</div><div class="s">New leads appear here by themselves as customers chat with the bot.</div>{% endif %}
+</div>
+{%- endmacro %}

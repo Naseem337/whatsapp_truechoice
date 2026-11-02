@@ -81,7 +81,7 @@ class AlertRules(BaseModel):
 
 class BotRules(BaseModel):
     auto_resume_hours: int = 24
-    history_messages: int = 10
+    history_messages: int = 20
 
 
 class BusinessRules(BaseModel):
@@ -167,6 +167,7 @@ class VoiceConfig(BaseModel):
     max_audio_seconds: int = 60
     tts_timeout_s: float = 8.0
     daily_char_cap: int = 20_000
+    salesman_voice: bool = True  # text customers also get a warm voice note when a salesman will call / a visit is booked
 
 
 class WhatsAppConfig(BaseModel):

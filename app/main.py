@@ -10,7 +10,9 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
+from app.dashboard import routes as dashboard_routes
 from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
@@ -32,6 +34,8 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app = FastAPI(title="Dealer WhatsApp Agent", lifespan=lifespan)
     app.state.runtime = runtime
     app.include_router(webhook.router)
+    app.include_router(dashboard_routes.router)
+    app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
 
     @app.get("/health")
     def health() -> dict[str, object]:

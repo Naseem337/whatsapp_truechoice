@@ -1,0 +1,329 @@
+"""What the dashboard shows and what a salesman may do. No web code here, so it is easy to test.
+
+Rules (user, 2026-10-31):
+- Leads are shared (user, 2026-11-01): every salesman and the manager sees all leads and can call any of them.
+  There is no lead assignment. "Call now" opens the phone's dialer; every call is logged with who made it.
+- After a call the salesman can change hot/warm/cold by hand (the bot then never changes it), move the
+  stage (contacted, follow-up, visit booked, sold, lost), set a follow-up day and save a comment.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import hmac
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+
+from app.core.clock import IST, Clock, to_ist
+from app.core.client_config import ClientConfig
+from app.core.phone import mask_phone
+from app.dashboard.auth import ADMIN_USERNAME, hash_pin
+from app.storage.models import (CLOSED_STAGES, SALES_STAGES, TEMPERATURES, LeadActivity, Message, Rating,
+                                StaffUser)
+from app.storage.repository import Repository
+
+TABS = ("hot", "warm", "cold", "followups", "closed")
+STAGE_LABELS = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked",
+                "sold": "Sold", "lost": "Lost"}
+CONVERSATION_MESSAGES = 30
+SHOWROOMS = ("Makkaraparamba", "Panangangara", "Pattambi", "Cochin")
+
+
+@dataclass
+class Card:
+    key: str
+    name: str
+    phone_shown: str
+    temp: str
+    reason: str
+    stage: str
+    interest: str
+    showroom: str | None
+    last_call_at: datetime | None
+    last_at: datetime | None
+    follow_up_at: datetime | None
+    overdue: bool = False
+    preview: str = ""
+
+
+@dataclass
+class Detail:
+    card: Card
+    messages: list[Message] = field(default_factory=list)
+    activity: list[LeadActivity] = field(default_factory=list)
+    can_call: bool = False
+    last_call_by: str = ""
+    phone: str = ""  # real number: only given to the call page
+
+
+@dataclass
+class TeamRow:
+    user: StaffUser
+    called_today: int = 0
+    last_at: datetime | None = None
+
+
+class DashboardError(Exception):
+    """A refused action, with a message safe to show the salesman."""
+
+
+class DashboardService:
+    def __init__(self, config: ClientConfig, repo: Repository, clock: Clock, secret: str) -> None:
+        self.config, self.repo, self.clock, self._secret = config, repo, clock, secret
+        self.cid = config.client_id
+
+    # ------------------------------------------------------------------ users
+
+    def user(self, username: str | None, admin_name: str = "Admin") -> StaffUser | None:
+        if username == ADMIN_USERNAME:
+            return StaffUser(self.cid, ADMIN_USERNAME, admin_name, self.clock.now(), role="admin")
+        user = self.repo.get_staff(self.cid, username) if username else None
+        return user if user and user.active else None
+
+    # ------------------------------------------------------------------ keys (the phone never goes in a URL)
+
+    def key(self, phone: str) -> str:
+        return hmac.new(self._secret.encode(), phone.encode(), hashlib.sha256).hexdigest()[:16]
+
+    def _rating_for(self, key: str) -> Rating | None:
+        return next((r for r in self.repo.list_ratings(self.cid) if self.key(r.phone) == key), None)
+
+    @staticmethod
+    def _visible(user: StaffUser, r: Rating) -> bool:
+        return True  # shared leads
+
+    # ------------------------------------------------------------------ lists
+
+    def _card(self, user: StaffUser, r: Rating, today) -> Card:
+        customer = self.repo.get_customer(self.cid, r.phone)
+        enquiries = self.repo.list_enquiries(self.cid, limit=500)
+        mine = [e for e in enquiries if e.phone == r.phone]
+        lead = self.repo.find_open_lead(self.cid, r.phone)
+        name = (customer.name if customer else None) or (mine[0].name if mine and mine[0].name else None) \
+            or (lead.name if lead else None) or "Customer"
+        interest = ""
+        if mine and mine[0].interest:
+            interest = mine[0].interest + (f", budget ₹{mine[0].budget:,}" if mine[0].budget else "")
+        elif lead:
+            interest = lead.requirement.summary()
+        else:
+            reqs = self.repo.list_requirements(self.cid, "active", r.phone)
+            if reqs:
+                q = reqs[0]
+                interest = " ".join(str(x) for x in [q.make, q.model, q.fuel] if x) or (q.notes or "")
+                if q.budget_max:
+                    interest += f", up to ₹{q.budget_max:,}"
+        last = max([t for t in (customer.last_inbound_at if customer else None, r.updated_at, r.created_at) if t],
+                   default=None)
+        due = to_ist(r.follow_up_at).date() if r.follow_up_at else None
+        shown = r.phone if user.role == "admin" else mask_phone(r.phone)
+        recent = self.repo.list_messages(self.cid, r.phone, 1)
+        preview = " ".join((recent[0].text or "").split())[:90] if recent else ""
+        return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
+                    r.last_call_at, last, r.follow_up_at,
+                    overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview)
+
+    def _groups(self, user: StaffUser):
+        today = to_ist(self.clock.now()).date()
+        visible = [r for r in self.repo.list_ratings(self.cid) if self._visible(user, r)]
+        open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
+
+        def due(r: Rating) -> bool:
+            return bool(r.follow_up_at and to_ist(r.follow_up_at).date() <= today)
+
+        groups = {
+            "hot": [r for r in open_ if r.temp == "hot"],
+            "warm": [r for r in open_ if r.temp == "warm"],
+            "cold": [r for r in open_ if r.temp == "cold"],
+            "followups": sorted([r for r in open_ if due(r)], key=lambda r: r.follow_up_at),
+            "closed": [r for r in visible if r.stage in CLOSED_STAGES],
+        }
+        return groups, visible, today
+
+    @staticmethod
+    def _counts(groups: dict[str, list[Rating]], today) -> dict[str, int]:
+        counts = {name: len(items) for name, items in groups.items()}
+        counts["overdue"] = sum(1 for r in groups["followups"] if to_ist(r.follow_up_at).date() < today)
+        return counts
+
+    def board(self, user: StaffUser, tab: str, showroom: str = "") -> tuple[list[Card], dict[str, int]]:
+        groups, _, today = self._groups(user)
+        counts = self._counts(groups, today)
+        rows = groups.get(tab, groups["hot"])
+        if showroom:
+            rows = [r for r in rows if r.showroom == showroom]
+        return [self._card(user, r, today) for r in rows[:100]], counts
+
+    def overview(self, user: StaffUser) -> dict:
+        """Everything the home page shows. The manager also gets the team, pipeline and showroom tables."""
+        groups, visible, today = self._groups(user)
+        counts = self._counts(groups, today)
+        open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
+        month = to_ist(self.clock.now()).strftime("%Y-%m")
+        counts["open"] = len(open_)
+        counts["called_today"] = sum(1 for r in visible if r.last_call_at and to_ist(r.last_call_at).date() == today)
+        counts["sold_month"] = sum(1 for r in visible if r.stage == "sold" and to_ist(r.updated_at).strftime("%Y-%m") == month)
+        urgent: list[Rating] = []
+        for r in groups["followups"] + groups["hot"]:
+            if r not in urgent:
+                urgent.append(r)
+        data: dict = {"counts": counts, "attention": [self._card(user, r, today) for r in urgent[:6]]}
+        if user.role == "admin":
+            calls: dict[str, list] = {}
+            for r in visible:
+                if r.last_call_at and to_ist(r.last_call_at).date() == today:
+                    for a in self.repo.list_activity(self.cid, r.phone, 30):
+                        if a.kind == "call" and to_ist(a.created_at).date() == today:
+                            calls.setdefault(a.by, []).append(a.created_at)
+            rows = []
+            for u in self.repo.list_staff(self.cid, active_only=False):
+                if u.role != "salesman":
+                    continue
+                mine = calls.get(u.username, [])
+                rows.append(TeamRow(u, called_today=len(mine), last_at=max(mine, default=None)))
+            data["team"] = rows
+            data["stages"] = [(STAGE_LABELS[s], sum(1 for r in visible if r.stage == s), s) for s in SALES_STAGES]
+            by_room: dict[str, int] = {}
+            for r in open_:
+                room = r.showroom or "No showroom"
+                by_room[room] = by_room.get(room, 0) + 1
+            data["showrooms"] = sorted(by_room.items(), key=lambda kv: -kv[1])
+        return data
+
+    def filters(self, user: StaffUser) -> list[str]:
+        """Showroom choices for the list filter."""
+        return sorted({r.showroom for r in self.repo.list_ratings(self.cid) if r.showroom} | set(SHOWROOMS))
+
+    # ------------------------------------------------------------------ team (manager only)
+
+    @staticmethod
+    def _admin(user: StaffUser) -> None:
+        if user.role != "admin":
+            raise DashboardError("Only the manager can do this.")
+
+    def team(self, user: StaffUser) -> list[TeamRow]:
+        self._admin(user)
+        return self.overview(user)["team"]
+
+    def add_salesman(self, user: StaffUser, username: str, name: str, pin: str, showroom: str) -> None:
+        self._admin(user)
+        username, name, showroom = username.strip().lower(), name.strip(), showroom.strip()
+        if username == ADMIN_USERNAME or not re.fullmatch(r"[a-z0-9_.-]{2,30}", username):
+            raise DashboardError("Username: 2-30 letters or digits, and not 'admin'.")
+        if not name or not showroom:
+            raise DashboardError("Please fill the name and showroom.")
+        if len(pin) < 4:
+            raise DashboardError("The PIN must be at least 4 characters.")
+        existing = self.repo.get_staff(self.cid, username)
+        if existing and existing.role != "salesman":
+            raise DashboardError("That username is taken.")
+        self.repo.save_staff(StaffUser(self.cid, username, name, existing.created_at if existing else self.clock.now(),
+                                       "salesman", hash_pin(pin), showroom, True))
+
+    def _salesman(self, username: str) -> StaffUser:
+        target = self.repo.get_staff(self.cid, username)
+        if not target or target.role != "salesman":
+            raise DashboardError("Salesman not found.")
+        return target
+
+    def set_active(self, user: StaffUser, username: str, active: bool) -> None:
+        self._admin(user)
+        target = self._salesman(username)
+        target.active = active
+        self.repo.save_staff(target)
+
+    def reset_pin(self, user: StaffUser, username: str, pin: str) -> None:
+        self._admin(user)
+        target = self._salesman(username)
+        if len(pin) < 4:
+            raise DashboardError("The PIN must be at least 4 characters.")
+        target.pin_hash = hash_pin(pin)
+        self.repo.save_staff(target)
+
+    # ------------------------------------------------------------------ one lead
+
+    def detail(self, user: StaffUser, key: str) -> Detail | None:
+        r = self._rating_for(key)
+        if not r or not self._visible(user, r):
+            return None
+        today = to_ist(self.clock.now()).date()
+        activity = self.repo.list_activity(self.cid, r.phone, 30)
+        caller = next((a for a in activity if a.kind == "call"), None)
+        return Detail(self._card(user, r, today), self.repo.list_messages(self.cid, r.phone, CONVERSATION_MESSAGES),
+                      activity, can_call=r.stage not in CLOSED_STAGES, phone=r.phone,
+                      last_call_by=self._name(caller.by) if caller else "")
+
+    def _name(self, username: str) -> str:
+        if username == ADMIN_USERNAME:
+            return "Manager"
+        staff = self.repo.get_staff(self.cid, username)
+        return staff.name if staff else username
+
+    def _owned(self, user: StaffUser, key: str) -> Rating:
+        r = self._rating_for(key)
+        if not r:
+            raise DashboardError("Lead not found.")
+        return r
+
+    def _log(self, r: Rating, user: StaffUser, kind: str, text: str) -> None:
+        self.repo.add_activity(LeadActivity(self.cid, r.phone, kind, user.username, self.clock.now(), text))
+
+    def start_call(self, user: StaffUser, key: str) -> str:
+        """Log the call and return the number for the phone's dialer."""
+        r = self._owned(user, key)
+        if r.stage in CLOSED_STAGES:
+            raise DashboardError("This lead is closed.")
+        now = self.clock.now()
+        r.last_call_at, r.updated_at = now, now
+        if r.stage == "new":
+            r.stage = "contacted"
+        self.repo.save_rating(r)
+        self._log(r, user, "call", f"Called by {user.name}")
+        return r.phone
+
+    def update(self, user: StaffUser, key: str, *, temp: str | None, stage: str | None, comment: str,
+               follow_up: str | None) -> None:
+        r = self._owned(user, key)
+        now, notes = self.clock.now(), []
+        if temp and temp != r.temp:
+            if temp not in TEMPERATURES:
+                raise DashboardError("Unknown rating.")
+            notes.append(("rating", f"{r.temp.title()} → {temp.title()}"))
+            r.temp, r.source, r.updated_by = temp, "salesman", user.username
+        if stage and stage != r.stage:
+            if stage not in SALES_STAGES:
+                raise DashboardError("Unknown stage.")
+            notes.append(("stage", f"{STAGE_LABELS[r.stage]} → {STAGE_LABELS[stage]}"))
+            r.stage = stage
+        if r.stage in CLOSED_STAGES:
+            r.follow_up_at = None
+        elif follow_up is not None:
+            when = self._follow_up(follow_up)
+            if when != r.follow_up_at:
+                notes.append(("follow_up", "Follow-up " + (to_ist(when).strftime("%d %b") if when else "cleared")))
+                r.follow_up_at = when
+        comment = comment.strip()[:1000]
+        if comment:
+            notes.append(("note", comment))
+        if not notes:
+            return
+        r.updated_at = now
+        self.repo.save_rating(r)
+        for kind, text in notes:
+            self._log(r, user, kind, text)
+
+    @staticmethod
+    def _follow_up(value: str) -> datetime | None:
+        value = value.strip()
+        if not value:
+            return None
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise DashboardError("Follow-up date is not valid.") from exc
+        return day.replace(hour=9, tzinfo=IST)  # 9 am IST on that day
+
+
+def quick_follow_up(clock: Clock, days: int) -> str:
+    return (to_ist(clock.now()) + timedelta(days=days)).strftime("%Y-%m-%d")

@@ -270,6 +270,23 @@ def is_emoji_only(text: str) -> bool:
     return bool(_EMOJI_CHAR.search(stripped))
 
 
+_CLOSER_WORDS = frozenset("""ok okay okk okey k kk fine thanks thank thankyou thanku tnx thx you sir madam mam ji
+sheri shari seri sari nalla nanni ippo ippol pinne aaya aayi avatte aakatte cool done got noted alright""".split())
+_CLOSER_ML = ("ഓക്കെ", "ഒക്കെ", "ശരി", "നന്ദി", "താങ്ക്സ്", "ശെരി", "ഓകെ")
+
+
+def is_closer(text: str) -> bool:
+    """A short 'ok' / 'thanks' / 'sheri sir' that only closes the chat: no question, nothing to answer.
+    Up to 4 words, all of them acknowledgement words (a number, a car name or '?' makes it a real message)."""
+    cleaned = re.sub(r"[.!,🙏👍🙂😊❤️\s]+", " ", text.lower()).strip()
+    if not cleaned or "?" in text:
+        return False
+    words = cleaned.split()
+    if len(words) > 4:
+        return False
+    return all(w in _CLOSER_WORDS or w in _CLOSER_ML for w in words)
+
+
 LANGUAGE_NAMES = {"ml": "Malayalam script", "manglish": "Manglish (English letters)", "en": "English"}
 _LATIN_WORD = re.compile(r"[a-z']+")
 _CAR_ID = re.compile(r"\b[A-Z]{2,4}-[0-9A-Z]{3,}\b")

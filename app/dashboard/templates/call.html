@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Calling{% endblock %}
+{% block body %}
+<main class="center">
+  <div class="sheet">
+    <div><div class="bigtitle">Opening your phone</div>
+      <p class="muted">The call is logged. When you are done, come back and save how it went.</p></div>
+    <div class="form">
+      <a class="btn primary" href="{{ tel }}">{{ icon("phone") }}Call now</a>
+      <a class="btn" href="{{ base }}/lead/{{ key }}">Done, update this lead</a>
+    </div>
+  </div>
+</main>
+<script>setTimeout(function () { location.href = "{{ tel }}"; }, 300);</script>
+{% endblock %}

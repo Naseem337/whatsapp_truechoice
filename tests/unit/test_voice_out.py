@@ -256,7 +256,7 @@ def test_truechoice_voice_order(clients_dir) -> None:
     # Algenib is the user's chosen voice; Sarvam anand (male) speaks while Google blocks the Gemini
     # account (2026-10-21), and Algenib takes over again by itself once it answers.
     assert [(type(v), v.speaker) for v in voices] == [(GeminiTTS, "Algenib"), (SarvamTTS, "anand")]
-    assert "never slow or flat" in voices[0].style and voices[0].profile.startswith("Anees, ")
+    assert "unhurried pace" in voices[0].style and voices[0].profile.startswith("Anees, ")
 
 
 def test_human_voice_script_instruction_has_spoken_style_and_no_address_words() -> None:

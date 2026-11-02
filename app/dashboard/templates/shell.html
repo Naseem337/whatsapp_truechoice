@@ -1,0 +1,53 @@
+{#- The signed-in frame, laid out like Respond.io: a slim dark icon rail on the left, then the page.
+    Normal pages fill {% block page %} under a header strip; the Inbox replaces {% block frame %} with its own three panes.
+    Phones get the same destinations as a bottom tab bar. -#}
+{% extends "base.html" %}
+{% from "_icons.html" import icon %}
+{% set is_admin = user.role == "admin" %}
+{% set hot = counts.hot if counts is defined and counts else 0 %}
+{% macro brand() %}
+<a class="wordmark" href="{{ base }}/" title="{{ shop }}">{% if logo_url %}<img src="{{ logo_url }}" alt="{{ shop }}">{% else %}<span class="mark" aria-hidden="true">{{ shop[:1] }}</span><span class="name">{{ shop }}<small>{% if is_admin %}Manager{% else %}Sales{% endif %}</small></span>{% endif %}</a>
+{% endmacro %}
+{% block body %}
+<div class="app{% block app_class %}{% endblock %}">
+  <aside class="rail" aria-label="Main">
+    <a class="rail-logo" href="{{ base }}/" title="{{ shop }}">{% if logo_url %}<img src="{{ logo_url }}" alt="{{ shop }}">{% else %}<span class="mark">{{ shop[:1] }}</span>{% endif %}</a>
+    <nav class="rail-nav">
+      <a class="rail-i{% if active == 'home' %} on{% endif %}" href="{{ base }}/" title="{% if is_admin %}Dashboard{% else %}My day{% endif %}">{{ icon("home") }}<span class="rl">{% if is_admin %}Dashboard{% else %}My day{% endif %}</span></a>
+      <a class="rail-i{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/leads?tab=hot" title="Leads inbox">{{ icon("message") }}{% if hot %}<b class="rb num">{{ hot }}</b>{% endif %}<span class="rl">Leads</span></a>
+      <a class="rail-i{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead" title="New lead">{{ icon("user-plus") }}<span class="rl">New lead</span></a>
+      {% if is_admin %}<a class="rail-i{% if active == 'team' %} on{% endif %}" href="{{ base }}/team" title="Team">{{ icon("users") }}<span class="rl">Team</span></a>{% endif %}
+    </nav>
+    <div class="rail-foot menu" id="menu">
+      <button class="avatar-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="Account menu" id="menu-btn">
+        <span class="avatar" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
+      </button>
+      <div class="menu-panel" role="menu">
+        <div class="menu-head">
+          <span class="avatar lg" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
+          <div><div class="n">{{ user.name }}</div><div class="r">{% if is_admin %}Manager{% else %}Salesman{% endif %}{% if user.showroom %} · {{ user.showroom }}{% endif %}</div></div>
+        </div>
+        <form method="post" action="{{ base }}/logout"><button class="menu-item" type="submit" role="menuitem">{{ icon("log-out") }}Sign out</button></form>
+      </div>
+    </div>
+  </aside>
+
+  <div class="main">
+    {% block frame %}
+    <div class="page-head">
+      <div class="crumbs">{% block crumbs %}{% endblock %}</div>
+      <div class="actions">{% block actions %}{% endblock %}</div>
+    </div>
+    <main class="page">{% block page %}{% endblock %}</main>
+    {% endblock %}
+  </div>
+
+  <nav class="tabbar" aria-label="Main">
+    <a href="{{ base }}/"{% if active == 'home' %} class="on"{% endif %}>{{ icon("home") }}<span>{% if is_admin %}Dashboard{% else %}My day{% endif %}</span></a>
+    <a href="{{ base }}/leads?tab=hot"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message") }}<span>Leads</span></a>
+    <a href="{{ base }}/new-lead"{% if active == 'new' %} class="on"{% endif %}>{{ icon("plus") }}<span>New lead</span></a>
+    {% if is_admin %}<a href="{{ base }}/team"{% if active == 'team' %} class="on"{% endif %}>{{ icon("users") }}<span>Team</span></a>{% endif %}
+    <button type="button" class="tab-more" id="menu-btn-2" aria-label="Account">{{ icon("user") }}<span>Me</span></button>
+  </nav>
+</div>
+{% endblock %}

@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<meta name="color-scheme" content="light">
+<meta name="robots" content="noindex">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Leads">
+<link rel="manifest" href="{{ base }}/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/dash-static/icon-192.png">
+<link rel="icon" href="/dash-static/icon-192.png">
+<link rel="preload" href="/dash-static/inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/dash-static/app.css?v=11">
+{#- Per-client skin: only these variables change between dealers. -#}
+<style>:root { --brand: {{ theme }}; --brand-contrast: {{ brand_contrast }}; }</style>
+<title>{% block title %}Leads{% endblock %} · {{ shop }}</title>
+</head>
+<body>
+{% block body %}{% endblock %}
+<script src="/dash-static/app.js?v=4" defer></script>
+<script>
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("{{ base }}/sw.js", {scope: "{{ base }}/"}).catch(function () {});
+}
+</script>
+</body>
+</html>

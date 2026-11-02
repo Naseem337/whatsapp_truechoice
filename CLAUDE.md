@@ -35,7 +35,10 @@ everything above it. Build order is PLAN.md §6.
 | 8 Voice out: spoken_text (LLM, digits checked by guardrails, then words), Sarvam bulbul:v3, ffmpeg OGG/Opus, upload, `voice: true`, daily char cap, media-id cache | Done; live chain tested |
 | 9 Handoff (pause + staff summary), staff commands RESUME / LEAD / HELP, STOP/START with one confirmation, 24 h auto-resume, yard-visitor leads with YES consent | Done (`python -m app.leads --client truechoice` lists leads) |
 | 10 Alert engine: match new cars to active leads + chat requirements, alert templates, dry-run CLI | Done (`python -m app.alerts --client truechoice --dry-run`); live send waits for Meta's template approval |
-| **11 DynamoDB repository** | **NEXT** |
+| **12a Lead rating (hot/warm/cold)** | Done 2026-10-31 (`app/leads/rating.py`, `ratings` table; DynamoDB repo must add the 3 rating methods) |
+| **12b Dashboard: PWA shell + login + salesman view** | Done 2026-10-31 (`app/dashboard/`, at `/d/<client>/`; salesmen via `python -m app.dashboard add-salesman`; admin = username `admin` + `TRUECHOICE_DASHBOARD_PASSWORD`; needs a real `SESSION_SECRET` in `.env`/Render) |
+| **12c Dashboard: admin view** | **NEXT** (salesman add/remove screen, LEAD form with consent, pause/resume, alerts log, stats) |
+| **11 DynamoDB repository** | Later |
 | 12–14 | Not started |
 
 Steps 1–10 are done; the bot answers on WhatsApp through the test number.
@@ -198,6 +201,22 @@ local `.env` override can't change test results.
   discussed as alternatives. Monthly cost estimate for 50 messages/day: about ₹800–1,000.
 
 ## Decisions made in chat (not yet in PLAN.md)
+
+- **Dashboard + lead rating (user, 2026-10-31; replaces PLAN.md §9 decision 10's shared password):**
+  - Two dashboards, both installable **PWAs**: a **salesman** one and an **admin** one.
+  - **Individual accounts:** each salesman has a name + PIN and a showroom; the admin has a password and adds/removes salesmen.
+  - **Leads are shared (user, 2026-11-01, replaces auto-assignment by showroom):** every salesman and the manager sees all
+    leads and can call any; no assignment, no "take". Calls are logged with who made them (the lead page shows who called last).
+    `Rating.showroom` is still stored for filtering; `Rating.assigned_to` is unused. Salesmen add leads at `/d/<client>/new-lead`
+    (a ticked consent box = alerts start at once, otherwise the customer gets the YES request).
+  - **Hot / warm / cold:** cold = plain enquiry; warm = interested but not now (said later, wants alerts, asked about a
+    specific car or EMI, yard visitor); hot = needs a car now, or wants a salesman (handoff, visit, test drive, call back).
+    Automatic ratings only go up, in code with zero tokens (`classify_turn`); a salesman can override and the bot then
+    leaves it alone. Yard-visitor LEAD = warm.
+  - Admin view must include: all leads, salesmen, the yard-visitor LEAD form (with the consent step), conversations
+    pause/resume, alerts log, today's stats.
+  - Sent after text-only customers: a short warm voice note when a salesman will call or a visit is booked
+    (`voice.salesman_voice`). "ok"/"thanks" after our answer gets no reply (`is_closer`).
 
 - **WISH → LEAD, and what a lead is (2026-10-20, now also in PLAN.md §9):** staff commands are `RESUME` and `LEAD`.
   A lead is a yard visitor who didn't find their car and wants an alert. It needs the customer's YES, and
