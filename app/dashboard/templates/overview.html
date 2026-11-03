@@ -1,6 +1,6 @@
 {% extends "shell.html" %}
 {% from "_icons.html" import icon %}
-{% from "_cards.html" import status %}
+{% from "_cards.html" import status with context %}
 {% set is_admin = user.role == "admin" %}
 {% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
 {% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}

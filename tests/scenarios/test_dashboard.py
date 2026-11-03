@@ -209,3 +209,21 @@ def test_new_lead_needs_phone_and_a_need(env) -> None:
     empty = client.post(f"{BASE}/new-lead", data={"name": "X", "phone": "9847055513"})
     assert empty.status_code == 422 and "what they need" in empty.text
     assert repo.find_open_lead(CID, "+919847055513") is None
+
+
+def test_list_links_open_the_lead_and_the_bot_made_lead_works(env) -> None:
+    import re
+
+    from app.storage.models import Message
+    client, repo, service = env
+    phone, now = "+918136931505", service.clock.now()
+    repo.get_or_create_customer(CID, phone, now)
+    repo.add_message(Message(CID, phone, "in", "Ertiga undo", now))
+    repo.add_message(Message(CID, phone, "out", "Ithu 2020 Ertiga ZXI AT: 70,261 km, ₹9.15 lakh, Pattambi", now))
+    update_rating(repo, CID, phone, now, "Ertiga", ["search_cars"], None, "Pattambi")
+    sign_in(client, "admin", "boss-pass")
+    for tab in ("hot", "cold"):
+        links = re.findall(r'<a class="conv[^"]*" href="([^"]+)"', client.get(f"{BASE}/leads?tab={tab}").text)
+        assert links and all(link.startswith(f"{BASE}/lead/") for link in links)
+        for link in links:
+            assert client.get(link).status_code == 200

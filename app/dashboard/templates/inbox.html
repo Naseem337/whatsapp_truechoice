@@ -1,7 +1,7 @@
 {#- Leads inbox, laid out like Respond.io: lead list | the chat | contact panel. d is the open lead, or None. -#}
 {% extends "shell.html" %}
 {% from "_icons.html" import icon %}
-{% from "_cards.html" import status, conv_row, empty_state %}
+{% from "_cards.html" import status, conv_row, empty_state with context %}
 {% set active = "inbox" %}
 {% set labels = {"hot": "Hot", "warm": "Warm", "cold": "Cold", "followups": "Follow-ups", "closed": "Closed"} %}
 {% set stage_names = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked", "sold": "Sold", "lost": "Lost"} %}
