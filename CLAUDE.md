@@ -188,6 +188,15 @@ local `.env` override can't change test results.
     free) and `tc_still_looking`.
   - They must be submitted again in True Choice's own account at go-live.
 
+## Multiple WhatsApp numbers (2026-11-08)
+
+- One bot, several numbers: `whatsapp.numbers` in client.yaml (extra `phone_number_id` + `label` + `showroom`; the main
+  `phone_number_id` stays). `MultiWhatsApp` (app/whatsapp/client.py) sends from the number a customer wrote to while their
+  message is handled (`wa.use(number_id)` in the webhook); alerts and staff messages use the main number. A chat on a
+  showroom number is filed under that showroom unless a car names one. All numbers must be in the same Meta business
+  account (one token). Untested live: media ids may be per number, so a cached photo/voice id uploaded via one number
+  might fail from another.
+
 ## Hosting (updated 2026-10-21)
 
 - **Testing runs on Render's FREE plan:** https://whatsapp-truechoice.onrender.com (service `whatsapp-truechoice`, Docker, Singapore).

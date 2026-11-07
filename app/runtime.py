@@ -29,7 +29,7 @@ from app.providers.stt import STTProvider, build_stt
 from app.providers.tts import TTSProvider, build_tts
 from app.settings import EnvSecretResolver, SecretNotFound, SecretResolver, Settings, get_settings
 from app.storage.repository import Repository
-from app.whatsapp.client import WhatsAppClient
+from app.whatsapp.client import MultiWhatsApp, WhatsAppClient
 
 log = logging.getLogger(__name__)
 
@@ -92,10 +92,12 @@ class ClientRuntime:
         return StaffCommands(self.config, self.repo, self.clock, self.leads)
 
     @cached_property
-    def whatsapp(self) -> WhatsAppClient:
+    def whatsapp(self) -> MultiWhatsApp:
         wa = self.config.whatsapp
-        return WhatsAppClient(wa.phone_number_id, self.secret(wa.access_token_secret),
-                              api_version=wa.graph_api_version, http=self._http)
+        token = self.secret(wa.access_token_secret)  # one token covers every number of the business account
+        clients = {n: WhatsAppClient(n, token, api_version=wa.graph_api_version, http=self._http)
+                   for n in wa.number_ids()}
+        return MultiWhatsApp(wa.phone_number_id, clients)
 
     @cached_property
     def voice_in(self) -> VoiceIn | None:

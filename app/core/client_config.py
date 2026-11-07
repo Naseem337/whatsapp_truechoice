@@ -170,14 +170,31 @@ class VoiceConfig(BaseModel):
     salesman_voice: bool = True  # text customers also get a warm voice note when a salesman will call / a visit is booked
 
 
+class WhatsAppNumber(BaseModel):
+    """One more WhatsApp number of the same dealer (e.g. a showroom's). They share the token and the bot."""
+
+    phone_number_id: str
+    label: str = ""  # shown in the dashboard, e.g. "Pattambi"
+    showroom: str | None = None  # a chat on this number is filed under this showroom until a car says otherwise
+
+
 class WhatsAppConfig(BaseModel):
     phone_number_id: str
+    # The number above is the main one (alerts and staff messages go out from it). List the others here.
+    numbers: list[WhatsAppNumber] = []
     graph_api_version: str = "v25.0"
     access_token_secret: str
     app_secret_secret: str
     verify_token_secret: str
     # logical template -> approved template name in Meta
     templates: dict[str, str]
+
+    def number_ids(self) -> list[str]:
+        return [self.phone_number_id, *(n.phone_number_id for n in self.numbers
+                                        if n.phone_number_id != self.phone_number_id)]
+
+    def number(self, phone_number_id: str) -> WhatsAppNumber | None:
+        return next((n for n in self.numbers if n.phone_number_id == phone_number_id), None)
     # customer language -> template language code
     template_languages: dict[str, str] = {"ml": "ml", "en": "en", "manglish": "en"}
 

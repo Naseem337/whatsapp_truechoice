@@ -381,3 +381,30 @@ def test_a_picture_still_gets_the_polite_text_or_voice_line(env) -> None:
     post(client, payload({"from": "919847012345", "id": "wamid.1", "timestamp": "1792219612", "type": "image",
                           "image": {"id": "img1", "mime_type": "image/jpeg"}}))
     assert len(sent_bodies(sent)) == 1 and "text" in sent_bodies(sent)[0]
+
+
+def test_several_numbers_one_bot_each_reply_from_its_own_number(monkeypatch, clients_dir, tmp_path, clock, stt) -> None:
+    """Two showroom numbers share one bot: a customer is answered from the number they wrote to, the unknown
+    third number is ignored, and the chat is filed under that number's showroom."""
+    from app.core.client_config import WhatsAppNumber
+
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("TRUECHOICE_STAFF_NUMBERS", "")
+    config = load_client_config("truechoice", clients_dir)
+    config.whatsapp.numbers = [WhatsAppNumber(phone_number_id="555000111", label="Cochin", showroom="Cochin")]
+    repo = SQLiteRepository(tmp_path / "multi.db")
+    llm = MockLLM()
+    runtime = Runtime({"truechoice": config}, repo, DictSecrets(), clock, llm=llm)
+    with respx.mock(assert_all_called=False) as graph:
+        main = graph.post(GRAPH).mock(return_value=httpx.Response(200, json={"messages": [{"id": "wamid.m"}]}))
+        second = graph.post("https://graph.facebook.com/v25.0/555000111/messages").mock(
+            return_value=httpx.Response(200, json={"messages": [{"id": "wamid.s"}]}))
+        client = TestClient(create_app(runtime))
+        llm.script.extend([MockLLM.text("Namaskaram!"), MockLLM.text("Namaskaram, Cochin!")])
+        assert post(client, payload(text_msg("Hi", "wamid.a"))).json() == {"received": 1}
+        assert post(client, payload(text_msg("Hi", "wamid.b"), phone_id="555000111")).json() == {"received": 1}
+        assert post(client, payload(text_msg("Hi", "wamid.c"), phone_id="999")).json() == {"received": 0}
+    assert any(b.get("type") == "text" for b in sent_bodies(main)) and any(
+        b.get("type") == "text" for b in sent_bodies(second))
+    assert repo.get_rating("truechoice", CUSTOMER).showroom == "Cochin"  # the Cochin number was used last
+    repo.close()

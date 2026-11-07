@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -23,6 +24,7 @@ class InboundMessage:
     media_id: str | None = None  # audio / image / document
     profile_name: str | None = None
     context_id: str | None = None  # the message this one replies to (e.g. an alert)
+    number_id: str = ""  # which of the dealer's WhatsApp numbers it was sent to
 
     @property
     def is_text(self) -> bool:
@@ -50,16 +52,18 @@ def _text_of(msg: dict[str, Any]) -> str:
     return ""
 
 
-def parse_webhook(payload: dict[str, Any], phone_number_id: str) -> list[InboundMessage]:
+def parse_webhook(payload: dict[str, Any], phone_number_id: str | Iterable[str]) -> list[InboundMessage]:
     """Customer messages sent to this client's number. Delivery/read statuses, other
     numbers' events and senders we can't parse are skipped."""
+    mine = {phone_number_id} if isinstance(phone_number_id, str) else set(phone_number_id)
     found: list[InboundMessage] = []
     for entry in payload.get("entry") or []:
         for change in entry.get("changes") or []:
             value = change.get("value") or {}
             if change.get("field") != "messages":
                 continue
-            if (value.get("metadata") or {}).get("phone_number_id") != phone_number_id:
+            number_id = (value.get("metadata") or {}).get("phone_number_id")
+            if number_id not in mine:
                 continue
             names = {c.get("wa_id"): (c.get("profile") or {}).get("name") for c in value.get("contacts") or []}
             for msg in value.get("messages") or []:
@@ -77,5 +81,6 @@ def parse_webhook(payload: dict[str, Any], phone_number_id: str) -> list[Inbound
                     media_id=media.get("id"),
                     profile_name=names.get(msg.get("from")),
                     context_id=(msg.get("context") or {}).get("id"),
+                    number_id=number_id,
                 ))
     return found

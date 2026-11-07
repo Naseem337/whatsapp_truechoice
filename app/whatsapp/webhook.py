@@ -14,6 +14,7 @@ from fastapi.responses import PlainTextResponse
 
 from app.runtime import ClientRuntime, Runtime
 from app.settings import SecretNotFound
+from app.storage.models import Rating
 from app.whatsapp.parse import parse_webhook, verify_signature
 
 log = logging.getLogger(__name__)
@@ -60,15 +61,32 @@ async def receive(client_id: str, request: Request, background: BackgroundTasks)
     except ValueError as exc:
         raise HTTPException(400, "invalid JSON") from exc
 
-    messages = parse_webhook(payload, client.config.whatsapp.phone_number_id)
+    messages = parse_webhook(payload, client.config.whatsapp.number_ids())
     for msg in messages:
         background.add_task(_handle, client, msg)
     return {"received": len(messages)}
 
 
+def _tag_showroom(client: ClientRuntime, msg) -> None:
+    """A chat on a showroom's own number is filed under that showroom, unless a car already named one."""
+    number = client.config.whatsapp.number(msg.number_id)
+    if not (number and number.showroom):
+        return
+    repo, cid = client.repo, client.config.client_id
+    rating = repo.get_rating(cid, msg.phone)
+    if rating is None:
+        repo.save_rating(Rating(cid, msg.phone, msg.timestamp, "cold", "Enquiry", "auto", number.showroom,
+                                msg.timestamp))
+    elif not rating.showroom:
+        rating.showroom, rating.updated_at = number.showroom, msg.timestamp
+        repo.save_rating(rating)
+
+
 def _handle(client: ClientRuntime, msg) -> None:
     try:
-        outcome = client.router.handle(msg)
+        with client.whatsapp.use(msg.number_id):  # reply from the number the customer wrote to
+            _tag_showroom(client, msg)
+            outcome = client.router.handle(msg)
         log.info("Message %s from %s: %s", msg.id, client.config.client_id, outcome)
     except Exception:  # a crash must not take down the server or lose the log line
         log.exception("Failed to handle message %s for %s", msg.id, client.config.client_id)

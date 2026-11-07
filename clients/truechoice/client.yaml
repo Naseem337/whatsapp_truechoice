@@ -15,6 +15,12 @@ staff_numbers: "${TRUECHOICE_STAFF_NUMBERS}"
 
 whatsapp:
   phone_number_id: "${TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID:-not-set}"
+  # More numbers of the same business account (one per showroom, say). All share this one bot, token and webhook:
+  # a customer is answered from the number they wrote to, and the chat is filed under that showroom.
+  # Find each number's id in Meta: WhatsApp > API Setup > "Phone number ID".
+  # numbers:
+  #   - {phone_number_id: "111111111111111", label: "Pattambi", showroom: "Pattambi"}
+  #   - {phone_number_id: "222222222222222", label: "Cochin", showroom: "Cochin"}
   graph_api_version: v25.0
   access_token_secret: truechoice/whatsapp_token
   app_secret_secret: truechoice/whatsapp_app_secret

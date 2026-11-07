@@ -5,6 +5,9 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+import contextlib
+import contextvars
+
 import httpx
 
 from app.core.phone import mask_phone, to_wa_id
@@ -21,6 +24,27 @@ class WhatsAppError(RuntimeError):
         super().__init__(message)
         self.status = status
         self.code = code  # Graph error code, e.g. 131047 = outside the 24 h window
+
+
+class MultiWhatsApp:
+    """Several WhatsApp numbers behind one object. Code keeps calling send_text / send_template / ... as before;
+    while a customer's message is being handled (`with wa.use(number_id)`), replies go out from the number they
+    wrote to. Anywhere else (alerts, staff messages) the main number is used."""
+
+    def __init__(self, main_id: str, clients: dict[str, "WhatsAppClient"]) -> None:
+        self._main, self._clients = main_id, clients
+        self._current: contextvars.ContextVar[str | None] = contextvars.ContextVar("wa_number", default=None)
+
+    @contextlib.contextmanager
+    def use(self, number_id: str | None):
+        token = self._current.set(number_id if number_id in self._clients else None)
+        try:
+            yield self
+        finally:
+            self._current.reset(token)
+
+    def __getattr__(self, name: str):
+        return getattr(self._clients[self._current.get() or self._main], name)
 
 
 class WhatsAppClient:
