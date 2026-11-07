@@ -1,4 +1,3 @@
 {
-  "rewrites": [{ "source": "/(.*)", "destination": "/api/index" }],
-  "functions": { "api/index.py": { "includeFiles": "{app,clients}/**", "maxDuration": 30 } }
+  "functions": { "index.py": { "includeFiles": "{app,clients,api}/**", "maxDuration": 30 } }
 }
