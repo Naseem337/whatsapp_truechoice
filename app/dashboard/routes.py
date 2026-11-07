@@ -288,6 +288,19 @@ def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
     return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={msg}", status_code=303)
 
 
+@router.post("/lead/{key}/ai")
+def ai_switch(request: Request, client_id: str, key: str, paused: str = Form("1")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        service.set_ai_paused(user, key, paused == "1")
+    except DashboardError as exc:
+        return _back(client_id, key, str(exc))
+    return _back(client_id, key, "AI paused. The bot will not reply to this customer." if paused == "1"
+                 else "AI resumed. The bot will reply to this customer again.")
+
+
 @router.post("/lead/{key}/call", response_class=HTMLResponse)
 def call(request: Request, client_id: str, key: str):
     """Logs the call and opens the phone's dialer. The number is only on this page, never in a list."""

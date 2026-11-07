@@ -15,7 +15,7 @@
     <span class="conv-msg">{{ c.preview or c.interest or c.reason or "New lead" }}</span>
     <span class="conv-meta">{{ status(c) }}<span class="loc num">{{ c.phone_shown }}</span>{% if c.showroom %}<span class="loc">{{ icon("map-pin", "sm") }}{{ c.showroom }}</span>{% endif %}
       {% if c.follow_up_at %}<span class="due{% if c.overdue %} late{% endif %} num">{{ icon("clock", "sm") }}{{ c.follow_up_at | day }}</span>{% endif %}
-      {% if not c.last_call_at %}<span class="loc">Not called</span>{% endif %}</span>
+      {% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}{% if not c.last_call_at %}<span class="loc">Not called</span>{% endif %}</span>
   </span>
 </a>
 {%- endmacro %}

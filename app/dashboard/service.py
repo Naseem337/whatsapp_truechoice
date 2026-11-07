@@ -45,6 +45,8 @@ class Card:
     follow_up_at: datetime | None
     overdue: bool = False
     preview: str = ""
+    paused: bool = False
+    paused_at: datetime | None = None
 
 
 @dataclass
@@ -122,7 +124,8 @@ class DashboardService:
         preview = " ".join((recent[0].text or "").split())[:90] if recent else ""
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
-                    overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview)
+                    overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
+                    paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None)
 
     def _groups(self, user: StaffUser):
         today = to_ist(self.clock.now()).date()
@@ -253,6 +256,18 @@ class DashboardService:
         return Detail(self._card(user, r, today), self.repo.list_messages(self.cid, r.phone, CONVERSATION_MESSAGES),
                       activity, can_call=r.stage not in CLOSED_STAGES, phone=r.phone,
                       last_call_by=self._name(caller.by) if caller else "")
+
+    def set_ai_paused(self, user: StaffUser, key: str, paused: bool) -> None:
+        """Pause or resume the AI for one customer. A paused chat is stored but the bot stays quiet; it resumes by
+        itself after bot.auto_resume_hours, so a forgotten pause never leaves a customer unanswered for good."""
+        r = self._owned(user, key)
+        customer = self.repo.get_customer(self.cid, r.phone)
+        if customer is None:
+            raise DashboardError("This customer has not chatted with the bot yet.")
+        if customer.bot_paused == paused:
+            return
+        self.repo.set_bot_paused(self.cid, r.phone, paused, at=self.clock.now(), reason="dashboard" if paused else "dashboard_resume")
+        self._log(r, user, "ai", f"AI {'paused' if paused else 'resumed'} by {user.name}")
 
     def _name(self, username: str) -> str:
         if username == ADMIN_USERNAME:

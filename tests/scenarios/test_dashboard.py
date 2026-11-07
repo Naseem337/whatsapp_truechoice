@@ -227,3 +227,21 @@ def test_list_links_open_the_lead_and_the_bot_made_lead_works(env) -> None:
         assert links and all(link.startswith(f"{BASE}/lead/") for link in links)
         for link in links:
             assert client.get(link).status_code == 200
+
+
+def test_pause_and_resume_the_ai_from_the_dashboard(env) -> None:
+    client, repo, service = env
+    key = service.key(HOT_PHONE)
+    sign_in(client)
+    repo.get_or_create_customer(CID, HOT_PHONE, service.clock.now())
+    assert "AI is replying" in client.get(f"{BASE}/lead/{key}").text
+    done = client.post(f"{BASE}/lead/{key}/ai", data={"paused": "1"})
+    assert done.status_code == 303
+    customer = repo.get_customer(CID, HOT_PHONE)
+    assert customer.bot_paused and customer.paused_reason == "dashboard"
+    page = client.get(f"{BASE}/lead/{key}").text
+    assert "AI is paused" in page and "Resume AI" in page and "AI paused" in client.get(f"{BASE}/leads?tab=hot").text
+    assert "AI paused by Anil" in repo.list_activity(CID, HOT_PHONE)[0].text
+    client.post(f"{BASE}/lead/{key}/ai", data={"paused": "0"})
+    assert not repo.get_customer(CID, HOT_PHONE).bot_paused
+    assert "AI resumed by Anil" in repo.list_activity(CID, HOT_PHONE)[0].text

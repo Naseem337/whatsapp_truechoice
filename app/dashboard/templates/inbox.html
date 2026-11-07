@@ -50,6 +50,13 @@
 
     {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 
+    <form class="ai-bar{% if c.paused %} paused{% endif %}" method="post" action="{{ base }}/lead/{{ c.key }}/ai">
+      <span class="ai-dot"></span>
+      <span class="ai-t">{% if c.paused %}<b>AI is paused</b> for this customer. They get no automatic replies{% if c.paused_at %} since {{ c.paused_at | ist }}{% endif %}. It resumes by itself after 24 hours.{% else %}<b>AI is replying</b> to this customer automatically.{% endif %}</span>
+      <input type="hidden" name="paused" value="{{ 0 if c.paused else 1 }}">
+      <button class="btn sm" type="submit">{% if c.paused %}{{ icon("play", "sm") }}Resume AI{% else %}{{ icon("pause", "sm") }}Pause AI{% endif %}</button>
+    </form>
+
     <div class="thread" id="thread">
       {% if c.interest %}<div class="want-card"><span class="l">Looking for</span><b>{{ c.interest }}</b>{% if c.reason %}<small>{{ icon("flame", "sm") }}{{ c.reason }}</small>{% endif %}</div>{% endif %}
       {% set ns = namespace(day="") %}
@@ -76,6 +83,7 @@
       <dl class="facts">
         <div><dt>Status</dt><dd>{{ status(c) }}</dd></div>
         <div><dt>Stage</dt><dd>{{ stage_names[c.stage] }}</dd></div>
+        <div><dt>AI</dt><dd>{% if c.paused %}<span class="tag warn">Paused</span>{% else %}On{% endif %}</dd></div>
         <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
         <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>
         <div><dt>Follow-up</dt><dd class="num{% if c.overdue %} late{% endif %}">{% if c.follow_up_at %}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}{% else %}—{% endif %}</dd></div>
