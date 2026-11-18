@@ -29,7 +29,7 @@ log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 COOKIE = "tc_session"
-THEME = "#0F6B5A"  # default brand accent; a client can override it (see _page)
+THEME = "#4F46E5"  # default brand accent; a client can override it (see _page)
 BRAND_CONTRAST = "#FFFFFF"
 
 router = APIRouter(prefix="/d/{client_id}")
@@ -195,22 +195,41 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
 
 
 @router.get("/leads", response_class=HTMLResponse)
-def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", page: int = 1):
+def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", page: int = 1, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    return _leads_page(request, client_id, service, user, tab, showroom, page)
+    return _leads_page(request, client_id, service, user, tab, showroom, page, msg)
+
+
+@router.post("/leads/bulk")
+def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), temp: str = Form(""),
+               stage: str = Form(""), back: str = Form("")):
+    """Set the rating or stage of several leads at once (the checkboxes in the leads table)."""
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    done = 0
+    for key in keys[:100]:
+        try:
+            service.update(user, key, temp=temp or None, stage=stage or None, comment="", follow_up=None)
+            done += 1
+        except DashboardError:
+            continue
+    target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
+    note = f"Updated {done} lead{'s' if done != 1 else ''}." if done else "Pick at least one lead first."
+    return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(note)}", status_code=303)
 
 
 PAGE_SIZE = 12
 
 
-def _leads_page(request, client_id, service, user, tab, showroom, page=1):
+def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None):
     tab = tab if tab in TABS else "hot"
     cards, counts = service.board(user, tab, showroom)
     pages = max(1, -(-len(cards) // PAGE_SIZE))
     page = min(max(page, 1), pages)
-    return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab,
+    return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
                  cards=cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], total=len(cards), page=page, pages=pages,
                  counts=counts, tabs=TABS, rooms=service.filters(user), f_room=showroom,
                  ago=lambda v: _ago(v, service.clock.now()))

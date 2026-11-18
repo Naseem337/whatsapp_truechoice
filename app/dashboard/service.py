@@ -164,6 +164,8 @@ class DashboardService:
         counts = self._counts(groups, today)
         open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
         month = to_ist(self.clock.now()).strftime("%Y-%m")
+        counts["new_today"] = sum(1 for r in visible if to_ist(r.created_at).date() == today)
+        counts["hot_today"] = sum(1 for r in visible if r.temp == "hot" and to_ist(r.created_at).date() == today)
         counts["open"] = len(open_)
         counts["called_today"] = sum(1 for r in visible if r.last_call_at and to_ist(r.last_call_at).date() == today)
         counts["sold_month"] = sum(1 for r in visible if r.stage == "sold" and to_ist(r.updated_at).strftime("%Y-%m") == month)

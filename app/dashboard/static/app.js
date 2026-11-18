@@ -45,10 +45,28 @@
     if (field) field.value = b.dataset.date;
   });
 
+  /* leads table: select rows, show the bulk bar */
+  var bulk = $("[data-bulk]");
+  if (bulk) {
+    var boxes = function () { return $$("#board input[name=keys]"); };
+    var all = $("[data-select-all]");
+    var sync = function () {
+      var on = boxes().filter(function (b) { return b.checked; }).length;
+      bulk.classList.toggle("on", on > 0);
+      $("[data-bulk-count]", bulk).textContent = on;
+      if (all) { all.checked = on > 0 && on === boxes().length; all.indeterminate = on > 0 && on < boxes().length; }
+      boxes().forEach(function (b) { b.closest("tr").classList.toggle("sel", b.checked); });
+    };
+    document.addEventListener("change", function (e) {
+      if (e.target === all) boxes().forEach(function (b) { b.checked = all.checked; });
+      if (e.target === all || e.target.matches("#board input[name=keys]")) sync();
+    });
+  }
+
   /* the whole table row opens the lead (links, buttons and forms keep their own action) */
   document.addEventListener("click", function (e) {
     var row = e.target.closest("tr.lead");
-    if (!row || e.target.closest("a, button, form") || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    if (!row || e.target.closest("a, button, form, input") || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
     location.href = row.dataset.href;
   });
 })();

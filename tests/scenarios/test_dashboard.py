@@ -254,3 +254,15 @@ def test_stock_page_and_paging(env) -> None:
     assert page.status_code == 200 and "Stock" in page.text and "lakh" in page.text
     assert client.get(f"{BASE}/stock?q=zzzznomatch").text.count("No cars found") == 1
     assert client.get(f"{BASE}/leads?tab=hot&page=99").status_code == 200  # out-of-range page is clamped
+
+
+def test_bulk_update_from_the_leads_table(env) -> None:
+    client, repo, service = env
+    sign_in(client)
+    keys = [service.key(HOT_PHONE), service.key(FREE_PHONE)]
+    done = client.post(f"{BASE}/leads/bulk", data={"keys": keys, "temp": "cold", "back": f"{BASE}/leads?tab=hot"})
+    assert done.status_code == 303 and "Updated 2 leads" in unquote(done.headers["location"])
+    assert repo.get_rating(CID, HOT_PHONE).temp == "cold" and repo.get_rating(CID, FREE_PHONE).temp == "cold"
+    assert "Pick at least one" in unquote(client.post(f"{BASE}/leads/bulk", data={"temp": "hot"}).headers["location"])
+    evil = client.post(f"{BASE}/leads/bulk", data={"keys": keys[:1], "stage": "contacted", "back": "https://evil.example/"})
+    assert evil.headers["location"].startswith(f"{BASE}/leads")  # never redirects off the site

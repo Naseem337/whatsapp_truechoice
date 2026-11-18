@@ -10,6 +10,7 @@
 {#- One lead as a table row. On phones the same markup is drawn as a card. -#}
 {% macro lead_row(c, ago) -%}
 <tr class="lead" data-href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}">
+  <td class="c-sel"><input class="chk" type="checkbox" name="keys" value="{{ c.key }}" form="bulk" aria-label="Select {{ c.name }}"></td>
   <td class="c-name">
     <a href="{{ base }}/lead/{{ c.key }}" class="who">
       <span class="avatar" style="--h: {{ c.name | hue }}" aria-hidden="true">{{ c.name | initials }}</span>
