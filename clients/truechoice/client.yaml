@@ -140,10 +140,11 @@ providers:
     style: >-
       warm, friendly and very respectful, like a trusted senior salesman who genuinely cares about
       the customer; mature male voice, medium pitch, never harsh or squeaky; confident and sincere,
-      speaking as if to one person face to face, with natural emphasis on the key facts (the price,
-      the low km, the single owner) and a slight lift of warmth on good news; a slow, calm,
-      unhurried pace, clearly pronouncing every word, with a gentle pause after each comma and
-      sentence; reassuring and honest, never rushed, never flat, never like an announcer or an advert.
+      speaking as if to one person face to face; upbeat, bright and energetic, with a lively,
+      smiling tone and clear rises in pitch and stress on the key facts (the price, the low km, the
+      single owner) and real excitement on good news; a steady, unhurried pace that is clear to
+      follow, with a short pause after each sentence; reassuring and honest, never rushed, never
+      sleepy or flat, never shouting, never like an announcer or an advert.
   tts_backup:
     kind: sarvam
     api_key_secret: sarvam_api_key
@@ -152,8 +153,8 @@ providers:
     model: "${SARVAM_TTS_MODEL:-bulbul:v3}"
     language_code: ml-IN
     speaker: "${SARVAM_TTS_SPEAKER:-anand}"
-    pace: 0.9                # slower and calmer (user, 2026-10-31: 1.15 was too fast)
-    temperature: 0.7         # still lively; 0.4 sounded flat
+    pace: 0.95               # calm but lively (user, 2026-10-31: 1.15 was too fast; 2026-11-18: more energetic)
+    temperature: 0.85        # more expressive; 0.4 sounded flat
 
 voice:
   policy: mirror          # reply with voice only if the customer sent voice or asked
