@@ -138,10 +138,12 @@ providers:
     model: "${GEMINI_TTS_MODEL:-gemini-3.8-flash-tts}"
     speaker: "${GEMINI_TTS_VOICE:-Algenib}"
     style: >-
-      warm, friendly and very respectful, like a caring host talking to an honoured guest; mature
-      male voice, medium pitch, never harsh or squeaky; a slow, calm, unhurried pace, clearly
-      pronouncing every word, with a gentle pause after each comma and sentence, a smile in the
-      voice on good news; never rushed, never flat.
+      warm, friendly and very respectful, like a trusted senior salesman who genuinely cares about
+      the customer; mature male voice, medium pitch, never harsh or squeaky; confident and sincere,
+      speaking as if to one person face to face, with natural emphasis on the key facts (the price,
+      the low km, the single owner) and a slight lift of warmth on good news; a slow, calm,
+      unhurried pace, clearly pronouncing every word, with a gentle pause after each comma and
+      sentence; reassuring and honest, never rushed, never flat, never like an announcer or an advert.
   tts_backup:
     kind: sarvam
     api_key_secret: sarvam_api_key
