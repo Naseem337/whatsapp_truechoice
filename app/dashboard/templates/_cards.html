@@ -1,23 +1,41 @@
 {% from "_icons.html" import icon, empty_art %}
 {% set stage_names = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked", "sold": "Sold", "lost": "Lost"} %}
+{% set stage_pct = {"new": 15, "contacted": 40, "follow_up": 60, "visit_booked": 80, "sold": 100, "lost": 0} %}
 
-{#- A rating or outcome as a soft "indicator" pill, as in Frappe. -#}
+{#- A rating or outcome as a soft "indicator" pill. -#}
 {% macro status(c) -%}
 {% if c.stage in ("sold", "lost") %}<span class="pill {{ c.stage }}">{{ stage_names[c.stage] }}</span>{% else %}<span class="pill {{ c.temp }}"><i></i>{{ c.temp | title }}</span>{% endif %}
 {%- endmacro %}
 
-{#- One lead in the inbox list, like a conversation: avatar, name, time, last message, then rating and showroom. -#}
-{% macro conv_row(c, ago, selected="") -%}
-<a class="conv{% if selected == c.key %} sel{% endif %}" href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}">
-  <span class="avatar" style="--h: {{ c.name | hue }}" aria-hidden="true">{{ c.name | initials }}</span>
-  <span class="conv-b">
-    <span class="conv-top"><b>{{ c.name }}</b><time>{{ ago(c.last_at) }}</time></span>
-    <span class="conv-msg">{{ c.preview or c.interest or c.reason or "New lead" }}</span>
-    <span class="conv-meta">{{ status(c) }}<span class="loc num">{{ c.phone_shown }}</span>{% if c.showroom %}<span class="loc">{{ icon("map-pin", "sm") }}{{ c.showroom }}</span>{% endif %}
-      {% if c.follow_up_at %}<span class="due{% if c.overdue %} late{% endif %} num">{{ icon("clock", "sm") }}{{ c.follow_up_at | day }}</span>{% endif %}
-      {% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}{% if not c.last_call_at %}<span class="loc">Not called</span>{% endif %}</span>
-  </span>
-</a>
+{#- One lead as a table row. On phones the same markup is drawn as a card. -#}
+{% macro lead_row(c, ago) -%}
+<tr class="lead" data-href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}">
+  <td class="c-name">
+    <a href="{{ base }}/lead/{{ c.key }}" class="who">
+      <span class="avatar" style="--h: {{ c.name | hue }}" aria-hidden="true">{{ c.name | initials }}</span>
+      <span class="who-t"><b>{{ c.name }}</b><small class="num">{{ c.phone_shown }}</small></span>
+    </a>
+    <span class="when">{{ ago(c.last_at) }}</span>
+  </td>
+  <td class="c-status" data-label="Status">{{ status(c) }}{% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}</td>
+  <td class="c-want" data-label="Looking for"><span>{{ c.interest or "—" }}</span><small>{{ c.preview or c.reason }}</small></td>
+  <td class="c-stage" data-label="Stage"><span class="stage-t">{{ stage_names[c.stage] }}</span><span class="bar"><i class="{{ c.stage }}" style="width: {{ stage_pct[c.stage] }}%"></i></span></td>
+  <td class="c-room" data-label="Showroom">{% if c.showroom %}{{ icon("map-pin", "sm") }}{{ c.showroom }}{% else %}—{% endif %}</td>
+  <td class="c-due" data-label="Follow-up">{% if c.follow_up_at %}<span class="due{% if c.overdue %} late{% endif %} num">{{ icon("clock", "sm") }}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}</span>{% elif c.last_call_at %}<span class="due num">{{ icon("phone", "sm") }}Called {{ ago(c.last_call_at) }}</span>{% else %}<span class="muted-d">Not called</span>{% endif %}</td>
+  <td class="c-act">
+    <form method="post" action="{{ base }}/lead/{{ c.key }}/call"><button class="icon-btn" type="submit" title="Call now" aria-label="Call {{ c.name }}">{{ icon("phone") }}</button></form>
+    <a class="icon-btn" href="{{ base }}/lead/{{ c.key }}" title="Open" aria-label="Open {{ c.name }}">{{ icon("eye") }}</a>
+  </td>
+</tr>
+{%- endmacro %}
+
+{#- Previous / Page x of y / Next, as in the Untitled UI table footer. -#}
+{% macro pager(url, page, pages) -%}
+<div class="pager">
+  {% if page > 1 %}<a class="btn sm" href="{{ url }}&page={{ page - 1 }}">Previous</a>{% else %}<span class="btn sm off">Previous</span>{% endif %}
+  <span class="muted-d">Page {{ page }} of {{ pages }}</span>
+  {% if page < pages %}<a class="btn sm" href="{{ url }}&page={{ page + 1 }}">Next</a>{% else %}<span class="btn sm off">Next</span>{% endif %}
+</div>
 {%- endmacro %}
 
 {% macro empty_state(tab) -%}

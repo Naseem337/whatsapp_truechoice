@@ -17,7 +17,7 @@
   function applySearch() {
     var input = $("[data-search-input]");
     var q = input ? input.value.trim().toLowerCase() : "";
-    var rows = $$("#board .conv"), shown = 0;
+    var rows = $$("#board tr.lead"), shown = 0;
     rows.forEach(function (r) {
       var hit = !q || (r.dataset.search || "").indexOf(q) !== -1;
       r.hidden = !hit;
@@ -45,11 +45,10 @@
     if (field) field.value = b.dataset.date;
   });
 
-  /* phones: the "Me" tab opens the account menu */
-  var me = $("#menu-btn-2");
-  if (me && menu) me.addEventListener("click", function (e) { e.stopPropagation(); menu.classList.toggle("open"); });
-
-  /* open the chat at the newest message */
-  var thread = $("#thread");
-  if (thread) thread.scrollTop = thread.scrollHeight;
+  /* the whole table row opens the lead (links, buttons and forms keep their own action) */
+  document.addEventListener("click", function (e) {
+    var row = e.target.closest("tr.lead");
+    if (!row || e.target.closest("a, button, form") || e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+    location.href = row.dataset.href;
+  });
 })();

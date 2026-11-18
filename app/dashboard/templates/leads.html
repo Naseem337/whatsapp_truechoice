@@ -1,0 +1,46 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% from "_cards.html" import lead_row, empty_state, pager with context %}
+{% set labels = {"hot": "Hot", "warm": "Warm", "cold": "Cold", "followups": "Follow-ups", "closed": "Closed"} %}
+{% block title %}{{ labels[tab] }} leads{% endblock %}
+{% block crumbs %}<h1>Leads</h1>{% endblock %}
+{% block actions %}<a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>{% endblock %}
+{% block page %}
+<nav class="views" aria-label="Lead views">
+  {% for t in tabs %}
+  <a href="{{ base }}/leads?tab={{ t }}" class="view {{ t }}{% if t == tab %} on{% endif %}"{% if t == tab %} aria-current="page"{% endif %}>
+    {{ labels[t] }}<span class="num{% if t == 'followups' and counts.overdue %} alert{% endif %}">{{ counts[t] }}</span>
+  </a>
+  {% endfor %}
+</nav>
+
+<section class="stats three" aria-label="Numbers">
+  <a class="stat hot" href="{{ base }}/leads?tab=hot"><span class="l">Hot leads</span><span class="v num">{{ counts.hot }}</span><span class="h">Need a call now</span></a>
+  <a class="stat{% if counts.overdue %} late{% endif %}" href="{{ base }}/leads?tab=followups"><span class="l">Follow-ups due</span><span class="v num">{{ counts.followups }}</span><span class="h">{{ counts.overdue }} overdue</span></a>
+  <a class="stat won" href="{{ base }}/leads?tab=closed"><span class="l">Closed</span><span class="v num">{{ counts.closed }}</span><span class="h">Sold or lost</span></a>
+</section>
+
+<form class="filters" method="get" action="{{ base }}/leads">
+  <input type="hidden" name="tab" value="{{ tab }}">
+  <span class="fchip"><b>{{ labels[tab] }}</b></span>
+  {% if f_room %}<span class="fchip"><b>{{ f_room }}</b><a href="{{ base }}/leads?tab={{ tab }}" aria-label="Clear showroom">×</a></span>{% endif %}
+  <label class="fsel">{{ icon("filter", "sm") }}<span class="sr">Showroom</span>
+    <select name="showroom" aria-label="Showroom" data-autosubmit>
+      <option value="">More filters: all showrooms</option>
+      {% for r in rooms %}<option{% if r == f_room %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select></label>
+  <div class="search">{{ icon("search") }}<label class="sr" for="q">Search leads</label>
+    <input id="q" type="search" autocomplete="off" placeholder="Search name, car or showroom" data-search-input></div>
+</form>
+
+<div class="table-card">
+  {% if cards %}
+  <table class="list" id="board">
+    <thead><tr><th>Lead</th><th>Status</th><th>Looking for</th><th>Stage</th><th>Showroom</th><th>Follow-up</th><th></th></tr></thead>
+    <tbody>{% for c in cards %}{{ lead_row(c, ago) }}{% endfor %}</tbody>
+  </table>
+  <div class="empty" id="no-match" hidden><div class="t">No match</div><div class="s">Try a different name, car or showroom.</div></div>
+  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else ""), page, pages) }}
+  {% else %}{{ empty_state(tab) }}{% endif %}
+</div>
+{% endblock %}

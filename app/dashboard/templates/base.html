@@ -13,14 +13,14 @@
 <link rel="apple-touch-icon" href="/dash-static/icon-192.png">
 <link rel="icon" href="/dash-static/icon-192.png">
 <link rel="preload" href="/dash-static/inter.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="/dash-static/app.css?v=12">
+<link rel="stylesheet" href="/dash-static/app.css?v=13">
 {#- Per-client skin: only these variables change between dealers. -#}
 <style>:root { --brand: {{ theme }}; --brand-contrast: {{ brand_contrast }}; }</style>
 <title>{% block title %}Leads{% endblock %} · {{ shop }}</title>
 </head>
 <body>
 {% block body %}{% endblock %}
-<script src="/dash-static/app.js?v=4" defer></script>
+<script src="/dash-static/app.js?v=5" defer></script>
 <script>
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("{{ base }}/sw.js", {scope: "{{ base }}/"}).catch(function () {});

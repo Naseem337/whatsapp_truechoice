@@ -1,8 +1,8 @@
 // Service worker for the leads app. Pages always come from the network (leads change all the time);
 // the stylesheet and icons are cached so the app opens instantly, and a friendly page shows when offline.
 const BASE = "__BASE__";
-const CACHE = "leads-v12";
-const SHELL = ["/dash-static/app.css?v=12", "/dash-static/app.js?v=4", "/dash-static/inter.woff2", "/dash-static/icon-192.png"];
+const CACHE = "leads-v13";
+const SHELL = ["/dash-static/app.css?v=13", "/dash-static/app.js?v=5", "/dash-static/inter.woff2", "/dash-static/icon-192.png"];
 const OFFLINE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Offline</title><body style="font:16px system-ui;display:grid;place-items:center;min-height:100vh;margin:0;text-align:center;padding:24px">
 <div><h2>You are offline</h2><p>Please check your internet and try again.</p><button onclick="location.reload()" style="font:inherit;padding:12px 20px">Retry</button></div>`;

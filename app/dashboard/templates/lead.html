@@ -1,0 +1,100 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% from "_cards.html" import status with context %}
+{% set c = d.card %}
+{% set stage_names = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked", "sold": "Sold", "lost": "Lost"} %}
+{% block title %}{{ c.name }}{% endblock %}
+{% block crumbs %}<a href="{{ base }}/leads?tab={{ tab }}">Leads</a>{{ icon("chevron-right", "sm") }}<h1>{{ c.name }}</h1>{{ status(c) }}{% endblock %}
+{% macro call_button() %}{% if d.can_call %}<form method="post" action="{{ base }}/lead/{{ c.key }}/call"><button class="btn primary" type="submit">{{ icon("phone") }}Call now</button></form>{% endif %}{% endmacro %}
+{% block actions %}{{ call_button() }}{% endblock %}
+{% block page %}
+{% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
+<div class="detail" id="detail" data-key="{{ c.key }}">
+  <div class="detail-main">
+    <section class="panel hero">
+      <span class="avatar xl" style="--h: {{ c.name | hue }}" aria-hidden="true">{{ c.name | initials }}</span>
+      <div class="hero-t">
+        <h2>{{ c.name }}</h2>
+        <div class="num muted-d">{{ c.phone_shown }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</div>
+        {% if c.interest %}<p class="want">{{ c.interest }}</p>{% endif %}
+        {% if c.reason %}<p class="why">{{ icon("flame", "sm") }}{{ c.reason }}</p>{% endif %}
+      </div>
+    </section>
+
+    <section class="panel chatpanel">
+      <header class="panel-h"><h2>Conversation</h2>
+        <form class="ai-bar{% if c.paused %} paused{% endif %}" method="post" action="{{ base }}/lead/{{ c.key }}/ai">
+          <span class="ai-dot"></span>
+          <span class="ai-t">{% if c.paused %}<b>AI is paused</b>{% else %}<b>AI is replying</b>{% endif %}</span>
+          <input type="hidden" name="paused" value="{{ 0 if c.paused else 1 }}">
+          <button class="btn sm" type="submit">{% if c.paused %}{{ icon("play", "sm") }}Resume AI{% else %}{{ icon("pause", "sm") }}Pause AI{% endif %}</button>
+        </form>
+      </header>
+      {% if c.paused %}<p class="ai-note">The AI is paused for this customer: they get no automatic replies{% if c.paused_at %} since {{ c.paused_at | ist }}{% endif %}. It resumes by itself after 24 hours.</p>{% endif %}
+      <div class="thread" id="thread">
+        {% set ns = namespace(day="") %}
+        {% for m in d.messages %}
+          {% set day = m.ts | day %}
+          {% if day != ns.day %}{% set ns.day = day %}<div class="daysep"><span>{{ day }}</span></div>{% endif %}
+          <div class="bubble {{ m.direction }}">{{ m.text }}<div class="xs num">{{ m.ts | ist("%I:%M %p") }}{% if m.source == "voice" %} · voice{% endif %}</div></div>
+        {% else %}<p class="muted-d" style="text-align:center">No messages yet.</p>{% endfor %}
+      </div>
+    </section>
+
+    <section class="panel">
+      <header class="panel-h"><h2>Activity</h2></header>
+      <div class="timeline pad">
+        {% for a in d.activity %}
+        <div class="log {{ a.kind }}"><span class="dotk"></span>
+          <div><div class="txt">{{ a.text }}</div><div class="xs muted-d num">{{ a.by }} · {{ a.created_at | ist }}</div></div></div>
+        {% else %}<p class="muted-d" style="margin:0">Nothing yet.</p>{% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <aside class="detail-side">
+    <section class="panel">
+      <header class="panel-h"><h2>Details</h2></header>
+      <dl class="facts">
+        <div><dt>Status</dt><dd>{{ status(c) }}</dd></div>
+        <div><dt>Stage</dt><dd>{{ stage_names[c.stage] }}</dd></div>
+        <div><dt>AI</dt><dd>{% if c.paused %}<span class="tag warn">Paused</span>{% else %}On{% endif %}</dd></div>
+        <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
+        <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>
+        <div><dt>Follow-up</dt><dd class="num{% if c.overdue %} late{% endif %}">{% if c.follow_up_at %}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}{% else %}—{% endif %}</dd></div>
+      </dl>
+    </section>
+
+    <section class="panel">
+      <header class="panel-h"><h2>After the call</h2></header>
+      <form method="post" action="{{ base }}/lead/{{ c.key }}/update" class="form pad">
+        <fieldset>
+          <legend>How interested are they?</legend>
+          <div class="seg">
+            {% for t in temps | reverse %}
+            <label class="{{ t }}"><input type="radio" name="temp" value="{{ t }}"{% if t == c.temp %} checked{% endif %}><span>{{ t | title }}</span></label>
+            {% endfor %}
+          </div>
+        </fieldset>
+        <label class="field"><span class="lbl">Stage</span>
+          <select name="stage">{% for s in stages %}<option value="{{ s }}"{% if s == c.stage %} selected{% endif %}>{{ stage_labels[s] }}</option>{% endfor %}</select>
+        </label>
+        <div class="field"><label class="lbl" for="fu">Follow up on</label>
+          <input id="fu" type="date" name="follow_up" value="{{ follow_value }}" class="num">
+          <div class="quick">
+            <button type="button" data-date="{{ tomorrow }}">Tomorrow</button>
+            <button type="button" data-date="{{ in3 }}">3 days</button>
+            <button type="button" data-date="{{ in7 }}">1 week</button>
+            <button type="button" data-date="">Clear</button>
+          </div>
+        </div>
+        <label class="field"><span class="lbl">Comment</span>
+          <textarea name="comment" rows="3" maxlength="1000" placeholder="What did they say?"></textarea>
+        </label>
+        <div><button class="btn primary" type="submit">Save</button></div>
+      </form>
+    </section>
+  </aside>
+</div>
+<div class="sticky-cta">{{ call_button() }}</div>
+{% endblock %}

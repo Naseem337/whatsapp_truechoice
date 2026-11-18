@@ -1,0 +1,39 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% from "_cards.html" import pager with context %}
+{% block title %}Stock{% endblock %}
+{% block crumbs %}<h1>Stock</h1><span class="count-chip num">{{ total }}</span>{% endblock %}
+{% block page %}
+<p class="muted-d lede">Cars available right now. This is the same list the WhatsApp bot answers from.</p>
+{% if error %}<div class="alert" role="alert">{{ error }}</div>{% endif %}
+<form class="filters" method="get" action="{{ base }}/stock">
+  <label class="fsel">{{ icon("filter", "sm") }}<span class="sr">Showroom</span>
+    <select name="showroom" aria-label="Showroom" data-autosubmit>
+      <option value="">All showrooms</option>
+      {% for r in rooms %}<option{% if r == f_room %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select></label>
+  <div class="search">{{ icon("search") }}<label class="sr" for="q">Search cars</label>
+    <input id="q" name="q" type="search" value="{{ q }}" autocomplete="off" placeholder="Search model, colour, fuel"></div>
+  <button class="btn" type="submit">Search</button>
+</form>
+<div class="table-card">
+  {% if cars %}
+  <table class="list stock">
+    <thead><tr><th>Car</th><th>Price</th><th>Km</th><th>Fuel</th><th>Gearbox</th><th>Owner</th><th>Showroom</th></tr></thead>
+    <tbody>{% for c in cars %}
+      <tr>
+        <td class="c-name"><span class="who"><span class="carimg">{% if c.image_url %}<img src="{{ c.image_url }}" alt="" loading="lazy" width="44" height="44">{% else %}{{ icon("car") }}{% endif %}</span>
+          <span class="who-t"><b>{{ c.year }} {{ c.make }} {{ c.model }}</b><small>{{ c.variant }}{% if c.color %}{{ " · " if c.variant }}{{ c.color }}{% endif %}</small></span></span></td>
+        <td data-label="Price"><b class="num">{{ c.price | lakh }}</b></td>
+        <td data-label="Km" class="num">{{ "{:,}".format(c.km) }} km</td>
+        <td data-label="Fuel">{{ c.fuel | title }}</td>
+        <td data-label="Gearbox">{{ (c.transmission or "—") | title }}</td>
+        <td data-label="Owner" class="num">{{ c.owners }}{{ {1: "st", 2: "nd", 3: "rd"}.get(c.owners, "th") }}</td>
+        <td data-label="Showroom">{% if c.location %}{{ icon("map-pin", "sm") }}{{ c.location }}{% else %}—{% endif %}</td>
+      </tr>{% endfor %}
+    </tbody>
+  </table>
+  {{ pager(base ~ "/stock?q=" ~ q ~ "&showroom=" ~ f_room, page, pages) }}
+  {% else %}<div class="empty"><div class="t">No cars found</div><div class="s">Try a different search or showroom.</div></div>{% endif %}
+</div>
+{% endblock %}

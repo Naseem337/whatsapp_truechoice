@@ -17,6 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.templating import Jinja2Templates
 
 from app.core.clock import to_ist
+from app.core.money import format_lakh
 from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.service import (STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up)
@@ -66,7 +67,7 @@ def _hue(name: str) -> int:
     return sum(ord(c) * (i + 1) for i, c in enumerate(name or "?")) % 360
 
 
-templates.env.filters.update(ist=_ist, day=_day, initials=_initials, hue=_hue)
+templates.env.filters.update(ist=_ist, day=_day, initials=_initials, hue=_hue, lakh=lambda v: format_lakh(v))
 
 
 def _client(request: Request, client_id: str):
@@ -179,12 +180,12 @@ def logout(client_id: str):
 
 
 @router.get("/", response_class=HTMLResponse)
-def home(request: Request, client_id: str, tab: str | None = None, showroom: str = ""):
+def home(request: Request, client_id: str, tab: str | None = None, showroom: str = "", page: int = 1):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     if tab is not None:  # older links: /?tab=hot is the lead list
-        return _leads_page(request, client_id, service, user, tab, showroom)
+        return _leads_page(request, client_id, service, user, tab, showroom, page)
     data = service.overview(user)
     hour = to_ist(service.clock.now()).hour
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
@@ -194,26 +195,25 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
 
 
 @router.get("/leads", response_class=HTMLResponse)
-def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = ""):
+def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", page: int = 1):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    return _leads_page(request, client_id, service, user, tab, showroom)
+    return _leads_page(request, client_id, service, user, tab, showroom, page)
 
 
-def _leads_page(request, client_id, service, user, tab, showroom, detail=None, msg=None):
+PAGE_SIZE = 12
+
+
+def _leads_page(request, client_id, service, user, tab, showroom, page=1):
     tab = tab if tab in TABS else "hot"
     cards, counts = service.board(user, tab, showroom)
-    context = dict(user=user, active="inbox", tab=tab, cards=cards, counts=counts, tabs=TABS,
-                   rooms=service.filters(user), f_room=showroom, d=detail, msg=msg,
-                   ago=lambda v: _ago(v, service.clock.now()))
-    if detail is not None:
-        context.update(stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
-                       tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
-                       in7=quick_follow_up(service.clock, 7),
-                       follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
-                                     if detail.card.follow_up_at else ""))
-    return _page(request, "inbox.html", client_id, **context)
+    pages = max(1, -(-len(cards) // PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab,
+                 cards=cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], total=len(cards), page=page, pages=pages,
+                 counts=counts, tabs=TABS, rooms=service.filters(user), f_room=showroom,
+                 ago=lambda v: _ago(v, service.clock.now()))
 
 
 # --------------------------------------------------------------------------- team (manager only)
@@ -281,7 +281,12 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
     if detail is None:
         raise HTTPException(404)
     tab = "closed" if detail.card.stage in ("sold", "lost") else detail.card.temp
-    return _leads_page(request, client_id, service, user, tab, "", detail, msg)
+    return _page(request, "lead.html", client_id, user=user, active="leads", tab=tab, d=detail, msg=msg,
+                 stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
+                 tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
+                 in7=quick_follow_up(service.clock, 7),
+                 follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
+                               if detail.card.follow_up_at else ""))
 
 
 def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
@@ -368,3 +373,29 @@ def new_lead(request: Request, client_id: str, name: str = Form(""), phone: str 
         return _new_lead_page(request, client_id, service, user, error=str(exc), form=form, status_code=422)
     key = service.key(normalize_phone(phone))
     return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={quote(message)}", status_code=303)
+
+
+# --------------------------------------------------------------------------- stock (read-only)
+
+
+@router.get("/stock", response_class=HTMLResponse)
+def stock(request: Request, client_id: str, showroom: str = "", q: str = "", page: int = 1):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        cars = [c for c in _client(request, client_id).inventory.list_all_cars() if c.status == "available"]
+        error = None
+    except Exception:  # the stock source is down: say so instead of a blank page
+        cars, error = [], "The stock list is not available right now. Please try again in a minute."
+    rooms = sorted({c.location for c in cars if c.location})
+    if showroom:
+        cars = [c for c in cars if c.location == showroom]
+    needle = q.strip().lower()
+    if needle:
+        cars = [c for c in cars if needle in f"{c.title} {c.color} {c.fuel} {c.location}".lower()]
+    cars.sort(key=lambda c: (c.listed_on is None, c.listed_on), reverse=True)
+    pages = max(1, -(-len(cars) // PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    return _page(request, "stock.html", client_id, user=user, active="stock", cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
+                 total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error)

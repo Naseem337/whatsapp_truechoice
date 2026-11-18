@@ -223,7 +223,7 @@ def test_list_links_open_the_lead_and_the_bot_made_lead_works(env) -> None:
     update_rating(repo, CID, phone, now, "Ertiga", ["search_cars"], None, "Pattambi")
     sign_in(client, "admin", "boss-pass")
     for tab in ("hot", "cold"):
-        links = re.findall(r'<a class="conv[^"]*" href="([^"]+)"', client.get(f"{BASE}/leads?tab={tab}").text)
+        links = re.findall(r'<tr class="lead" data-href="([^"]+)"', client.get(f"{BASE}/leads?tab={tab}").text)
         assert links and all(link.startswith(f"{BASE}/lead/") for link in links)
         for link in links:
             assert client.get(link).status_code == 200
@@ -245,3 +245,12 @@ def test_pause_and_resume_the_ai_from_the_dashboard(env) -> None:
     client.post(f"{BASE}/lead/{key}/ai", data={"paused": "0"})
     assert not repo.get_customer(CID, HOT_PHONE).bot_paused
     assert "AI resumed by Anil" in repo.list_activity(CID, HOT_PHONE)[0].text
+
+
+def test_stock_page_and_paging(env) -> None:
+    client, _, _ = env
+    sign_in(client)
+    page = client.get(f"{BASE}/stock")
+    assert page.status_code == 200 and "Stock" in page.text and "lakh" in page.text
+    assert client.get(f"{BASE}/stock?q=zzzznomatch").text.count("No cars found") == 1
+    assert client.get(f"{BASE}/leads?tab=hot&page=99").status_code == 200  # out-of-range page is clamped
