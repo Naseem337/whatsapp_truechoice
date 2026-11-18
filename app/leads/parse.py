@@ -169,6 +169,9 @@ def _has(text: str, word: str) -> bool:
     return re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text) is not None
 
 
+_GENERIC_FIRST = frozenset({"new", "grand", "the", "all", "next", "super", "old", "big", "mini", "great"})
+
+
 def rule_based(text: str, aliases: Mapping[str, list[str]], known_models: Iterable[str] = ()) -> LeadRequirement:
     """The fallback reader: budget, km, year, owners, fuel, gearbox, body type, make, model."""
     low = " ".join(text.lower().split())
@@ -181,7 +184,10 @@ def rule_based(text: str, aliases: Mapping[str, list[str]], known_models: Iterab
     owners = None
     if m := re.search(r"(1st|first|single|one|2nd|second|two|3rd|third|three)[\s-]*owner", low):
         owners = {"1st": 1, "first": 1, "single": 1, "one": 1, "2nd": 2, "second": 2, "two": 2}.get(m.group(1), 3)
-    names = [*aliases.keys(), *(s for spellings in aliases.values() for s in spellings), *known_models]
+    known_models = list(known_models)
+    # Customers say "Thar", stock says "Thar Roxx Aws 4WD": the first word of a stock model counts as a name too.
+    first_words = [m.split()[0] for m in known_models if len(m.split()) > 1 and m.split()[0].lower() not in _GENERIC_FIRST]
+    names = [*aliases.keys(), *(s for spellings in aliases.values() for s in spellings), *known_models, *first_words]
     found = [n for n in set(names) if len(compact(n)) >= 3 and _has(low, n.lower())]
     models = sorted(found, key=lambda n: (low.find(n.lower()), -len(n)))  # in the order staff typed them
     return LeadRequirement(

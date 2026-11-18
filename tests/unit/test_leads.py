@@ -172,3 +172,10 @@ def test_short_notes_skip_the_ai_and_long_ones_use_it() -> None:
     req, _, used = extract_requirement(llm, "Swift around 6L, red colour if possible, sunroof would be nice",
                                        ALIASES)
     assert used and req.notes == "red, sunroof"
+
+
+def test_first_word_of_a_stock_model_counts_as_the_model() -> None:
+    """Customers say 'Thar', the stock says 'Thar Roxx Aws 4WD': the bot must still search for it."""
+    from app.leads.parse import rule_based
+    req = rule_based("pink colour thar undo?", {}, ["Thar Roxx Aws 4WD", "Swift VXi"])
+    assert req.models and req.models[0].lower().startswith("thar")
