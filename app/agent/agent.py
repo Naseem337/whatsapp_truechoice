@@ -169,6 +169,14 @@ class Agent:
         self.clock = clock
         self.system_prompt = prompts.build_system_prompt(config)
 
+    @staticmethod
+    def _since_restart(messages: list[Message]) -> list[Message]:
+        """Only what was said after the customer's last RESTART (the older chat stays stored, but is forgotten)."""
+        for i in range(len(messages) - 1, -1, -1):
+            if messages[i].meta.get("restart"):
+                return messages[i + 1:]
+        return messages
+
     # ------------------------------------------------------------------ public
 
     def handle(self, phone: str, text: str, *, source: str = "text",
@@ -179,7 +187,8 @@ class Agent:
         if profile_name and not re.search(r"[A-Za-zഀ-ൿ]", profile_name):
             profile_name = None  # '~', emoji or digits only: WhatsApp's 'no name', so no clue about gender
         customer = self.repo.get_or_create_customer(cid, phone, now)
-        history = self.repo.list_messages(cid, phone, limit=self.config.business_rules.bot.history_messages)
+        history = self._since_restart(
+            self.repo.list_messages(cid, phone, limit=self.config.business_rules.bot.history_messages))
 
         language = detect_language(text, default=customer.language)  # type: ignore[arg-type]
         if language != customer.language:
@@ -201,7 +210,7 @@ class Agent:
                          "the answer they were waiting for (e.g. explain or compare the cars just discussed) "
                          "in the reply; don't ask what they mean and don't mention voice or audio.")
         invited = any(m.direction == "out" and mentions_sulaimani(m.text)
-                      for m in self.repo.list_messages(cid, phone, limit=300))
+                      for m in self._since_restart(self.repo.list_messages(cid, phone, limit=300)))
         if invited:
             notes.append("You ALREADY used the Sulaimani invitation with this customer: never say it again; "
                          "invite them in other plain words if needed.")

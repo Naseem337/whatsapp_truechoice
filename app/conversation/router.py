@@ -36,9 +36,18 @@ from app.whatsapp.parse import InboundMessage
 log = logging.getLogger(__name__)
 
 Outcome = Literal["duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "paused", "ignored",
-                  "unsupported", "voice_problem", "replied", "send_failed"]
+                  "restarted", "unsupported", "voice_problem", "replied", "send_failed"]
 
 SILENT_TYPES = frozenset({"reaction", "sticker"})  # never answered
+
+# RESTART starts the conversation afresh (user, 2026-11-18): the bot forgets the earlier chat. Nothing is deleted:
+# the dashboard keeps the whole chat, and leads, consent and opt-outs are untouched.
+RESTART_WORDS = frozenset({"restart", "/restart", "reset", "/reset", "start over", "restart chat", "restart conversation"})
+RESTART_REPLY = {
+    "ml": "ശരി സാർ, പുതുതായി തുടങ്ങാം. ഏത് വണ്ടിയാണ് നോക്കുന്നത്?",
+    "manglish": "Sheri sir, puthuthayi thudangaam. Ethu vandiyanu nokkunnath?",
+    "en": "Sure, let's start fresh. Which car are you looking for?",
+}
 
 UNSUPPORTED_REPLY = {
     "ml": "ഇത് തുറക്കാൻ പറ്റില്ല, ടെക്സ്റ്റോ വോയ്‌സോ അയക്കാമോ?",
@@ -191,6 +200,15 @@ class MessageRouter:
         def store_in() -> None:
             self.repo.add_message(Message(cid, phone, "in", text, now, source=source, id=msg_id))
 
+        if " ".join(text.lower().split()).strip(" .!") in RESTART_WORDS:
+            store_in()
+            self.repo.clear_pending_action(cid, phone)
+            self.repo.set_bot_paused(cid, phone, False, at=now, reason="restart")
+            self.repo.add_message(Message(cid, phone, "out", "— conversation restarted —", now, source="system",
+                                          meta={"restart": True}))
+            self._send(phone, RESTART_REPLY.get(language, RESTART_REPLY["en"]), store=True)
+            log.info("Conversation restarted by %s", mask_phone(phone))
+            return "restarted"
         if is_opt_out(text, self.config.business_rules.opt_out_extra_phrases):
             store_in()
             first_time = not customer.opted_out

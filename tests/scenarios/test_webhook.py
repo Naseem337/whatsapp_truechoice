@@ -408,3 +408,18 @@ def test_several_numbers_one_bot_each_reply_from_its_own_number(monkeypatch, cli
         b.get("type") == "text" for b in sent_bodies(second))
     assert repo.get_rating("truechoice", CUSTOMER).showroom == "Cochin"  # the Cochin number was used last
     repo.close()
+
+
+def test_restart_makes_the_bot_forget_but_keeps_the_chat(env) -> None:
+    client, llm, repo, sent = env
+    llm.script.extend([MockLLM.text("Swift undo, 2019 model."), MockLLM.text("Namaskaram! Ethu car?")])
+    post(client, payload(text_msg("Swift undo?", "wamid.r1")))
+    restart = post(client, payload(text_msg("RESTART", "wamid.r2")))
+    assert restart.status_code == 200
+    assert any("start fresh" in (b.get("text") or {}).get("body", "") or "puthuthayi" in (b.get("text") or {}).get("body", "")
+               for b in sent_bodies(sent))
+    stored = [m.text for m in repo.list_messages("truechoice", CUSTOMER, limit=50)]
+    assert "Swift undo?" in stored and "— conversation restarted —" in stored  # nothing deleted
+    post(client, payload(text_msg("Hi", "wamid.r3")))
+    seen = " ".join(m.content for m in llm.calls[-1].messages if isinstance(m.content, str))
+    assert "Swift undo" not in seen  # the earlier chat is forgotten
