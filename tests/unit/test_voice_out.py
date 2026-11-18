@@ -67,11 +67,8 @@ def test_voice_reply_gets_checked_spoken_version(agent_with) -> None:
         MockLLM.text("2021 Swift ₹6,95,000-ന് ഉണ്ട്, 28,500 km ഓടിയത്. വിവരങ്ങൾ മെസ്സേജിൽ അയച്ചിട്ടുണ്ട്."),
     )
     reply = agent.handle(PHONE, "Swift undo 7 lakhinu thazhe?", source="voice", want_voice=True)
-    assert reply.spoken_text == ("ട്വന്റി ട്വന്റി വൺ Swift ആറ് ലക്ഷത്തി തൊണ്ണൂറ്റിയഞ്ചായിരം-ന് ഉണ്ട്, "
-                                 "ഇരുപത്തിയെട്ടായിരം കിലോമീറ്റർ ഓടിയത്. വിവരങ്ങൾ മെസ്സേജിൽ അയച്ചിട്ടുണ്ട്.")
-    spoken_call = llm.calls[2]
-    assert "Malayalam script" in spoken_call.system and spoken_call.tools == []
-    assert spoken_call.messages[0].content == reply.text
+    assert reply.spoken_text is None  # car details go as one text message, never as text plus voice (user, 2026-11-18)
+    assert "Swift" in reply.text and len(llm.calls) == 2
 
 
 def test_spoken_version_with_invented_number_is_dropped(agent_with) -> None:
@@ -267,7 +264,7 @@ def test_human_voice_script_instruction_has_spoken_style_and_no_address_words() 
 
 @pytest.mark.parametrize(("text", "expected"), [
     ("Hyundai i20 Asta ഉണ്ട്", "Hyundai i20 Asta ഉണ്ട്"),          # not "i ഇരുപത്"
-    ("Alto 800, XUV700, Thar 4X4, Audi Q3", "Alto 800, XUV700, Thar 4X4, Audi Q3"),
+    ("Alto 800, XUV700, Thar 4X4, Audi Q3", "Alto 800, XUV700, Thar ഫോർ വീൽ ഡ്രൈവ്, Audi Q3"),
     ("2 ഉടമകൾ, 3 കാറുകൾ", "രണ്ട് ഉടമകൾ, മൂന്ന് കാറുകൾ"),         # counts still in Malayalam
 ])
 def test_car_names_keep_their_numbers_in_voice(text: str, expected: str) -> None:

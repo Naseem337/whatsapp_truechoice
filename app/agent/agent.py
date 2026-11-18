@@ -246,7 +246,7 @@ class Agent:
         update_rating(self.repo, cid, phone, now, text, reply.tools_used,
                       reply.handoff.reason if reply.handoff else None, ctx.showroom)
         reply.photos = list(ctx.photos) if reply.guardrail in ("ok", "rewritten") else []
-        if want_voice:
+        if want_voice and not reply.has_car_details:  # car details go as text only, so no voice is made for them
             spoken = self._spoken(reply, facts, meter)
             reply.spoken_text = spoken
             if invited and reply.spoken_text and mentions_sulaimani(reply.spoken_text):

@@ -141,8 +141,7 @@ class MessageRouter:
 
         voice_out = self._voice_out()
         want_voice = bool(voice_out and voice_out.wants_voice(source, text))
-        extra_voice = bool(voice_out and not want_voice and self.config.voice.policy != "never"
-                           and self.config.voice.salesman_voice)
+        extra_voice = False  # user, 2026-11-18: a reply is text OR voice, never both
         reply = self._agent().handle(phone, text, source=source, message_id=msg.id, want_voice=want_voice,
                                      profile_name=msg.profile_name, extra_voice=extra_voice)
         if reply.handoff:
@@ -167,29 +166,12 @@ class MessageRouter:
         return "?" in last[-1].text[-160:]
 
     def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> Outcome:
-        """Text in → text out. Voice in → voice out, never the same words again as text (user rule,
-        2026-10-20); only the car details (list, prices, EMI figures) follow as text to read. If the
-        voice note fails, the full text goes instead, so the customer always gets an answer."""
-        if voice_out and reply.spoken_text and reply.voice_extra:
-            # Text customer: the full text goes first, then a short warm voice note on top (never instead).
-            if not self._send(phone, reply.text, store=False):
-                return "send_failed"
-            voice_out.send(phone, reply.spoken_text, reply.language)  # a failed add-on is fine: the text went
-            return "replied"
-        details = car_details_text(reply.text) if reply.has_car_details else ""
-        if voice_out and reply.spoken_text:
-            # Cars: the list goes FIRST as text, then a short voice note that names the cars and
-            # budgets (user, 2026-10-21). Otherwise the voice note is the whole reply.
-            if details and not self._send(phone, details, store=False):
-                return "send_failed"
+        """One reply, one form (user, 2026-11-18): text OR voice, never both. A voice note in gets a short voice
+        note out, except when the reply has car details (they need reading, so they go as one well-formatted
+        text). If the voice note fails, the text goes instead, so the customer always gets an answer."""
+        if voice_out and reply.spoken_text and not reply.has_car_details:
             if voice_out.send(phone, reply.spoken_text, reply.language):
                 return "replied"
-            # The voice failed: send the rest of the text (the list already went out).
-            listed = details.splitlines()
-            rest = "\n".join(line for line in reply.text.splitlines() if line.strip() and line not in listed)
-            if details and not rest:
-                return "replied"
-            return "replied" if self._send(phone, rest or reply.text, store=False) else "send_failed"
         return "replied" if self._send(phone, reply.text, store=False) else "send_failed"
 
     def _keywords(self, customer: Customer, text: str, msg_id: str, now, source: str) -> Outcome | None:

@@ -35,7 +35,7 @@ It must sound like a real person chatting, NOT reading a notice:
 Bad (stiff): "ഇന്ധന ഉപയോഗം കുറവാണ്, സർവീസ് ചെലവ് കുറവാണ്." Good (spoken): "മൈലേജ് നല്ലതാ... സർവീസ് ചെലവും കുറവാ."
 Rules:
 - Say ONLY what the reply says. Never add a car, fact, price or question that is not in the reply (a greeting stays a greeting).
-- At most 3 short sentences, under 350 characters.
+- At most 2 short sentences, under 200 characters. Short like a quick message, never an essay.
 - Mention only cars the reply names, at most 3. Car brand and model names ALWAYS stay exactly in English letters as written (i20, XUV700, Creta, Alto 800): never translate them, never write them in Malayalam script, never turn their numbers into Malayalam words.
 - Keep every price, year and km figure as digits exactly as in the reply (₹9,80,000, 2021, 42,000 km). Do not add any number that is not in the reply.
 - No lists, car ids, emoji, asterisks or links.
@@ -43,7 +43,7 @@ Reply with the script only.""",
     "en": """Rewrite the WhatsApp reply below as a short voice note, the way a friendly, very respectful Kerala car salesman would say it out loud in simple Indian English: slow and calm, with a pause (comma, "...") after every thought, warm, not formal, not a news reader.
 Sound sincere and personal, like talking to one person face to face: acknowledge what THEY asked for, lead with the strongest fact in the reply, and end with the next step the reply offers; never like an advert. Address the customer politely ("sir"/"madam", "please", "happy to help"), make them feel valued, and gently convince them using ONLY the facts in the reply as reasons that fit their need (budget, single owner, low km, space). Never add a fact, never pressure.
 Rules:
-- At most 3 short sentences, under 300 characters.
+- At most 2 short sentences, under 200 characters. Short like a quick message, never an essay.
 - Mention only cars the reply names, at most 3, by brand, model and year.
 - Keep every price, year and km figure exactly as in the reply. Do not add any number that is not in the reply.
 - No lists, car ids, emoji, asterisks or links.
@@ -177,9 +177,13 @@ def price_as_spoken(amount: float) -> str:
     return words.removesuffix(" രൂപ") if amount >= 100_000 else words
 
 
+_FOUR_WD = re.compile(r"(?<![A-Za-z0-9])4\s*[-x×]\s*4(?![A-Za-z0-9])|(?<![A-Za-z0-9])4\s*-?\s*wd(?![A-Za-z0-9])", re.I)
+
+
 def to_speech(text: str, language: str) -> str:
     """Make a script ready for TTS: no markup or car ids; for Malayalam, numbers as words."""
     out = _CAR_ID.sub("", text)
+    out = _FOUR_WD.sub("four wheel drive" if speech_language(language) == "en" else "ഫോർ വീൽ ഡ്രൈവ്", out)
     out = _EMOJI.sub("", out).replace("*", "").replace("_", " ").replace("•", "")
     if speech_language(language) == "en":
         out = re.sub(r"₹\s*", "Rupees ", out)
