@@ -5,15 +5,17 @@
 {% from "_icons.html" import icon %}
 {% set is_admin = user.role == "admin" %}
 {% set hot = counts.hot if counts is defined and counts else 0 %}
+{% set unread_n = unread_chats if unread_chats is defined and unread_chats else 0 %}
 {% macro brand() %}
 <a class="wordmark" href="{{ base }}/" title="{{ shop }}">{% if logo_url %}<img src="{{ logo_url }}" alt="{{ shop }}">{% else %}<span class="mark" aria-hidden="true">{{ shop[:1] }}</span><span class="name">{{ shop }}</span>{% endif %}</a>
 {% endmacro %}
 {% block body %}
-<div class="app">
+<div class="app{% block app_class %}{% endblock %}">
   <aside class="sidebar" aria-label="Main">
     {{ brand() }}
     <nav class="side-nav">
       <a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>
+      <a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>
       <a class="nav{% if active == 'leads' %} on{% endif %}" href="{{ base }}/leads?tab=hot">{{ icon("message") }}<span>Leads</span>{% if hot %}<b class="count num">{{ hot }}</b>{% endif %}</a>
       <a class="nav{% if active == 'stock' %} on{% endif %}" href="{{ base }}/stock">{{ icon("car") }}<span>Stock</span></a>
       <a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>
@@ -43,15 +45,18 @@
       </div>
     </header>
 
+    {% block main_content %}
     <div class="page-head">
       <div class="crumbs">{% block crumbs %}{% endblock %}</div>
       <div class="actions">{% block actions %}{% endblock %}</div>
     </div>
     <main class="page">{% block page %}{% endblock %}</main>
+    {% endblock %}
   </div>
 
   <nav class="tabbar" aria-label="Main">
     <a href="{{ base }}/"{% if active == 'home' %} class="on"{% endif %}>{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>
+    <a href="{{ base }}/inbox"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message-circle") }}<span>Inbox</span></a>
     <a href="{{ base }}/leads?tab=hot"{% if active == 'leads' %} class="on"{% endif %}>{{ icon("message") }}<span>Leads</span></a>
     <a href="{{ base }}/stock"{% if active == 'stock' %} class="on"{% endif %}>{{ icon("car") }}<span>Stock</span></a>
     <a href="{{ base }}/new-lead"{% if active == 'new' %} class="on"{% endif %}>{{ icon("plus") }}<span>New</span></a>

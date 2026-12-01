@@ -63,12 +63,14 @@ class VoiceOut:
             media_id = self._voice_note(spoken_text, language_code)
             if media_id is None:
                 return False
-            self.whatsapp.send_audio(phone, media_id, voice=True)
+            wamid = self.whatsapp.send_audio(phone, media_id, voice=True)
         except (AudioError, WhatsAppError) as exc:
             log.error("Voice reply to %s failed, text was sent: %s", mask_phone(phone), exc)
             return False
-        self.repo.add_message(Message(cid, phone, "out", spoken_text, self.clock.now(), source="voice",
-                                      meta={"voice_note": True}))
+        msg = Message(cid, phone, "out", spoken_text, self.clock.now(), source="voice",
+                      meta={"voice_note": True}, status="sent", wa_id=wamid, sender="ai")
+        self.repo.add_message(msg)
+        self.repo.put_cached_media(cid, f"msg_media:{msg.id}", media_id, now + timedelta(days=CACHE_DAYS))
         return True
 
     def _voice_note(self, text: str, language_code: str) -> str | None:

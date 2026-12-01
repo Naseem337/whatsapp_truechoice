@@ -180,6 +180,7 @@ class WhatsAppNumber(BaseModel):
 
 class WhatsAppConfig(BaseModel):
     phone_number_id: str
+    waba_id: str = ""
     # The number above is the main one (alerts and staff messages go out from it). List the others here.
     numbers: list[WhatsAppNumber] = []
     graph_api_version: str = "v25.0"

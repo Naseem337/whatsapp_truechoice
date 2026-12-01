@@ -293,7 +293,8 @@ class AlertEngine:
         text = "\n".join([f"[Stock alert] {ALERT_INTRO[len(lines)]}", *(f"{i}. {line}" for i, line in
                                                                           enumerate(lines, 1))])
         self.repo.add_message(Message(cid, phone, "out", text, now, source="template", id=wamid, alert_id=batch,
-                                      meta={"template": template, "cars": ids}))
+                                      meta={"template": template, "cars": ids}, status="sent", wa_id=wamid,
+                                      sender="system"))
         for pick in picks:
             if pick.wish.lead and pick.wish.lead.status == "active":
                 pick.wish.lead.status, pick.wish.lead.updated_at = "notified", now

@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import json
+import logging
+import re
 import sqlite3
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from threading import RLock
+from typing import Any, Literal
 
 from app.storage.models import (
+    HUMAN_OUTBOUND_SOURCES,
+    MESSAGE_STATUS_RANK,
     AlertLog,
     AlertStatus,
     ConsentSource,
@@ -17,17 +23,21 @@ from app.storage.models import (
     Enquiry,
     EnquiryStatus,
     Lead,
+    LeadActivity,
     LeadRequirement,
     LeadStatus,
     Message,
+    MessageStatus,
     PendingAction,
-    LeadActivity,
     Rating,
     Requirement,
-    StaffUser,
     RequirementStatus,
+    StaffUser,
 )
 from app.storage.repository import NotFound
+
+log = logging.getLogger(__name__)
+EventCallback = Callable[[str, str, dict[str, Any]], None]
 
 
 _SCHEMA = """
@@ -47,6 +57,8 @@ CREATE TABLE IF NOT EXISTS customers (
     paused_reason TEXT,
     last_inbound_at TEXT,
     last_outbound_at TEXT,
+    last_read_at TEXT,
+    number_id TEXT,
     PRIMARY KEY (client_id, phone)
 );
 CREATE TABLE IF NOT EXISTS messages (
@@ -59,6 +71,10 @@ CREATE TABLE IF NOT EXISTS messages (
     source TEXT NOT NULL,
     alert_id TEXT,
     meta TEXT NOT NULL,
+    status TEXT,
+    wa_id TEXT,
+    sender TEXT,
+    error TEXT,
     PRIMARY KEY (client_id, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_customer
@@ -121,6 +137,7 @@ CREATE TABLE IF NOT EXISTS lead_activity (
     by TEXT NOT NULL,
     text TEXT NOT NULL,
     created_at TEXT NOT NULL,
+    updated_at TEXT,
     PRIMARY KEY (client_id, id)
 );
 CREATE INDEX IF NOT EXISTS lead_activity_by_phone ON lead_activity (client_id, phone, created_at DESC);
@@ -224,16 +241,30 @@ def _read_dt(value: str | None) -> datetime | None:
 class SQLiteRepository:
     """Tenant-scoped SQLite storage with atomic alert, counter and dedupe writes."""
 
-    def __init__(self, database: str | Path) -> None:
+    def __init__(self, database: str | Path, *, on_event: EventCallback | None = None) -> None:
         self._database = str(database)
         self._lock = RLock()
+        self._on_event: EventCallback | None = on_event
         self._connection = sqlite3.connect(self._database, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON")
         self._migrate_old_leads_table()
         self._connection.executescript(_SCHEMA)
         self._migrate_ratings_table()
+        self._migrate_inbox_columns()
         self._connection.commit()
+
+    def set_event_listener(self, listener: EventCallback | None) -> None:
+        self._on_event = listener
+
+    def _emit(self, client_id: str, event: str, payload: dict[str, Any]) -> None:
+        listener = self._on_event
+        if listener is None:
+            return
+        try:
+            listener(client_id, event, payload)
+        except Exception:
+            log.exception("Event listener failed on %s for %s", event, client_id)
 
     def _migrate_old_leads_table(self) -> None:
         """Before 2026-10-20 the chat visit/test-drive requests lived in a `leads` table. They are
@@ -255,6 +286,22 @@ class SQLiteRepository:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
         self._connection.commit()
 
+    def _migrate_inbox_columns(self) -> None:
+        """Add Coexistence inbox columns and indexes to older SQLite databases without losing data."""
+        cust_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(customers)")}
+        for name, ddl in (("last_read_at", "TEXT"), ("number_id", "TEXT")):
+            if name not in cust_cols:
+                self._connection.execute(f"ALTER TABLE customers ADD COLUMN {name} {ddl}")
+        msg_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(messages)")}
+        for name, ddl in (("status", "TEXT"), ("wa_id", "TEXT"), ("sender", "TEXT"), ("error", "TEXT")):
+            if name not in msg_cols:
+                self._connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {ddl}")
+        act_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(lead_activity)")}
+        if "updated_at" not in act_cols:
+            self._connection.execute("ALTER TABLE lead_activity ADD COLUMN updated_at TEXT")
+        self._connection.execute("CREATE INDEX IF NOT EXISTS messages_by_wa_id ON messages (client_id, wa_id)")
+        self._connection.execute("CREATE INDEX IF NOT EXISTS messages_by_client_ts ON messages (client_id, ts DESC)")
+
     def close(self) -> None:
         with self._lock:
             self._connection.close()
@@ -271,6 +318,7 @@ class SQLiteRepository:
 
     @staticmethod
     def _customer(row: sqlite3.Row) -> Customer:
+        keys = row.keys()
         return Customer(
             client_id=row["client_id"], phone=row["phone"], created_at=_read_dt(row["created_at"]),
             name=row["name"], language=row["language"], consent=bool(row["consent"]),
@@ -279,14 +327,22 @@ class SQLiteRepository:
             bot_paused=bool(row["bot_paused"]), paused_at=_read_dt(row["paused_at"]),
             paused_reason=row["paused_reason"], last_inbound_at=_read_dt(row["last_inbound_at"]),
             last_outbound_at=_read_dt(row["last_outbound_at"]),
+            last_read_at=_read_dt(row["last_read_at"]) if "last_read_at" in keys else None,
+            number_id=row["number_id"] if "number_id" in keys else None,
         )
 
     @staticmethod
     def _message(row: sqlite3.Row) -> Message:
+        keys = row.keys()
         return Message(
             client_id=row["client_id"], phone=row["phone"], direction=row["direction"],
             text=row["text"], ts=_read_dt(row["ts"]), source=row["source"], id=row["id"],
             alert_id=row["alert_id"], meta=json.loads(row["meta"]),
+            status=row["status"] if "status" in keys else None,
+            wa_id=row["wa_id"] if "wa_id" in keys else None,
+            sender=row["sender"] if "sender" in keys else None,
+            error=row["error"] if "error" in keys else None,
+            seq=int(row["seq"]) if "seq" in keys and row["seq"] is not None else None,
         )
 
     @staticmethod
@@ -335,20 +391,26 @@ class SQLiteRepository:
 
     def save_customer(self, customer: Customer) -> None:
         self._execute(
-            """INSERT INTO customers VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO customers (
+                client_id, phone, created_at, name, language, consent, consent_at, consent_source,
+                consent_recorded_by, opted_out_at, bot_paused, paused_at, paused_reason,
+                last_inbound_at, last_outbound_at, last_read_at, number_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               created_at=excluded.created_at, name=excluded.name, language=excluded.language,
               consent=excluded.consent, consent_at=excluded.consent_at,
               consent_source=excluded.consent_source, consent_recorded_by=excluded.consent_recorded_by,
               opted_out_at=excluded.opted_out_at, bot_paused=excluded.bot_paused,
               paused_at=excluded.paused_at, paused_reason=excluded.paused_reason,
-              last_inbound_at=excluded.last_inbound_at, last_outbound_at=excluded.last_outbound_at""",
+              last_inbound_at=excluded.last_inbound_at, last_outbound_at=excluded.last_outbound_at,
+              last_read_at=excluded.last_read_at, number_id=excluded.number_id""",
             (customer.client_id, customer.phone, _dt(customer.created_at), customer.name,
              customer.language, int(customer.consent), _dt(customer.consent_at), customer.consent_source,
              customer.consent_recorded_by, _dt(customer.opted_out_at), int(customer.bot_paused),
              _dt(customer.paused_at), customer.paused_reason, _dt(customer.last_inbound_at),
-             _dt(customer.last_outbound_at)),
+             _dt(customer.last_outbound_at), _dt(customer.last_read_at), customer.number_id),
         )
+        self._emit(customer.client_id, "conversation.updated", {"phone": customer.phone})
 
     def list_customers(self, client_id: str, limit: int = 100) -> list[Customer]:
         with self._lock:
@@ -391,27 +453,107 @@ class SQLiteRepository:
             "WHERE client_id=? AND phone=?",
             (int(paused), _dt(at) if paused else None, reason if paused else None, client_id, phone),
         )
+        self._emit(client_id, "conversation.updated", {"phone": phone, "bot_paused": paused, "reason": reason})
 
-    def add_message(self, message: Message) -> None:
+    def set_customer_number(self, client_id: str, phone: str, number_id: str, now: datetime) -> None:
+        if not number_id:
+            return
+        self.get_or_create_customer(client_id, phone, now)
+        self._execute(
+            "UPDATE customers SET number_id=? WHERE client_id=? AND phone=?",
+            (number_id, client_id, phone),
+        )
+
+    def count_unread(self, client_id: str, phone: str) -> int:
+        row = self._one(
+            """SELECT COUNT(*) AS n FROM messages m
+            LEFT JOIN customers c ON c.client_id=m.client_id AND c.phone=m.phone
+            WHERE m.client_id=? AND m.phone=? AND m.direction='in'
+              AND (c.last_read_at IS NULL OR m.ts > c.last_read_at)
+              AND COALESCE(json_extract(m.meta, '$.history_read'), 0) = 0""",
+            (client_id, phone),
+        )
+        return int(row["n"]) if row else 0
+
+    def mark_conversation_read(self, client_id: str, phone: str, at: datetime) -> int:
+        self.get_or_create_customer(client_id, phone, at)
         with self._lock:
+            before = self.count_unread(client_id, phone)
+            cust = self._connection.execute(
+                "SELECT last_inbound_at, last_read_at FROM customers WHERE client_id=? AND phone=?",
+                (client_id, phone),
+            ).fetchone()
+            target = _dt(at)
+            if cust and cust["last_inbound_at"] and cust["last_inbound_at"] > target:
+                target = cust["last_inbound_at"]
+            if cust and cust["last_read_at"] and cust["last_read_at"] > target:
+                target = cust["last_read_at"]
             self._connection.execute(
-                "INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (message.client_id, message.id, message.phone, message.direction, message.text,
-                 _dt(message.ts), message.source, message.alert_id,
-                 json.dumps(message.meta, separators=(",", ":"))),
-            )
-            self._connection.execute(
-                """INSERT INTO customers (client_id, phone, created_at, language, consent, bot_paused)
-                VALUES (?, ?, ?, 'en', 0, 0) ON CONFLICT (client_id, phone) DO NOTHING""",
-                (message.client_id, message.phone, _dt(message.ts)),
-            )
-            column = "last_inbound_at" if message.direction == "in" else "last_outbound_at"
-            self._connection.execute(
-                f"UPDATE customers SET {column}=CASE WHEN {column} IS NULL OR {column}<? "
-                f"THEN ? ELSE {column} END WHERE client_id=? AND phone=?",
-                (_dt(message.ts), _dt(message.ts), message.client_id, message.phone),
+                "UPDATE customers SET last_read_at=? WHERE client_id=? AND phone=?",
+                (target, client_id, phone),
             )
             self._connection.commit()
+        if before:
+            self._emit(client_id, "conversation.updated", {"phone": phone, "unread_count": 0})
+        return before
+
+    def add_message(self, message: Message) -> None:
+        ts_str = _dt(message.ts)
+        inserted = False
+        seq_val: int | None = None
+        with self._lock:
+            cursor = self._connection.execute(
+                """INSERT INTO messages (
+                    client_id, id, phone, direction, text, ts, source, alert_id, meta,
+                    status, wa_id, sender, error
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (client_id, id) DO NOTHING""",
+                (message.client_id, message.id, message.phone, message.direction, message.text,
+                 ts_str, message.source, message.alert_id,
+                 json.dumps(message.meta, separators=(",", ":")),
+                 message.status, message.wa_id, message.sender, message.error),
+            )
+            if cursor.rowcount:
+                inserted = True
+                seq_val = cursor.lastrowid
+                message.seq = seq_val
+                self._connection.execute(
+                    """INSERT INTO customers (client_id, phone, created_at, language, consent, bot_paused)
+                    VALUES (?, ?, ?, 'en', 0, 0) ON CONFLICT (client_id, phone) DO NOTHING""",
+                    (message.client_id, message.phone, ts_str),
+                )
+                column = "last_inbound_at" if message.direction == "in" else "last_outbound_at"
+                self._connection.execute(
+                    f"UPDATE customers SET {column}=CASE WHEN {column} IS NULL OR {column}<? "
+                    f"THEN ? ELSE {column} END WHERE client_id=? AND phone=?",
+                    (ts_str, ts_str, message.client_id, message.phone),
+                )
+                if message.is_human_staff:
+                    self._connection.execute(
+                        "UPDATE customers SET last_read_at=CASE WHEN last_read_at IS NULL OR last_read_at<? "
+                        "THEN ? ELSE last_read_at END WHERE client_id=? AND phone=?",
+                        (ts_str, ts_str, message.client_id, message.phone),
+                    )
+            self._connection.commit()
+        if inserted:
+            self._emit(message.client_id, "message.created", {
+                "phone": message.phone, "message_id": message.id, "seq": seq_val,
+                "direction": message.direction, "origin": message.origin,
+            })
+
+    def get_message(self, client_id: str, message_id: str) -> Message | None:
+        row = self._one(
+            "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND (id=? OR wa_id=?) LIMIT 1",
+            (client_id, message_id, message_id),
+        )
+        return self._message(row) if row else None
+
+    def find_message_by_media(self, client_id: str, media_id: str) -> Message | None:
+        row = self._one(
+            "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND json_extract(meta, '$.media_id')=? LIMIT 1",
+            (client_id, media_id),
+        )
+        return self._message(row) if row else None
 
     def list_messages(self, client_id: str, phone: str, limit: int = 50) -> list[Message]:
         with self._lock:
@@ -421,6 +563,241 @@ class SQLiteRepository:
                 (client_id, phone, limit),
             ).fetchall()
         return [self._message(row) for row in rows]
+
+    def list_messages_page(self, client_id: str, phone: str, *, limit: int = 50,
+                           before_seq: int | None = None,
+                           after_seq: int | None = None) -> tuple[list[Message], bool]:
+        limit = max(1, min(limit, 200))
+        with self._lock:
+            if after_seq is not None:
+                rows = self._connection.execute(
+                    """SELECT rowid AS seq, * FROM messages
+                    WHERE client_id=? AND phone=? AND rowid>?
+                    ORDER BY ts ASC, seq ASC LIMIT ?""",
+                    (client_id, phone, after_seq, limit + 1),
+                ).fetchall()
+                has_more = len(rows) > limit
+                return [self._message(r) for r in rows[:limit]], has_more
+
+            if before_seq is not None:
+                anchor = self._connection.execute(
+                    "SELECT ts FROM messages WHERE client_id=? AND phone=? AND rowid=?",
+                    (client_id, phone, before_seq),
+                ).fetchone()
+                if anchor is None:
+                    return [], False
+                anchor_ts = anchor["ts"]
+                rows = self._connection.execute(
+                    """SELECT rowid AS seq, * FROM messages
+                    WHERE client_id=? AND phone=? AND (ts < ? OR (ts = ? AND rowid < ?))
+                    ORDER BY ts DESC, seq DESC LIMIT ?""",
+                    (client_id, phone, anchor_ts, anchor_ts, before_seq, limit + 1),
+                ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    """SELECT rowid AS seq, * FROM messages
+                    WHERE client_id=? AND phone=?
+                    ORDER BY ts DESC, seq DESC LIMIT ?""",
+                    (client_id, phone, limit + 1),
+                ).fetchall()
+            has_more = len(rows) > limit
+            sliced = list(reversed(rows[:limit]))
+        return [self._message(r) for r in sliced], has_more
+
+    def update_message_delivery(self, client_id: str, message_id: str, *, status: MessageStatus,
+                                wa_id: str | None = None, error: str | None = None) -> Message | None:
+        updated_msg: Message | None = None
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND (id=? OR wa_id=?) LIMIT 1",
+                (client_id, message_id, message_id),
+            ).fetchone()
+            if row is None:
+                return None
+            current_status = row["status"]
+            next_status = current_status
+            next_error = row["error"]
+            if status == "failed":
+                if current_status not in ("delivered", "read"):
+                    next_status = "failed"
+                    next_error = error
+            else:
+                cur_rank = MESSAGE_STATUS_RANK.get(current_status or "", -1)
+                new_rank = MESSAGE_STATUS_RANK.get(status, -1)
+                if current_status == "failed" or new_rank >= cur_rank:
+                    next_status = status
+                    if status in ("sent", "delivered", "read"):
+                        next_error = None
+            next_wa_id = wa_id or row["wa_id"]
+            if (next_status, next_wa_id, next_error) == (current_status, row["wa_id"], row["error"]):
+                return self._message(row)
+            self._connection.execute(
+                "UPDATE messages SET status=?, wa_id=?, error=? WHERE client_id=? AND id=?",
+                (next_status, next_wa_id, next_error, client_id, row["id"]),
+            )
+            self._connection.commit()
+            fresh = self._connection.execute(
+                "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND id=?",
+                (client_id, row["id"]),
+            ).fetchone()
+            updated_msg = self._message(fresh) if fresh else None
+        if updated_msg is not None:
+            self._emit(client_id, "message.updated", {
+                "phone": updated_msg.phone, "message_id": updated_msg.id,
+                "wa_id": updated_msg.wa_id, "status": updated_msg.status, "error": updated_msg.error,
+            })
+        return updated_msg
+
+    def apply_echo_mutation(self, client_id: str, original_wa_id: str, *,
+                            action: Literal["edit", "revoke"], new_text: str | None = None,
+                            at: datetime | None = None) -> Message | None:
+        updated_msg: Message | None = None
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND (id=? OR wa_id=?) LIMIT 1",
+                (client_id, original_wa_id, original_wa_id),
+            ).fetchone()
+            if row is None:
+                return None
+            meta = json.loads(row["meta"] or "{}")
+            text = row["text"]
+            if action == "revoke":
+                meta["revoked"] = True
+                if at:
+                    meta["revoked_at"] = _dt(at)
+                text = "[Message deleted on WhatsApp]"
+            elif action == "edit" and new_text is not None:
+                meta["edited"] = True
+                if at:
+                    meta["edited_at"] = _dt(at)
+                text = new_text
+            self._connection.execute(
+                "UPDATE messages SET text=?, meta=? WHERE client_id=? AND id=?",
+                (text, json.dumps(meta, separators=(",", ":")), client_id, row["id"]),
+            )
+            self._connection.commit()
+            fresh = self._connection.execute(
+                "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND id=?",
+                (client_id, row["id"]),
+            ).fetchone()
+            updated_msg = self._message(fresh) if fresh else None
+        if updated_msg is not None:
+            self._emit(client_id, "message.updated", {
+                "phone": updated_msg.phone, "message_id": updated_msg.id,
+                "wa_id": updated_msg.wa_id, "action": action,
+            })
+        return updated_msg
+
+    def latest_human_outbound_at(self, client_id: str, phone: str) -> datetime | None:
+        marks = ", ".join("?" for _ in HUMAN_OUTBOUND_SOURCES)
+        row = self._one(
+            f"SELECT MAX(ts) AS last_ts FROM messages WHERE client_id=? AND phone=? "
+            f"AND direction='out' AND source IN ({marks})",
+            (client_id, phone, *sorted(HUMAN_OUTBOUND_SOURCES)),
+        )
+        return _read_dt(row["last_ts"]) if row and row["last_ts"] else None
+
+    def conversation_summaries(self, client_id: str, search: str = "") -> list[dict[str, Any]]:
+        needle = search.strip().lower()
+        digits = re.sub(r"\D", "", needle)
+        where_extra = ""
+        extra_params: list[Any] = []
+        if needle:
+            like = f"%{needle}%"
+            clauses = [
+                "LOWER(COALESCE(c.name, '')) LIKE ?",
+                "LOWER(c.phone) LIKE ?",
+                "EXISTS (SELECT 1 FROM enquiries e WHERE e.client_id=c.client_id AND e.phone=c.phone AND LOWER(COALESCE(e.name, '')) LIKE ?)",
+                "EXISTS (SELECT 1 FROM leads l WHERE l.client_id=c.client_id AND l.phone=c.phone AND LOWER(COALESCE(l.name, '')) LIKE ?)",
+                "EXISTS (SELECT 1 FROM messages ms WHERE ms.client_id=c.client_id AND ms.phone=c.phone AND LOWER(ms.text) LIKE ?)",
+            ]
+            extra_params.extend([like, like, like, like, like])
+            if len(digits) >= 3:
+                clauses.append("REPLACE(c.phone, '+', '') LIKE ?")
+                extra_params.append(f"%{digits}%")
+            where_extra = f" AND ({' OR '.join(clauses)})"
+
+        sql = f"""
+        WITH all_phones AS (
+            SELECT phone FROM customers WHERE client_id=?
+            UNION
+            SELECT phone FROM ratings WHERE client_id=?
+        ),
+        latest_msg AS (
+            SELECT m.*, m.rowid AS seq,
+                   ROW_NUMBER() OVER (PARTITION BY m.phone ORDER BY m.ts DESC, m.rowid DESC) AS rn
+            FROM messages m
+            WHERE m.client_id=?
+        ),
+        unread_counts AS (
+            SELECT m.phone, COUNT(*) AS unread
+            FROM messages m
+            LEFT JOIN customers cu ON cu.client_id=m.client_id AND cu.phone=m.phone
+            WHERE m.client_id=?
+              AND m.direction='in'
+              AND (cu.last_read_at IS NULL OR m.ts > cu.last_read_at)
+              AND COALESCE(json_extract(m.meta, '$.history_read'), 0) = 0
+            GROUP BY m.phone
+        )
+        SELECT
+            ap.phone AS p_phone,
+            c.client_id, c.phone, c.created_at, c.name, c.language, c.consent, c.consent_at,
+            c.consent_source, c.consent_recorded_by, c.opted_out_at, c.bot_paused, c.paused_at,
+            c.paused_reason, c.last_inbound_at, c.last_outbound_at, c.last_read_at, c.number_id,
+            lm.id AS msg_id, lm.direction AS msg_direction, lm.text AS msg_text, lm.ts AS msg_ts,
+            lm.source AS msg_source, lm.alert_id AS msg_alert_id, lm.meta AS msg_meta,
+            lm.status AS msg_status, lm.wa_id AS msg_wa_id, lm.sender AS msg_sender,
+            lm.error AS msg_error, lm.seq AS msg_seq,
+            COALESCE(uc.unread, 0) AS unread_count,
+            r.temp AS rating_temp, r.reason AS rating_reason, r.stage AS rating_stage,
+            r.showroom AS rating_showroom, r.updated_at AS rating_updated_at, r.created_at AS rating_created_at
+        FROM all_phones ap
+        LEFT JOIN customers c ON c.client_id=? AND c.phone=ap.phone
+        LEFT JOIN latest_msg lm ON lm.phone=ap.phone AND lm.rn=1
+        LEFT JOIN unread_counts uc ON uc.phone=ap.phone
+        LEFT JOIN ratings r ON r.client_id=? AND r.phone=ap.phone
+        WHERE 1=1 {where_extra}
+        ORDER BY COALESCE(
+            lm.ts,
+            c.last_inbound_at,
+            c.last_outbound_at,
+            r.updated_at,
+            c.created_at,
+            r.created_at
+        ) DESC, COALESCE(lm.seq, 0) DESC
+        """
+        params = [client_id, client_id, client_id, client_id, client_id, client_id, *extra_params]
+        with self._lock:
+            rows = self._connection.execute(sql, params).fetchall()
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            customer = None
+            if row["created_at"] is not None:
+                customer = self._customer(row)
+            last_msg = None
+            if row["msg_id"] is not None:
+                last_msg = Message(
+                    client_id=client_id, phone=row["p_phone"], direction=row["msg_direction"],
+                    text=row["msg_text"], ts=_read_dt(row["msg_ts"]), source=row["msg_source"],
+                    id=row["msg_id"], alert_id=row["msg_alert_id"],
+                    meta=json.loads(row["msg_meta"] or "{}"),
+                    status=row["msg_status"], wa_id=row["msg_wa_id"],
+                    sender=row["msg_sender"], error=row["msg_error"],
+                    seq=int(row["msg_seq"]) if row["msg_seq"] is not None else None,
+                )
+            results.append({
+                "phone": row["p_phone"],
+                "customer": customer,
+                "last_message": last_msg,
+                "unread_count": int(row["unread_count"] or 0),
+                "rating_temp": row["rating_temp"],
+                "rating_reason": row["rating_reason"] or "",
+                "rating_stage": row["rating_stage"] or "new",
+                "rating_showroom": row["rating_showroom"],
+                "rating_at": _read_dt(row["rating_updated_at"] or row["rating_created_at"]),
+            })
+        return results
 
     def set_pending_action(self, action: PendingAction) -> None:
         self._execute(
@@ -776,20 +1153,55 @@ class SQLiteRepository:
             rows = self._connection.execute(sql + " ORDER BY name", (client_id,)).fetchall()
         return [self._staff(row) for row in rows]
 
+    @staticmethod
+    def _activity(row: sqlite3.Row) -> LeadActivity:
+        keys = row.keys()
+        return LeadActivity(
+            client_id=row["client_id"], phone=row["phone"], kind=row["kind"], by=row["by"],
+            created_at=_read_dt(row["created_at"]), text=row["text"], id=row["id"],
+            updated_at=_read_dt(row["updated_at"]) if "updated_at" in keys else None,
+        )
+
     def add_activity(self, activity: LeadActivity) -> None:
         self._execute(
-            "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            """INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (activity.client_id, activity.id, activity.phone, activity.kind, activity.by, activity.text,
-             _dt(activity.created_at)),
+             _dt(activity.created_at), _dt(activity.updated_at)),
         )
+        self._emit(activity.client_id, "conversation.updated", {"phone": activity.phone, "activity": activity.kind})
 
     def list_activity(self, client_id: str, phone: str, limit: int = 50) -> list[LeadActivity]:
         with self._lock:
             rows = self._connection.execute(
                 "SELECT * FROM lead_activity WHERE client_id=? AND phone=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
                 (client_id, phone, limit)).fetchall()
-        return [LeadActivity(client_id=r["client_id"], phone=r["phone"], kind=r["kind"], by=r["by"],
-                             created_at=_read_dt(r["created_at"]), text=r["text"], id=r["id"]) for r in rows]
+        return [self._activity(r) for r in rows]
+
+    def get_activity(self, client_id: str, activity_id: str) -> LeadActivity | None:
+        row = self._one("SELECT * FROM lead_activity WHERE client_id=? AND id=?", (client_id, activity_id))
+        return self._activity(row) if row else None
+
+    def update_activity(self, client_id: str, activity_id: str, text: str, at: datetime) -> LeadActivity:
+        cursor = self._execute(
+            "UPDATE lead_activity SET text=?, updated_at=? WHERE client_id=? AND id=?",
+            (text, _dt(at), client_id, activity_id),
+        )
+        if cursor.rowcount == 0:
+            raise NotFound(activity_id)
+        updated = self.get_activity(client_id, activity_id)
+        if updated:
+            self._emit(client_id, "conversation.updated", {"phone": updated.phone, "activity": updated.kind})
+            return updated
+        raise NotFound(activity_id)
+
+    def delete_activity(self, client_id: str, activity_id: str) -> bool:
+        existing = self.get_activity(client_id, activity_id)
+        cursor = self._execute("DELETE FROM lead_activity WHERE client_id=? AND id=?", (client_id, activity_id))
+        if cursor.rowcount and existing:
+            self._emit(client_id, "conversation.updated", {"phone": existing.phone, "activity": existing.kind})
+            return True
+        return False
 
     def delete_customer_data(self, client_id: str, phone: str) -> DeletionReport:
         tables = ("messages", "pending_actions", "enquiries", "leads", "requirements", "alerts", "ratings",

@@ -6,7 +6,7 @@
 {% block title %}{{ c.name }}{% endblock %}
 {% block crumbs %}<a href="{{ base }}/leads?tab={{ tab }}">Leads</a>{{ icon("chevron-right", "sm") }}<h1>{{ c.name }}</h1>{{ status(c) }}{% endblock %}
 {% macro call_button() %}{% if d.can_call %}<form method="post" action="{{ base }}/lead/{{ c.key }}/call"><button class="btn primary" type="submit">{{ icon("phone") }}Call now</button></form>{% endif %}{% endmacro %}
-{% block actions %}{{ call_button() }}{% endblock %}
+{% block actions %}<a class="btn" href="{{ base }}/inbox/{{ c.key }}">{{ icon("message-circle") }}Open chat</a>{{ call_button() }}{% endblock %}
 {% block page %}
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 <div class="detail" id="detail" data-key="{{ c.key }}">

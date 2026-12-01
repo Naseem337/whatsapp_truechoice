@@ -22,7 +22,7 @@ from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
 from app.core.phone import mask_phone, to_wa_id
 from app.leads.service import in_service_window
-from app.storage.models import Customer
+from app.storage.models import Customer, LeadActivity
 from app.storage.repository import Repository
 from app.whatsapp.client import WhatsAppClient, WhatsAppError
 
@@ -45,15 +45,23 @@ class HandoffService:
         pause = not system and not self.config.is_staff(customer.phone)
         if pause:
             self.repo.set_bot_paused(cid, customer.phone, True, at=now, reason=request.reason)
+        notify_status = "throttled (already notified today)"
         # An outage would otherwise alert staff on every message: one notice per customer per day.
         if not system or self.repo.increment_counter(cid, f"system_notice:{request.reason}:{customer.phone}",
                                                      ist_today(self.clock).isoformat(), cap=1):
-            self.notify_staff(customer, request, profile_name, paused=pause)
-        log.info("Handoff for %s (%s); paused=%s", mask_phone(customer.phone), request.reason, pause)
+            notify_status = self.notify_staff(customer, request, profile_name, paused=pause)
+        summary_part = f" — {request.summary}" if request.summary else ""
+        self.repo.add_activity(LeadActivity(
+            cid, customer.phone, "handoff", "bot", now,
+            f"Handoff ({request.reason}){summary_part} [{notify_status}]",
+        ))
+        log.info("Handoff for %s (%s); paused=%s; notify=%s", mask_phone(customer.phone), request.reason, pause, notify_status)
         return pause
 
     def notify_staff(self, customer: Customer, request: HandoffRequest, profile_name: str | None,
-                     *, paused: bool) -> None:
+                     *, paused: bool) -> str:
+        if not self.config.staff_numbers:
+            return "no staff numbers configured"
         now = self.clock.now()
         who = customer.name or profile_name or "customer"
         lines = [f"🔔 {who} ({customer.phone}) needs the team.",
@@ -64,21 +72,38 @@ class HandoffService:
         lines.append(f"The bot is paused for them; reply RESUME {customer.phone} to hand it back." if paused
                      else "The bot keeps answering them.")
         text = "\n".join(lines)
+        sent_ok = 0
+        failed = 0
+        skipped_window = 0
         for staff in self.config.staff_numbers:
             staff_record = self.repo.get_customer(self.config.client_id, staff)
             try:
                 if in_service_window(staff_record, now):
                     self.whatsapp.send_text(staff, text)
+                    sent_ok += 1
                     continue
                 template = self.config.whatsapp.templates.get("staff_lead_alert")
                 if not template:
                     log.warning("Staff %s outside 24 h window and no staff template configured", mask_phone(staff))
+                    skipped_window += 1
                     continue
                 self.whatsapp.send_template(staff, template, "en", [
                     who, customer.phone, (request.summary or "-")[:200], "-", request.reason[:100]])
+                sent_ok += 1
             except WhatsAppError as exc:
+                failed += 1
                 log.error("Staff notification to %s failed (template needed until approved): %s",
                           mask_phone(staff), exc)
+        total = len(self.config.staff_numbers)
+        if sent_ok == total:
+            return f"staff notified ({sent_ok}/{total})"
+        if sent_ok > 0:
+            return f"staff partially notified ({sent_ok}/{total})"
+        if failed:
+            return "staff notification failed (template pending)"
+        if skipped_window:
+            return "staff outside 24h window"
+        return "not sent"
 
     def resume_if_due(self, customer: Customer, now: datetime) -> bool:
         """Auto-resume a paused chat after `bot.auto_resume_hours`. Returns True if resumed."""

@@ -17,6 +17,7 @@ from app.conversation.photos import PhotoSender
 from app.conversation.router import MessageRouter
 from app.conversation.voice_in import VoiceIn
 from app.conversation.voice_out import VoiceOut
+from app.dashboard.events import EventBus
 from app.handoff.handoff import HandoffService
 from app.handoff.staff_commands import StaffCommands
 from app.leads.service import LeadService
@@ -95,7 +96,7 @@ class ClientRuntime:
     def whatsapp(self) -> MultiWhatsApp:
         wa = self.config.whatsapp
         token = self.secret(wa.access_token_secret)  # one token covers every number of the business account
-        clients = {n: WhatsAppClient(n, token, api_version=wa.graph_api_version, http=self._http)
+        clients = {n: WhatsAppClient(n, token, api_version=wa.graph_api_version, http=self._http, waba_id=wa.waba_id)
                    for n in wa.number_ids()}
         return MultiWhatsApp(wa.phone_number_id, clients)
 
@@ -143,7 +144,11 @@ class Runtime:
     def __init__(self, clients: dict[str, ClientConfig], repo: Repository, secrets: SecretResolver,
                  clock: Clock | None = None, *, llm: LLMProvider | None = None,
                  stt: STTProvider | None = None, tts: TTSProvider | None = None,
-                 ffmpeg: str | None = None, http: httpx.Client | None = None) -> None:
+                 ffmpeg: str | None = None, http: httpx.Client | None = None,
+                 events: EventBus | None = None) -> None:
+        self.events = events or EventBus()
+        if hasattr(repo, "set_event_listener"):
+            repo.set_event_listener(self.events.publish)
         self.clients = {
             cid: ClientRuntime(cfg, repo, secrets, clock or SystemClock(), llm=llm, stt=stt, tts=tts,
                                ffmpeg=ffmpeg, http=http)

@@ -55,6 +55,21 @@ class Sessions:
             return None
         return data.get("u") if data.get("c") == client_id else None
 
+    def csrf_token(self, session_cookie: str, client_id: str, username: str) -> str:
+        """Deterministic HMAC CSRF token bound to the current signed session cookie."""
+        secret = self._signer.secret_key
+        key_bytes = secret[-1] if isinstance(secret, list) else secret
+        if isinstance(key_bytes, str):
+            key_bytes = key_bytes.encode()
+        msg = f"csrf:{client_id}:{username}:{session_cookie}".encode()
+        return hmac.new(key_bytes, msg, hashlib.sha256).hexdigest()[:32]
+
+    def verify_csrf(self, session_cookie: str | None, client_id: str, username: str, provided: str | None) -> bool:
+        if not session_cookie or not provided:
+            return False
+        expected = self.csrf_token(session_cookie, client_id, username)
+        return hmac.compare_digest(expected, provided.strip())
+
 
 class LoginThrottle:
     """5 wrong PINs in a row lock that username (from that address) for 10 minutes."""

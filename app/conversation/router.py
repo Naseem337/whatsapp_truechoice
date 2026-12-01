@@ -2,8 +2,8 @@
 
 Order: dedupe → staff command (RESUME / LEAD, staff numbers only) → keywords (STOP, START,
 YES to a lead's confirmation) → paused chat (store only; auto-resumes after 24 h)
-→ voice note (→ text, then the same keywords) / other media (polite "text or voice please")
-→ agent → send reply → handoff (pause + staff summary) if the agent asked for one.
+→ staff-already-replied check (Coexistence race guard) → voice note (→ text, then keywords)
+/ other media (polite "text or voice please") → agent → send reply → handoff if requested.
 
 Staff messages that aren't commands go to the agent like a customer's, so staff can test
 the bot (on Meta's test number, only registered numbers can message it at all).
@@ -13,13 +13,16 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from collections.abc import Callable
-from typing import Literal
+from datetime import datetime
+from threading import Lock, RLock
+from typing import Any, Literal
 
 from app.agent import Agent, AgentReply
-from app.conversation.voice_in import VOICE_PROBLEM_REPLY, VoiceIn
 from app.conversation.optout import opt_in_confirmation, opt_out_confirmation, reply_language
 from app.conversation.photos import PhotoSender
+from app.conversation.voice_in import VOICE_PROBLEM_REPLY, VoiceIn
 from app.conversation.voice_out import VoiceOut
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock
@@ -35,8 +38,10 @@ from app.whatsapp.parse import InboundMessage
 
 log = logging.getLogger(__name__)
 
-Outcome = Literal["duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "paused", "ignored",
-                  "restarted", "unsupported", "voice_problem", "replied", "send_failed"]
+Outcome = Literal[
+    "duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "paused", "ignored",
+    "restarted", "unsupported", "voice_problem", "replied", "send_failed", "staff_replied",
+]
 
 SILENT_TYPES = frozenset({"reaction", "sticker"})  # never answered
 
@@ -65,6 +70,69 @@ def car_details_text(text: str) -> str:
     return "\n".join(line for line in text.splitlines() if _DETAIL_LINE.search(line)).strip()
 
 
+def _inbound_meta(msg: InboundMessage, *, duration_s: float | None = None) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    if msg.media_id:
+        meta["media_id"] = msg.media_id
+        meta["media_type"] = msg.type
+    elif msg.type not in ("text", "button", "interactive"):
+        meta["media_type"] = msg.type
+    if msg.mime_type:
+        meta["mime_type"] = msg.mime_type
+    if msg.filename:
+        meta["filename"] = msg.filename
+    if msg.caption:
+        meta["caption"] = msg.caption
+    if msg.voice:
+        meta["voice"] = True
+    if duration_s is not None:
+        meta["duration_s"] = round(duration_s, 1)
+    if msg.profile_name:
+        meta["profile_name"] = msg.profile_name
+    if msg.number_id:
+        meta["number_id"] = msg.number_id
+    return meta
+
+
+class CustomerCoordinator:
+    """Serializes per-customer turns and coordinates human staff replies vs automated AI replies."""
+
+    def __init__(self) -> None:
+        self._guard = Lock()
+        self._locks: dict[tuple[str, str], RLock] = {}
+        self._human_activity: dict[tuple[str, str], tuple[datetime, float]] = {}
+
+    def lock_for(self, client_id: str, phone: str) -> RLock:
+        key = (client_id, phone)
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = RLock()
+                self._locks[key] = lock
+            return lock
+
+    def note_human_outbound(self, client_id: str, phone: str, ts: datetime) -> None:
+        key = (client_id, phone)
+        now_mono = time.monotonic()
+        with self._guard:
+            prev = self._human_activity.get(key)
+            best_ts = max(prev[0], ts) if prev else ts
+            self._human_activity[key] = (best_ts, now_mono)
+
+    def human_replied_since(self, repo: Repository, client_id: str, phone: str,
+                            inbound_ts: datetime, started_mono: float | None = None) -> bool:
+        key = (client_id, phone)
+        with self._guard:
+            mem = self._human_activity.get(key)
+        if mem is not None:
+            if mem[0] >= inbound_ts:
+                return True
+            if started_mono is not None and mem[1] >= started_mono:
+                return True
+        db_ts = repo.latest_human_outbound_at(client_id, phone)
+        return bool(db_ts is not None and db_ts >= inbound_ts)
+
+
 class MessageRouter:
     def __init__(self, config: ClientConfig, repo: Repository, agent: Callable[[], Agent],
                  whatsapp: WhatsAppClient, clock: Clock,
@@ -72,7 +140,8 @@ class MessageRouter:
                  voice_out: Callable[[], VoiceOut | None] = lambda: None, *,
                  staff: StaffCommands | None = None, leads: LeadService | None = None,
                  handoff: HandoffService | None = None,
-                 photos: Callable[[], PhotoSender | None] = lambda: None) -> None:
+                 photos: Callable[[], PhotoSender | None] = lambda: None,
+                 coordinator: CustomerCoordinator | None = None) -> None:
         self.config = config
         self.repo = repo
         self._agent = agent  # built lazily, so a missing LLM key doesn't break the webhook
@@ -84,36 +153,65 @@ class MessageRouter:
         self.leads = leads
         self.handoff = handoff
         self._photos = photos  # returns None without ffmpeg
+        self.coordinator = coordinator or CustomerCoordinator()
+
+    def note_human_outbound(self, phone: str, ts: datetime) -> None:
+        self.coordinator.note_human_outbound(self.config.client_id, phone, ts)
 
     def handle(self, msg: InboundMessage) -> Outcome:
+        cid, phone = self.config.client_id, msg.phone
+        with self.coordinator.lock_for(cid, phone):
+            return self._handle_locked(msg)
+
+    def _handle_locked(self, msg: InboundMessage) -> Outcome:
         cid, phone, now = self.config.client_id, msg.phone, self.clock.now()
+        started_mono = time.monotonic()
         if not self.repo.mark_event_processed(cid, msg.id, now):
             log.info("Duplicate delivery %s ignored", msg.id)
             return "duplicate"
 
+        if msg.number_id:
+            self.repo.set_customer_number(cid, phone, msg.number_id, now)
+
         if self.staff and msg.is_text and self.config.is_staff(phone):
             staff_reply = self.staff.handle(phone, msg.text)
             if staff_reply is not None:
-                self.repo.add_message(Message(cid, phone, "in", msg.text, now, source="staff", id=msg.id))
-                return "staff_command" if self._send(phone, staff_reply, store=True) else "send_failed"
+                self.repo.add_message(Message(cid, phone, "in", msg.text, now, source="staff", id=msg.id, wa_id=msg.id))
+                return "staff_command" if self._send(phone, staff_reply, store=True, source="system") else "send_failed"
 
         customer = self.repo.get_or_create_customer(cid, phone, now)
+        in_meta = _inbound_meta(msg)
+        body_fallback = msg.text or msg.caption or (msg.filename if msg.type == "document" and msg.filename else f"[{msg.type}]")
+
         if msg.type in SILENT_TYPES or (msg.is_text and is_emoji_only(msg.text)
                                         and not self.repo.get_pending_action(cid, phone)):
             # A reaction, sticker or lone emoji needs no answer (user, 2026-10-21): keep a record, say nothing.
-            self.repo.add_message(Message(cid, phone, "in", msg.text or f"[{msg.type}]", now, id=msg.id))
+            self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
+                                          id=msg.id, wa_id=msg.id, meta=in_meta))
             return "ignored"
         if msg.is_text and is_closer(msg.text) and not self.repo.get_pending_action(cid, phone) \
                 and not self._we_asked_something(cid, phone):
             # "ok" / "thanks" after our answer just ends the chat (user, 2026-10-31): no bot-like reply.
-            self.repo.add_message(Message(cid, phone, "in", msg.text, now, id=msg.id))
+            self.repo.add_message(Message(cid, phone, "in", msg.text, now, source="customer",
+                                          id=msg.id, wa_id=msg.id, meta=in_meta))
             return "ignored"
-        if msg.is_text and (outcome := self._keywords(customer, msg.text, msg.id, now, "text")):
+        if msg.is_text and (outcome := self._keywords(customer, msg.text, msg.id, now, "customer", in_meta)):
             return outcome
         if customer.bot_paused and not (self.handoff and self.handoff.resume_if_due(customer, now)):
             # A salesperson owns this chat; keep the message for the dashboard only.
-            self.repo.add_message(Message(cid, phone, "in", msg.text or f"[{msg.type}]", now, id=msg.id))
+            self.repo.add_message(Message(cid, phone, "in", body_fallback, now,
+                                          source="voice" if msg.type == "audio" else "customer",
+                                          id=msg.id, wa_id=msg.id, meta=in_meta))
             return "paused"
+
+        # Coexistence coordination: if a staff member already replied at/after this inbound message's timestamp
+        # (e.g. out-of-order webhook delivery from WhatsApp Business App), store the customer message without double-replying.
+        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp):
+            log.info("Skipping AI reply for %s (%s): human staff already replied", mask_phone(phone), msg.id)
+            self.repo.add_message(Message(cid, phone, "in", body_fallback, now,
+                                          source="voice" if msg.type == "audio" else "customer",
+                                          id=msg.id, wa_id=msg.id, meta=in_meta))
+            return "staff_replied"
 
         text, source = msg.text, "text"
         if msg.type == "audio":
@@ -125,17 +223,19 @@ class MessageRouter:
                 log.info("Voice note from %s not used: %s %s", mask_phone(phone), problem,
                          result.detail if result else "(speech-to-text not configured)")
                 self.repo.add_message(Message(cid, phone, "in", f"[voice note: {problem}]", now,
-                                              source="voice", id=msg.id))
+                                              source="voice", id=msg.id, wa_id=msg.id, meta=in_meta))
                 replies = VOICE_PROBLEM_REPLY[problem]
-                ok = self._send(phone, replies.get(customer.language, replies["en"]), store=True)
+                ok = self._send(phone, replies.get(customer.language, replies["en"]), store=True, source="ai_agent")
                 return "voice_problem" if ok else "send_failed"  # text only: no voice for problems
+            in_meta = _inbound_meta(msg, duration_s=result.duration_s)
             text, source = result.text, "voice"
-            if outcome := self._keywords(customer, text, msg.id, now, "voice"):
+            if outcome := self._keywords(customer, text, msg.id, now, "voice", in_meta):
                 return outcome
         elif not msg.is_text:
-            self.repo.add_message(Message(cid, phone, "in", msg.text or f"[{msg.type}]", now, id=msg.id))
+            self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
+                                          id=msg.id, wa_id=msg.id, meta=in_meta))
             reply_text = UNSUPPORTED_REPLY.get(customer.language, UNSUPPORTED_REPLY["en"])
-            return "unsupported" if self._send(phone, reply_text, store=True) else "send_failed"
+            return "unsupported" if self._send(phone, reply_text, store=True, source="ai_agent") else "send_failed"
         else:
             self.whatsapp.mark_read(msg.id, typing=True)
 
@@ -143,7 +243,16 @@ class MessageRouter:
         want_voice = bool(voice_out and voice_out.wants_voice(source, text))
         extra_voice = False  # user, 2026-11-18: a reply is text OR voice, never both
         reply = self._agent().handle(phone, text, source=source, message_id=msg.id, want_voice=want_voice,
-                                     profile_name=msg.profile_name, extra_voice=extra_voice)
+                                     profile_name=msg.profile_name, extra_voice=extra_voice,
+                                     inbound_meta=in_meta)
+
+        # Check again right after LLM completion in case staff replied via Mobile App or Dashboard while AI was thinking
+        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp, started_mono=started_mono):
+            log.info("Suppressing in-flight AI reply for %s (%s): human staff replied during turn", mask_phone(phone), msg.id)
+            if reply.message_id:
+                self.repo.apply_echo_mutation(cid, reply.message_id, action="revoke", at=self.clock.now())
+            return "staff_replied"
+
         if reply.handoff:
             if self.handoff:
                 self.handoff.handle(customer, reply.handoff, msg.profile_name)
@@ -166,21 +275,26 @@ class MessageRouter:
         return "?" in last[-1].text[-160:]
 
     def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> Outcome:
-        """One reply, one form (user, 2026-11-18): text OR voice, never both. A voice note in gets a short voice
-        note out, except when the reply has car details (they need reading, so they go as one well-formatted
-        text). If the voice note fails, the text goes instead, so the customer always gets an answer."""
+        """One reply, one form (user, 2026-11-18): text OR voice, never both."""
         if voice_out and reply.spoken_text and not reply.has_car_details:
             if voice_out.send(phone, reply.spoken_text, reply.language):
+                if reply.message_id:
+                    self.repo.update_message_delivery(self.config.client_id, reply.message_id, status="sent")
                 return "replied"
-        return "replied" if self._send(phone, reply.text, store=False) else "send_failed"
+        return "replied" if self._send(phone, reply.text, store=False, message_id=reply.message_id) else "send_failed"
 
-    def _keywords(self, customer: Customer, text: str, msg_id: str, now, source: str) -> Outcome | None:
+    def _keywords(self, customer: Customer, text: str, msg_id: str, now: datetime, source: str,
+                  in_meta: dict[str, Any] | None = None) -> Outcome | None:
         """STOP, START and YES-to-a-lead are handled here, before the agent (and even while paused)."""
         cid, phone = self.config.client_id, customer.phone
         language = reply_language(text, customer.language)
 
         def store_in() -> None:
-            self.repo.add_message(Message(cid, phone, "in", text, now, source=source, id=msg_id))
+            self.repo.add_message(Message(
+                cid, phone, "in", text, now,
+                source="voice" if source == "voice" else "customer",
+                id=msg_id, wa_id=msg_id, meta=dict(in_meta or {}),
+            ))
 
         if " ".join(text.lower().split()).strip(" .!") in RESTART_WORDS:
             store_in()
@@ -188,7 +302,7 @@ class MessageRouter:
             self.repo.set_bot_paused(cid, phone, False, at=now, reason="restart")
             self.repo.add_message(Message(cid, phone, "out", "— conversation restarted —", now, source="system",
                                           meta={"restart": True}))
-            self._send(phone, RESTART_REPLY.get(language, RESTART_REPLY["en"]), store=True)
+            self._send(phone, RESTART_REPLY.get(language, RESTART_REPLY["en"]), store=True, source="ai_agent")
             log.info("Conversation restarted by %s", mask_phone(phone))
             return "restarted"
         if is_opt_out(text, self.config.business_rules.opt_out_extra_phrases):
@@ -200,28 +314,39 @@ class MessageRouter:
                 self.leads.opt_out_all(phone)
             log.info("Opt-out from %s (first time: %s)", mask_phone(phone), first_time)
             if first_time:  # confirmed once; a repeated STOP gets no reply
-                self._send(phone, opt_out_confirmation(self.config, language), store=True)
+                self._send(phone, opt_out_confirmation(self.config, language), store=True, source="system")
             return "opted_out"
         if customer.opted_out and is_opt_in(text):
             store_in()
             self.repo.set_opted_out(cid, phone, None)
             if self.leads:
                 self.leads.opt_in_again(phone)
-            self._send(phone, opt_in_confirmation(self.config, language), store=True)
+            self._send(phone, opt_in_confirmation(self.config, language), store=True, source="system")
             return "opted_in"
         if self.leads and classify_confirmation(text) == "yes" and self.leads.has_pending_consent(phone):
             store_in()
             customer.language = language
-            self._send(phone, self.leads.accept_consent(customer), store=True)
+            self._send(phone, self.leads.accept_consent(customer), store=True, source="system")
             return "lead_consent"
         return None
 
-    def _send(self, phone: str, text: str, *, store: bool) -> bool:
+    def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,
+              source: str = "ai_agent") -> bool:
+        cid = self.config.client_id
         try:
-            self.whatsapp.send_text(phone, text)
+            wamid = self.whatsapp.send_text(phone, text)
         except WhatsAppError as exc:
             log.error("Could not send to %s: %s", mask_phone(phone), exc)
+            if message_id:
+                self.repo.update_message_delivery(cid, message_id, status="failed", error=str(exc))
             return False
         if store:  # agent replies are stored by the agent itself
-            self.repo.add_message(Message(self.config.client_id, phone, "out", text, self.clock.now()))
+            self.repo.add_message(Message(
+                cid, phone, "out", text, self.clock.now(),
+                source=source,  # type: ignore[arg-type]
+                id=wamid, wa_id=wamid, status="sent",
+                sender="ai" if source == "ai_agent" else "system",
+            ))
+        elif message_id:
+            self.repo.update_message_delivery(cid, message_id, status="sent", wa_id=wamid)
         return True

@@ -15,7 +15,21 @@ from datetime import datetime
 from typing import Any, Literal
 
 Direction = Literal["in", "out"]
-MessageSource = Literal["text", "voice", "template", "staff", "system"]
+MessageSource = Literal[
+    "text",
+    "voice",
+    "template",
+    "staff",
+    "system",
+    "customer",
+    "whatsapp_business_app",
+    "dashboard_admin",
+    "dashboard_salesman",
+    "ai_agent",
+]
+MessageStatus = Literal["sending", "sent", "delivered", "read", "failed"]
+MESSAGE_STATUS_RANK: dict[str, int] = {"sending": 0, "failed": 0, "sent": 1, "delivered": 2, "read": 3}
+HUMAN_OUTBOUND_SOURCES: frozenset[str] = frozenset({"whatsapp_business_app", "dashboard_admin", "dashboard_salesman"})
 ConsentSource = Literal["chat", "voice", "dashboard", "staff_command"]
 EnquiryStatus = Literal["new", "contacted", "closed"]
 RequirementStatus = Literal["active", "fulfilled", "expired", "deleted"]
@@ -49,6 +63,8 @@ class Customer:
     paused_reason: str | None = None
     last_inbound_at: datetime | None = None
     last_outbound_at: datetime | None = None
+    last_read_at: datetime | None = None
+    number_id: str | None = None
 
     @property
     def opted_out(self) -> bool:
@@ -70,6 +86,25 @@ class Message:
     id: str = field(default_factory=new_id)  # WhatsApp message id when we have one
     alert_id: str | None = None  # alert batch this message replied to / belongs to
     meta: dict[str, Any] = field(default_factory=dict)
+    status: MessageStatus | None = None
+    wa_id: str | None = None
+    sender: str | None = None
+    error: str | None = None
+    seq: int | None = field(default=None, compare=False)
+
+    @property
+    def origin(self) -> str:
+        """Canonical origin for the unified Coexistence inbox."""
+        if self.source in ("customer", "whatsapp_business_app", "dashboard_admin", "dashboard_salesman",
+                           "ai_agent", "template", "system"):
+            return self.source
+        if self.direction == "in":
+            return "staff" if self.source == "staff" else "customer"
+        return "ai_agent"
+
+    @property
+    def is_human_staff(self) -> bool:
+        return self.direction == "out" and self.source in HUMAN_OUTBOUND_SOURCES
 
 
 @dataclass
@@ -278,11 +313,12 @@ class LeadActivity:
 
     client_id: str
     phone: str
-    kind: str  # call | note | rating | stage | assign | follow_up
-    by: str  # salesman username, or "bot"
+    kind: str  # call | note | rating | stage | assign | follow_up | ai | handoff
+    by: str  # salesman username, "admin", or "bot"
     created_at: datetime
     text: str = ""
     id: str = field(default_factory=new_id)
+    updated_at: datetime | None = None
 
 
 @dataclass

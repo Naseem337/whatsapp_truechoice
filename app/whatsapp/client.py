@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import logging
-from typing import Any
-
 import contextlib
 import contextvars
+import logging
+import re
+import time
+from typing import Any
 
 import httpx
 
@@ -16,7 +17,10 @@ log = logging.getLogger(__name__)
 
 MAX_TEXT_CHARS = 4096  # WhatsApp's limit for a text message body
 MAX_MEDIA_BYTES = 16 * 1024 * 1024  # WhatsApp's own limit for audio
+MAX_DOCUMENT_BYTES = 25 * 1024 * 1024  # Safe document upload limit (Meta max is 100 MB)
 MEDIA_TIMEOUT_S = 60.0
+TEMPLATE_CACHE_TTL_S = 300.0
+_PLACEHOLDER_RE = re.compile(r"\{\{\s*(\d+)\s*\}\}")
 
 
 class WhatsAppError(RuntimeError):
@@ -49,12 +53,16 @@ class MultiWhatsApp:
 
 class WhatsAppClient:
     def __init__(self, phone_number_id: str, access_token: str, *, api_version: str = "v25.0",
-                 timeout_s: float = 15.0, http: httpx.Client | None = None) -> None:
+                 timeout_s: float = 15.0, http: httpx.Client | None = None, waba_id: str = "") -> None:
+        self.phone_number_id = phone_number_id
+        self._token = access_token
+        self._waba_id = waba_id.strip()
         self._graph = f"https://graph.facebook.com/{api_version}"
         self._url = f"{self._graph}/{phone_number_id}/messages"
         self._media_url = f"{self._graph}/{phone_number_id}/media"
         self._headers = {"Authorization": f"Bearer {access_token}"}
         self._http = http or httpx.Client(timeout=timeout_s)
+        self._templates_cache: tuple[float, list[dict[str, Any]]] | None = None
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -111,6 +119,16 @@ class WhatsAppClient:
         data = self._post({"recipient_type": "individual", "to": to_wa_id(to), "type": "image", "image": image})
         return data["messages"][0]["id"]
 
+    def send_document(self, to: str, media_id: str, filename: str = "document", caption: str = "") -> str:
+        """Send an uploaded PDF/office/text document with filename and optional caption."""
+        doc: dict[str, str] = {"id": media_id, "filename": (filename or "document")[:240]}
+        if caption:
+            doc["caption"] = caption[:1024]
+        data = self._post({"recipient_type": "individual", "to": to_wa_id(to), "type": "document", "document": doc})
+        message_id = data["messages"][0]["id"]
+        log.info("WhatsApp document sent to %s (%s)", mask_phone(to), message_id)
+        return message_id
+
     def send_template(self, to: str, name: str, language: str, body_params: list[str], *,
                       header_image_id: str | None = None) -> str:
         """Send an approved template (alerts, staff notices). header_image_id fills an image
@@ -118,11 +136,151 @@ class WhatsAppClient:
         components: list[dict[str, Any]] = []
         if header_image_id:
             components.append({"type": "header", "parameters": [{"type": "image", "image": {"id": header_image_id}}]})
-        components.append({"type": "body", "parameters": [{"type": "text", "text": p} for p in body_params]})
-        data = self._post({"to": to_wa_id(to), "type": "template",
-                           "template": {"name": name, "language": {"code": language},
-                                        "components": components}})
+        if body_params:
+            components.append({"type": "body", "parameters": [{"type": "text", "text": p} for p in body_params]})
+        tpl: dict[str, Any] = {"name": name, "language": {"code": language}}
+        if components:
+            tpl["components"] = components
+        data = self._post({"to": to_wa_id(to), "type": "template", "template": tpl})
         return data["messages"][0]["id"]
+
+    def discover_waba_id(self) -> str:
+        """Resolve the WhatsApp Business Account ID from config or via Graph debug_token."""
+        if self._waba_id:
+            return self._waba_id
+        try:
+            resp = self._http.get(
+                f"{self._graph}/debug_token",
+                params={"input_token": self._token},
+                headers=self._headers,
+            )
+            if resp.status_code == 200:
+                scopes = ((resp.json().get("data") or {}).get("granular_scopes")) or []
+                for item in scopes:
+                    if item.get("scope") in ("whatsapp_business_management", "whatsapp_business_messaging"):
+                        targets = item.get("target_ids") or []
+                        if targets:
+                            self._waba_id = str(targets[0])
+                            return self._waba_id
+        except (httpx.HTTPError, ValueError) as exc:
+            log.warning("Could not discover WABA id via debug_token: %r", exc)
+        return ""
+
+    def list_approved_templates(self, *, force_refresh: bool = False) -> list[dict[str, Any]]:
+        """Fetch ONLY templates actually approved on the connected WhatsApp Business Account."""
+        now = time.monotonic()
+        if not force_refresh and self._templates_cache and now - self._templates_cache[0] < TEMPLATE_CACHE_TTL_S:
+            return list(self._templates_cache[1])
+        waba_id = self.discover_waba_id()
+        if not waba_id:
+            raise WhatsAppError("WABA ID is not configured (set TRUECHOICE_WHATSAPP_WABA_ID or use a token with whatsapp_business_management scope).")
+        try:
+            resp = self._http.get(
+                f"{self._graph}/{waba_id}/message_templates",
+                params={"status": "APPROVED", "limit": 100, "fields": "name,language,status,category,components"},
+                headers=self._headers,
+            )
+        except httpx.HTTPError as exc:
+            raise WhatsAppError(f"template lookup failed: {exc!r}") from exc
+        if resp.status_code != 200:
+            try:
+                err = resp.json().get("error", {})
+            except ValueError:
+                err = {}
+            raise WhatsAppError(
+                f"HTTP {resp.status_code}: {err.get('message') or resp.text[:250]}",
+                status=resp.status_code,
+                code=err.get("code"),
+            )
+        raw_items = resp.json().get("data") or []
+        approved: list[dict[str, Any]] = []
+        for item in raw_items:
+            if str(item.get("status", "")).upper() != "APPROVED":
+                continue
+            header_type = "NONE"
+            header_text = ""
+            body_text = ""
+            footer_text = ""
+            for comp in item.get("components") or []:
+                ctype = str(comp.get("type") or "").upper()
+                if ctype == "HEADER":
+                    header_type = str(comp.get("format") or "TEXT").upper()
+                    header_text = comp.get("text") or ""
+                elif ctype == "BODY":
+                    body_text = comp.get("text") or ""
+                elif ctype == "FOOTER":
+                    footer_text = comp.get("text") or ""
+            indices = [int(m) for m in _PLACEHOLDER_RE.findall(body_text)]
+            param_count = max(indices) if indices else 0
+            approved.append({
+                "name": item.get("name", ""),
+                "language": item.get("language", "en"),
+                "category": item.get("category", "UTILITY"),
+                "header_type": header_type,
+                "header_text": header_text,
+                "body_text": body_text,
+                "footer_text": footer_text,
+                "param_count": param_count,
+            })
+        self._templates_cache = (now, approved)
+        return list(approved)
+
+    def inspect_coexistence(self, app_secret: str = "") -> dict[str, Any]:
+        """Read-only inspection of the connected number and Meta webhook subscriptions (never modifies settings)."""
+        info: dict[str, Any] = {
+            "phone_number_id": self.phone_number_id,
+            "number": None,
+            "subscribed_fields": [],
+            "coexistence_fields": {
+                "messages": False,
+                "smb_message_echoes": False,
+                "history": False,
+                "smb_app_state_sync": False,
+            },
+            "errors": [],
+        }
+        try:
+            num_resp = self._http.get(
+                f"{self._graph}/{self.phone_number_id}",
+                params={"fields": "display_phone_number,verified_name,quality_rating,platform_type,is_on_biz_app"},
+                headers=self._headers,
+            )
+            if num_resp.status_code == 200:
+                info["number"] = num_resp.json()
+            else:
+                info["errors"].append(f"phone lookup HTTP {num_resp.status_code}")
+        except (httpx.HTTPError, ValueError) as exc:
+            info["errors"].append(f"phone lookup failed: {exc!r}")
+
+        if app_secret:
+            try:
+                dbg = self._http.get(
+                    f"{self._graph}/debug_token",
+                    params={"input_token": self._token},
+                    headers=self._headers,
+                )
+                app_id = (dbg.json().get("data") or {}).get("app_id") if dbg.status_code == 200 else None
+                if app_id:
+                    subs = self._http.get(
+                        f"{self._graph}/{app_id}/subscriptions",
+                        params={"access_token": f"{app_id}|{app_secret}"},
+                    )
+                    if subs.status_code == 200:
+                        fields = sorted({
+                            f.get("name", "")
+                            for sub in subs.json().get("data") or []
+                            if sub.get("object") == "whatsapp_business_account"
+                            for f in sub.get("fields") or []
+                            if f.get("name")
+                        })
+                        info["subscribed_fields"] = fields
+                        for k in info["coexistence_fields"]:
+                            info["coexistence_fields"][k] = k in fields
+                    else:
+                        info["errors"].append(f"subscriptions lookup HTTP {subs.status_code}")
+            except (httpx.HTTPError, ValueError) as exc:
+                info["errors"].append(f"subscriptions lookup failed: {exc!r}")
+        return info
 
     def download_media(self, media_id: str, *, max_bytes: int = MAX_MEDIA_BYTES) -> tuple[bytes, str]:
         """(content, mime type) of an inbound voice note / image. Two calls: the media id

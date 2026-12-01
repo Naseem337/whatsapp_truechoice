@@ -10,7 +10,7 @@ below. Implementations must make them atomic, not read-then-write.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Literal, Protocol
 
 from app.storage.models import (
     AlertLog,
@@ -24,6 +24,7 @@ from app.storage.models import (
     LeadActivity,
     LeadStatus,
     Message,
+    MessageStatus,
     PendingAction,
     Rating,
     Requirement,
@@ -78,6 +79,14 @@ class Repository(Protocol):
         """Newest first."""
         ...
 
+    def get_activity(self, client_id: str, activity_id: str) -> LeadActivity | None: ...
+
+    def update_activity(self, client_id: str, activity_id: str, text: str, at: datetime) -> LeadActivity:
+        """Raises NotFound."""
+        ...
+
+    def delete_activity(self, client_id: str, activity_id: str) -> bool: ...
+
     def set_consent(self, client_id: str, phone: str, *, source: ConsentSource,
                     recorded_by: str, at: datetime) -> None:
         """Record consent and clear any earlier opt-out. Creates the customer if needed."""
@@ -90,10 +99,20 @@ class Repository(Protocol):
     def set_bot_paused(self, client_id: str, phone: str, paused: bool, *,
                        at: datetime, reason: str | None = None) -> None: ...
 
+    def set_customer_number(self, client_id: str, phone: str, number_id: str, now: datetime) -> None: ...
+
+    def mark_conversation_read(self, client_id: str, phone: str, at: datetime) -> int: ...
+
+    def count_unread(self, client_id: str, phone: str) -> int: ...
+
     # ------------------------------------------------------------------ messages
     def add_message(self, message: Message) -> None:
         """Also updates the customer's last_inbound_at / last_outbound_at."""
         ...
+
+    def get_message(self, client_id: str, message_id: str) -> Message | None: ...
+
+    def find_message_by_media(self, client_id: str, media_id: str) -> Message | None: ...
 
     def list_messages(self, client_id: str, phone: str, limit: int = 50) -> list[Message]:
         """The newest `limit` messages, returned oldest-first (ready for an LLM prompt).
@@ -101,6 +120,21 @@ class Repository(Protocol):
         Messages with the same timestamp keep the order they were added in.
         """
         ...
+
+    def list_messages_page(self, client_id: str, phone: str, *, limit: int = 50,
+                           before_seq: int | None = None,
+                           after_seq: int | None = None) -> tuple[list[Message], bool]: ...
+
+    def update_message_delivery(self, client_id: str, message_id: str, *, status: MessageStatus,
+                                wa_id: str | None = None, error: str | None = None) -> Message | None: ...
+
+    def apply_echo_mutation(self, client_id: str, original_wa_id: str, *,
+                            action: Literal["edit", "revoke"], new_text: str | None = None,
+                            at: datetime | None = None) -> Message | None: ...
+
+    def latest_human_outbound_at(self, client_id: str, phone: str) -> datetime | None: ...
+
+    def conversation_summaries(self, client_id: str, search: str = "") -> list[dict[str, Any]]: ...
 
     # ------------------------------------------------------------------ pending (voice confirm)
     def set_pending_action(self, action: PendingAction) -> None:

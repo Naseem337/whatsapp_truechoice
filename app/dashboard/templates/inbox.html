@@ -1,0 +1,285 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% block title %}Inbox{% endblock %}
+{% block app_class %} app--inbox{% endblock %}
+{% block head %}
+<meta name="csrf-token" content="{{ csrf_token }}">
+<link rel="stylesheet" href="/dash-static/inbox.css?v=1">
+{% endblock %}
+
+{% block main_content %}
+<div class="wa-inbox" id="wa-inbox" data-mobile-view="list" data-profile-open="true">
+  {#- ==================== PANEL 1: LEFT CONVERSATION LIST ==================== -#}
+  <section class="wa-list-panel" aria-label="Customer conversations">
+    <header class="wa-list-head">
+      <div class="wa-list-title">
+        <h1>WhatsApp Inbox</h1>
+        <span class="count-chip num" id="wa-total-count" title="Total conversations">0</span>
+      </div>
+      <div class="wa-live-pill" id="wa-conn-status" data-state="connecting" title="Real-time synchronization status">
+        <span class="wa-live-dot"></span>
+        <span id="wa-conn-label">Live</span>
+      </div>
+    </header>
+
+    <div class="wa-search-wrap">
+      {{ icon("search", "wa-search-icon") }}
+      <input
+        id="wa-search"
+        type="search"
+        autocomplete="off"
+        placeholder="Search name, WhatsApp number, or message…"
+        aria-label="Search conversations"
+      >
+      <button type="button" class="wa-search-clear" id="wa-search-clear" hidden aria-label="Clear search">
+        {{ icon("x", "sm") }}
+      </button>
+    </div>
+
+    <nav class="wa-filters" id="wa-filters" aria-label="Conversation filters">
+      <button type="button" class="wa-filter on" data-filter="all">All <span class="num" data-fcount="all">0</span></button>
+      <button type="button" class="wa-filter" data-filter="unread">Unread <span class="num" data-fcount="unread">0</span></button>
+      <button type="button" class="wa-filter" data-filter="read">Read <span class="num" data-fcount="read">0</span></button>
+      <button type="button" class="wa-filter" data-filter="ai_active">AI Active <span class="num" data-fcount="ai_active">0</span></button>
+      <button type="button" class="wa-filter" data-filter="ai_paused">AI Paused <span class="num" data-fcount="ai_paused">0</span></button>
+      <button type="button" class="wa-filter" data-filter="handoff">Handoff <span class="num" data-fcount="handoff">0</span></button>
+    </nav>
+
+    <div class="wa-conv-scroll" id="wa-conv-list" role="listbox" aria-label="Conversations"></div>
+  </section>
+
+  {#- ==================== PANEL 2: CENTER CHAT WINDOW ==================== -#}
+  <section class="wa-chat-panel" aria-label="Conversation messages">
+    {#- Empty state before selecting a chat (desktop / tablet) -#}
+    <div class="wa-chat-empty" id="wa-chat-empty">
+      <div class="wa-empty-card">
+        <span class="wa-empty-icon">{{ icon("message-circle") }}</span>
+        <h2>{{ shop }} Unified WhatsApp Inbox</h2>
+        <p>Select a customer conversation on the left to read history and send messages. Mobile app replies, AI assistant responses, and dashboard messages stay synchronized in one place.</p>
+        <div class="wa-coex-pills">
+          <span>{{ icon("smartphone", "sm") }} WhatsApp Business App</span>
+          <span>{{ icon("bot", "sm") }} AI Assistant</span>
+          <span>{{ icon("user", "sm") }} Team Dashboard</span>
+        </div>
+      </div>
+    </div>
+
+    {#- Active conversation workspace -#}
+    <div class="wa-chat-active" id="wa-chat-active" hidden>
+      <header class="wa-chat-head">
+        <button type="button" class="icon-btn wa-back-btn" id="wa-back-btn" aria-label="Back to conversations">
+          {{ icon("chevron-left") }}
+        </button>
+        <button type="button" class="wa-head-identity" id="wa-head-identity" title="View customer details">
+          <span class="avatar lg" id="wa-head-avatar">--</span>
+          <span class="wa-head-meta">
+            <span class="wa-head-name-row">
+              <b id="wa-head-name">Customer</b>
+              <span class="wa-room-chip" id="wa-head-room" hidden></span>
+            </span>
+            <span class="wa-head-phone num" id="wa-head-phone"></span>
+          </span>
+        </button>
+
+        <div class="wa-head-controls">
+          <span class="wa-ai-pill" id="wa-head-ai-pill" data-state="ai_active">
+            <i class="wa-ai-dot"></i>
+            <span id="wa-head-ai-label">AI Active</span>
+          </span>
+          <button type="button" class="btn sm" id="wa-ai-toggle-btn">
+            <span id="wa-ai-toggle-label">Pause AI</span>
+          </button>
+          <button type="button" class="icon-btn wa-info-btn" id="wa-info-toggle-btn" title="Customer profile" aria-label="Toggle customer profile">
+            {{ icon("info") }}
+          </button>
+        </div>
+      </header>
+
+      {#- Context banner when AI is paused or in human handoff -#}
+      <div class="wa-state-banner" id="wa-state-banner" hidden>
+        <div class="wa-state-banner-body">
+          <b id="wa-banner-title">AI Paused</b>
+          <span id="wa-banner-detail"></span>
+        </div>
+        <button type="button" class="btn sm" id="wa-banner-resume-btn">Resume AI</button>
+      </div>
+
+      {#- Scrollable message history -#}
+      <div class="wa-messages-viewport" id="wa-messages-viewport">
+        <div class="wa-load-older" id="wa-load-older" hidden>
+          <button type="button" class="btn sm" id="wa-load-older-btn">Load older messages</button>
+        </div>
+        <div class="wa-messages-list" id="wa-messages-list"></div>
+      </div>
+
+      <button type="button" class="wa-jump-bottom" id="wa-jump-bottom" hidden aria-label="Scroll to latest message">
+        ↓ Latest messages
+      </button>
+
+      {#- Error feedback bar -#}
+      <div class="wa-composer-error" id="wa-composer-error" role="alert" hidden>
+        <span id="wa-composer-error-text"></span>
+        <button type="button" class="wa-err-close" id="wa-composer-error-close" aria-label="Dismiss">{{ icon("x", "sm") }}</button>
+      </div>
+
+      {#- Pending file attachment preview bar -#}
+      <div class="wa-attach-preview" id="wa-attach-preview" hidden>
+        <div class="wa-attach-thumb" id="wa-attach-thumb"></div>
+        <div class="wa-attach-info">
+          <b id="wa-attach-name">file.pdf</b>
+          <small class="num" id="wa-attach-size"></small>
+        </div>
+        <button type="button" class="icon-btn" id="wa-attach-clear" aria-label="Remove attachment">{{ icon("x") }}</button>
+      </div>
+
+      {#- 24-hour window CLOSED notice + Approved Template selector trigger -#}
+      <div class="wa-window-closed" id="wa-window-closed" hidden>
+        <div class="wa-window-closed-text">
+          <b>24-hour customer service window closed</b>
+          <p id="wa-window-closed-reason">Free-form messages are restricted by Meta policy until the customer messages again.</p>
+        </div>
+        <button type="button" class="btn primary" id="wa-open-templates-closed-btn">
+          {{ icon("template", "sm") }}Send Approved Template
+        </button>
+      </div>
+
+      {#- Active Voice Recording bar -#}
+      <div class="wa-voice-rec-bar" id="wa-voice-rec-bar" hidden>
+        <span class="wa-rec-dot"></span>
+        <span class="num" id="wa-rec-timer">0:00</span>
+        <span class="muted-d">Recording voice note…</span>
+        <span class="wa-sp"></span>
+        <button type="button" class="btn sm" id="wa-rec-cancel-btn">Cancel</button>
+        <button type="button" class="btn primary sm" id="wa-rec-send-btn">{{ icon("send", "sm") }}Send voice</button>
+      </div>
+
+      {#- Free-form WhatsApp Message Composer -#}
+      <form class="wa-composer" id="wa-composer" autocomplete="off">
+        <input
+          type="file"
+          id="wa-file-input"
+          hidden
+          accept="image/jpeg,image/png,image/webp,application/pdf,.doc,.docx,.xls,.xlsx,.csv,.txt,audio/*"
+        >
+        <div class="wa-composer-tools">
+          <button type="button" class="icon-btn" id="wa-attach-btn" title="Attach image, document, or audio" aria-label="Attach file">
+            {{ icon("paperclip") }}
+          </button>
+          <div class="wa-emoji-wrap">
+            <button type="button" class="icon-btn" id="wa-emoji-btn" title="Insert emoji" aria-label="Insert emoji">
+              {{ icon("smile") }}
+            </button>
+            <div class="wa-emoji-popover" id="wa-emoji-popover" hidden></div>
+          </div>
+          <button type="button" class="icon-btn" id="wa-tpl-btn" title="Send approved WhatsApp template" aria-label="Send template">
+            {{ icon("template") }}
+          </button>
+        </div>
+
+        <textarea
+          id="wa-input"
+          rows="1"
+          maxlength="4096"
+          placeholder="Type a message… (Enter to send, Shift+Enter for new line)"
+          aria-label="Message text"
+        ></textarea>
+
+        <button
+          type="button"
+          class="icon-btn wa-mic-btn"
+          id="wa-mic-btn"
+          title="Record voice message"
+          aria-label="Record voice message"
+          hidden
+        >
+          {{ icon("mic") }}
+        </button>
+
+        <button type="submit" class="wa-send-btn" id="wa-send-btn" disabled aria-label="Send message">
+          {{ icon("send", "sm") }}
+        </button>
+      </form>
+    </div>
+  </section>
+
+  {#- ==================== PANEL 3: RIGHT CUSTOMER PROFILE ==================== -#}
+  <div class="wa-drawer-backdrop" id="wa-drawer-backdrop" hidden></div>
+  <aside class="wa-profile-panel" id="wa-profile-panel" aria-label="Customer profile">
+    <header class="wa-profile-head">
+      <h2>Customer Info</h2>
+      <button type="button" class="icon-btn" id="wa-profile-close-btn" aria-label="Close customer info">
+        {{ icon("x") }}
+      </button>
+    </header>
+
+    <div class="wa-profile-empty" id="wa-profile-empty">
+      <p class="muted-d">Select a conversation to view customer profile, notes, and activity history.</p>
+    </div>
+
+    <div class="wa-profile-content" id="wa-profile-content" hidden>
+      <nav class="wa-ptabs" role="tablist" aria-label="Customer details sections">
+        <button type="button" class="wa-ptab on" data-ptab="profile" role="tab" aria-selected="true">Profile</button>
+        <button type="button" class="wa-ptab" data-ptab="notes" role="tab" aria-selected="false">
+          Notes <span class="num" id="wa-notes-count">0</span>
+        </button>
+        <button type="button" class="wa-ptab" data-ptab="activity" role="tab" aria-selected="false">Activity</button>
+      </nav>
+
+      {#- Sub-panel: Profile -#}
+      <div class="wa-ptab-pane" id="wa-pane-profile">
+        <div class="wa-profile-hero" id="wa-profile-hero"></div>
+        <div class="wa-profile-sections" id="wa-profile-sections"></div>
+      </div>
+
+      {#- Sub-panel: Internal Staff Notes (never mixed with customer messages) -#}
+      <div class="wa-ptab-pane" id="wa-pane-notes" hidden>
+        <p class="wa-notes-hint">Internal staff notes — visible only to your dealership team.</p>
+        <form class="wa-note-form" id="wa-note-form">
+          <textarea
+            id="wa-note-input"
+            rows="3"
+            maxlength="1000"
+            placeholder="Add an internal note about this customer…"
+            required
+          ></textarea>
+          <div class="wa-note-form-foot">
+            <button type="submit" class="btn primary sm" id="wa-note-submit-btn">Save note</button>
+          </div>
+        </form>
+        <div class="wa-notes-list" id="wa-notes-list"></div>
+      </div>
+
+      {#- Sub-panel: Unified Activity History -#}
+      <div class="wa-ptab-pane" id="wa-pane-activity" hidden>
+        <div class="wa-activity-list" id="wa-activity-list"></div>
+      </div>
+    </div>
+  </aside>
+</div>
+
+{#- ==================== APPROVED TEMPLATE MODAL ==================== -#}
+<div class="wa-modal-overlay" id="wa-tpl-modal" hidden role="dialog" aria-modal="true" aria-labelledby="wa-tpl-modal-title">
+  <div class="wa-modal">
+    <header class="wa-modal-head">
+      <h2 id="wa-tpl-modal-title">Send Approved WhatsApp Template</h2>
+      <button type="button" class="icon-btn" id="wa-tpl-close-btn" aria-label="Close">{{ icon("x") }}</button>
+    </header>
+    <div class="wa-modal-body" id="wa-tpl-modal-body">
+      <p class="muted-d">Loading approved templates from WhatsApp Business Account…</p>
+    </div>
+  </div>
+</div>
+
+{#- ==================== IMAGE PREVIEW LIGHTBOX ==================== -#}
+<div class="wa-lightbox" id="wa-lightbox" hidden role="dialog" aria-modal="true" aria-label="Image preview">
+  <button type="button" class="wa-lightbox-close" id="wa-lightbox-close" aria-label="Close preview">{{ icon("x") }}</button>
+  <img id="wa-lightbox-img" src="" alt="Preview">
+  <p id="wa-lightbox-caption"></p>
+</div>
+
+<script id="wa-boot-data" type="application/json">{{ boot_json | safe }}</script>
+{% endblock %}
+
+{% block scripts %}
+<script src="/dash-static/inbox.js?v=1" defer></script>
+{% endblock %}

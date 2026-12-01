@@ -132,6 +132,7 @@ class AgentReply:
     voice_extra: bool = False  # spoken_text is a personal add-on AFTER the full text reply (text customers)
     usage: dict[str, int] = field(default_factory=dict)  # AI calls and tokens spent on this turn
     photos: list[str] = field(default_factory=list)  # car ids: send their main photo after the reply
+    message_id: str | None = None  # stored Message.id so the router can attach wamid / delivery status
 
     @property
     def has_car_details(self) -> bool:
@@ -181,7 +182,8 @@ class Agent:
 
     def handle(self, phone: str, text: str, *, source: str = "text",
                message_id: str | None = None, want_voice: bool = False,
-               profile_name: str | None = None, extra_voice: bool = False) -> AgentReply:
+               profile_name: str | None = None, extra_voice: bool = False,
+               inbound_meta: dict[str, str | bool | float | None] | None = None) -> AgentReply:
         now = self.clock.now()
         cid = self.config.client_id
         if profile_name and not re.search(r"[A-Za-zഀ-ൿ]", profile_name):
@@ -194,7 +196,13 @@ class Agent:
         if language != customer.language:
             customer.language = language
             self.repo.save_customer(customer)
-        inbound = Message(cid, phone, "in", text, now, source="voice" if source == "voice" else "text")
+        clean_in_meta = {k: v for k, v in (inbound_meta or {}).items() if v not in (None, "")}
+        inbound = Message(
+            cid, phone, "in", text, now,
+            source="voice" if source == "voice" else "customer",
+            meta=clean_in_meta,
+            wa_id=message_id,
+        )
         if message_id:
             inbound.id = message_id
         self.repo.add_message(inbound)
@@ -260,11 +268,17 @@ class Agent:
         for name in TOKEN_COUNTERS:  # daily totals: python -m app.usage --client <id>
             if reply.usage[name]:
                 self.repo.increment_counter(cid, f"llm_{name}", day, by=reply.usage[name])
-        self.repo.add_message(Message(cid, phone, "out", reply.text, self.clock.now(), meta={
+        out_meta = {
             "provider": reply.provider, "tools": reply.tools_used, "guardrail": reply.guardrail,
             "problems": reply.problems, "handoff": reply.handoff.reason if reply.handoff else None,
             "spoken": reply.spoken_text is not None, "usage": reply.usage,
-        }))
+        }
+        if reply.handoff and reply.handoff.summary:
+            out_meta["handoff_summary"] = reply.handoff.summary
+        out_msg = Message(cid, phone, "out", reply.text, self.clock.now(), source="ai_agent",
+                          sender="ai", meta=out_meta)
+        self.repo.add_message(out_msg)
+        reply.message_id = out_msg.id
         return reply
 
     # ------------------------------------------------------------------ internals

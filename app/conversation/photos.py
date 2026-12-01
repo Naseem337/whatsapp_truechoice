@@ -60,12 +60,13 @@ class PhotoSender:
             log.warning("No photo for car %s", car_id)
             return False
         try:
-            self.whatsapp.send_image(phone, self.media_id(car), caption(car))
+            wamid = self.whatsapp.send_image(phone, self.media_id(car), caption(car))
         except (ImageError, WhatsAppError, httpx.HTTPError) as exc:
             log.error("Photo of %s to %s failed: %s", car_id, mask_phone(phone), exc)
             return False
         self.repo.add_message(Message(self.config.client_id, phone, "out", f"[photo] {caption(car)}",
-                                      self.clock.now(), source="system", meta={"photo": car.id}))
+                                      self.clock.now(), source="ai_agent", meta={"photo": car.id},
+                                      status="sent", wa_id=wamid, sender="ai"))
         return True
 
     def media_id(self, car: Car) -> str:

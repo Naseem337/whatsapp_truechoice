@@ -12,14 +12,15 @@ from datetime import datetime
 from urllib.parse import quote
 from pathlib import Path
 
-from fastapi import APIRouter, Form, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
 
 from app.core.clock import to_ist
 from app.core.money import format_lakh
 from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
+from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
 from app.dashboard.service import (STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up)
 from app.settings import SecretNotFound, get_settings
 from app.storage.models import SALES_STAGES, TEMPERATURES
@@ -83,14 +84,22 @@ def _service(request: Request, client_id: str) -> tuple[DashboardService, Sessio
     return DashboardService(runtime.config, runtime.repo, runtime.clock, secret), Sessions(secret)
 
 
+def _inbox_service(request: Request, client_id: str) -> InboxService:
+    runtime = _client(request, client_id)
+    return InboxService(runtime, get_settings().session_secret)
+
+
 def _page(request: Request, name: str, client_id: str, **context) -> HTMLResponse:
     runtime = _client(request, client_id)
     logo = next((f"/dash-static/{n}" for n in (f"logo-{client_id}.svg", f"logo-{client_id}.png")
                  if (STATIC / n).exists()), None)  # drop logo-<client>.svg into static/ to re-skin a client
     user = context.get("user")
-    if user is not None and not context.get("counts"):
-        service, _ = _service(request, client_id)
-        context["counts"] = service.board(user, "hot")[1]
+    if user is not None:
+        if not context.get("counts"):
+            service, _ = _service(request, client_id)
+            context["counts"] = service.board(user, "hot")[1]
+        if "unread_chats" not in context:
+            context["unread_chats"] = _inbox_service(request, client_id).total_unread_conversations()
     context.update(client_id=client_id, base=f"/d/{client_id}", shop=runtime.config.display_name,
                    theme=THEME, brand_contrast=BRAND_CONTRAST, logo_url=logo, now=runtime.clock.now())
     return templates.TemplateResponse(request, name, context)
@@ -101,6 +110,21 @@ def _current(request: Request, client_id: str):
     service, sessions = _service(request, client_id)
     username = sessions.read(request.cookies.get(COOKIE), client_id)
     return service, service.user(username)
+
+
+def _api_auth(request: Request, client_id: str, *, require_csrf: bool = False):
+    """Authenticate an Inbox API request and enforce CSRF protection on state-changing operations."""
+    service, sessions = _service(request, client_id)
+    token = request.cookies.get(COOKIE)
+    username = sessions.read(token, client_id)
+    user = service.user(username)
+    if not user:
+        raise HTTPException(401, "Authentication required.")
+    if require_csrf:
+        provided = request.headers.get("x-csrf-token")
+        if not sessions.verify_csrf(token, client_id, user.username, provided):
+            raise HTTPException(403, "Invalid or missing CSRF token.")
+    return _inbox_service(request, client_id), user, sessions, token or ""
 
 
 def _login_redirect(client_id: str) -> RedirectResponse:
@@ -418,3 +442,322 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     page = min(max(page, 1), pages)
     return _page(request, "stock.html", client_id, user=user, active="stock", cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
                  total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error)
+
+
+# --------------------------------------------------------------------------- WhatsApp Coexistence Inbox
+
+
+@router.get("/chats")
+def chats_alias(client_id: str):
+    return RedirectResponse(f"/d/{client_id}/inbox", status_code=303)
+
+
+@router.get("/inbox", response_class=HTMLResponse)
+@router.get("/inbox/{key}", response_class=HTMLResponse)
+def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "all", q: str = ""):
+    service, sessions = _service(request, client_id)
+    cookie = request.cookies.get(COOKIE) or ""
+    username = sessions.read(cookie, client_id)
+    user = service.user(username)
+    if not user:
+        return _login_redirect(client_id)
+    inbox = _inbox_service(request, client_id)
+    initial_list = inbox.list_conversations(user, filter_name=filter, search=q, limit=80)
+    selected_key = key or ""
+    if selected_key and inbox.resolve_phone(selected_key) is None:
+        selected_key = ""
+    csrf = sessions.csrf_token(cookie, client_id, user.username)
+    boot_data = {
+        "client_id": client_id,
+        "base": f"/d/{client_id}",
+        "csrf_token": csrf,
+        "user": {"username": user.username, "name": user.name, "role": user.role, "showroom": user.showroom},
+        "voice_recording_supported": inbox.voice_recording_supported(),
+        "selected_key": selected_key,
+        "initial": initial_list,
+        "seq": request.app.state.runtime.events.current_seq,
+    }
+    return _page(
+        request, "inbox.html", client_id,
+        user=user, active="inbox", csrf_token=csrf,
+        boot_json=json.dumps(boot_data, ensure_ascii=False).replace("</", "<\\/"),
+        unread_chats=initial_list["counts"]["unread"],
+    )
+
+
+@router.get("/api/events")
+async def inbox_events(request: Request, client_id: str, last_event_id: int | None = None, once: int = 0):
+    _, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    header_id = request.headers.get("last-event-id")
+    if last_event_id is None and header_id and header_id.isdigit():
+        last_event_id = int(header_id)
+    bus = request.app.state.runtime.events
+    return StreamingResponse(
+        bus.stream(
+            client_id,
+            last_event_id=last_event_id,
+            is_disconnected=request.is_disconnected,
+            once=bool(once),
+        ),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@router.get("/api/conversations")
+def api_list_conversations(
+    request: Request,
+    client_id: str,
+    filter: str = "all",
+    q: str = "",
+    limit: int = 80,
+    offset: int = 0,
+):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    return JSONResponse(inbox.list_conversations(user, filter_name=filter, search=q, limit=limit, offset=max(0, offset)))
+
+
+@router.get("/api/conversations/{key}/messages")
+def api_conversation_messages(
+    request: Request,
+    client_id: str,
+    key: str,
+    limit: int = 50,
+    before_seq: int | None = None,
+    after_seq: int | None = None,
+):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    try:
+        data = inbox.get_messages(user, key, limit=limit, before_seq=before_seq, after_seq=after_seq)
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(data)
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        data = await request.json()
+        return data if isinstance(data, dict) else {}
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid JSON body.") from exc
+
+
+@router.post("/api/conversations/{key}/messages")
+async def api_send_message(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    payload = await _json_body(request)
+    try:
+        sent = inbox.send_message(
+            user, key,
+            str(payload.get("text") or ""),
+            client_msg_id=str(payload.get("client_msg_id") or ""),
+        )
+    except WindowClosedError as exc:
+        return JSONResponse({"error": str(exc), "code": "window_closed"}, status_code=409)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"message": sent})
+
+
+@router.get("/api/templates")
+def api_list_templates(request: Request, client_id: str, refresh: int = 0):
+    inbox, _, _, _ = _api_auth(request, client_id, require_csrf=False)
+    return JSONResponse(inbox.list_approved_templates(force_refresh=bool(refresh)))
+
+
+@router.post("/api/conversations/{key}/templates")
+async def api_send_template(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    payload = await _json_body(request)
+    params = payload.get("body_params") or []
+    if not isinstance(params, list):
+        return JSONResponse({"error": "body_params must be a list of strings."}, status_code=400)
+    try:
+        sent = inbox.send_template(
+            user, key,
+            template_name=str(payload.get("template_name") or ""),
+            language=str(payload.get("language") or "en"),
+            body_params=[str(p) for p in params],
+            header_image_id=(str(payload["header_image_id"]) if payload.get("header_image_id") else None),
+            car_id=(str(payload["car_id"]) if payload.get("car_id") else None),
+            client_msg_id=str(payload.get("client_msg_id") or ""),
+        )
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/api/conversations/{key}/attachments")
+async def api_upload_attachment(
+    request: Request,
+    client_id: str,
+    key: str,
+    file: UploadFile = File(...),
+    caption: str = Form(""),
+    voice: str = Form("0"),
+):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    data = await file.read()
+    try:
+        sent = inbox.send_attachment(
+            user, key,
+            filename=file.filename or "attachment",
+            content_type=file.content_type or "application/octet-stream",
+            data=data,
+            caption=caption,
+            is_voice=(voice == "1"),
+        )
+    except WindowClosedError as exc:
+        return JSONResponse({"error": str(exc), "code": "window_closed"}, status_code=409)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/api/conversations/{key}/retry/{message_id}")
+def api_retry_message(request: Request, client_id: str, key: str, message_id: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    try:
+        sent = inbox.retry_message(user, key, message_id)
+    except WindowClosedError as exc:
+        return JSONResponse({"error": str(exc), "code": "window_closed"}, status_code=409)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/api/conversations/{key}/pause-ai")
+def api_pause_ai(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    try:
+        header = inbox.set_ai_paused(user, key, True)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"conversation": header})
+
+
+@router.post("/api/conversations/{key}/resume-ai")
+def api_resume_ai(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    try:
+        header = inbox.set_ai_paused(user, key, False)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"conversation": header})
+
+
+@router.post("/api/conversations/{key}/read")
+def api_mark_read(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    try:
+        result = inbox.mark_read(user, key)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse(result)
+
+
+@router.get("/api/conversations/{key}/profile")
+def api_customer_profile(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    try:
+        data = inbox.get_profile(user, key)
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(data)
+
+
+@router.post("/api/conversations/{key}/notes")
+async def api_add_note(request: Request, client_id: str, key: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    payload = await _json_body(request)
+    try:
+        note = inbox.add_note(user, key, str(payload.get("text") or ""))
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"note": note})
+
+
+@router.patch("/api/conversations/{key}/notes/{note_id}")
+@router.post("/api/conversations/{key}/notes/{note_id}/edit")
+async def api_edit_note(request: Request, client_id: str, key: str, note_id: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    payload = await _json_body(request)
+    try:
+        note = inbox.edit_note(user, key, note_id, str(payload.get("text") or ""))
+    except PermissionDeniedError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    return JSONResponse({"note": note})
+
+
+@router.delete("/api/conversations/{key}/notes/{note_id}")
+def api_delete_note(request: Request, client_id: str, key: str, note_id: str):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    try:
+        inbox.delete_note(user, key, note_id)
+    except PermissionDeniedError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    except DashboardError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=404)
+    return JSONResponse({"deleted": True})
+
+
+@router.get("/api/conversations/{key}/activity")
+def api_conversation_activity(request: Request, client_id: str, key: str, limit: int = 80):
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    try:
+        feed = inbox.get_activity_feed(user, key, limit=limit)
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return JSONResponse(feed)
+
+
+@router.get("/api/media/msg/{message_id}")
+def api_media_by_message(request: Request, client_id: str, message_id: str):
+    inbox, _, _, _ = _api_auth(request, client_id, require_csrf=False)
+    try:
+        data, mime, filename = inbox.fetch_media(message_id, by_message_id=True)
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if filename:
+        safe = quote(filename)
+        headers["Content-Disposition"] = f"inline; filename*=UTF-8''{safe}"
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+@router.get("/api/media/{media_id}")
+def api_media_by_id(request: Request, client_id: str, media_id: str, download: int = 0):
+    inbox, _, _, _ = _api_auth(request, client_id, require_csrf=False)
+    try:
+        data, mime, filename = inbox.fetch_media(media_id, by_message_id=False)
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    headers = {"Cache-Control": "private, max-age=3600"}
+    if filename:
+        disp = "attachment" if download else "inline"
+        safe = quote(filename)
+        headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{safe}"
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+@router.get("/api/coexistence-status")
+def api_coexistence_status(request: Request, client_id: str):
+    _, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    if user.role != "admin":
+        raise HTTPException(403, "Admin access required.")
+    runtime = _client(request, client_id)
+    try:
+        app_secret = runtime.secret(runtime.config.whatsapp.app_secret_secret)
+    except SecretNotFound:
+        app_secret = ""
+    try:
+        info = runtime.whatsapp.inspect_coexistence(app_secret=app_secret)
+    except Exception as exc:
+        info = {"configured": False, "error": str(exc)}
+    return JSONResponse(info)
