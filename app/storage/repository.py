@@ -75,8 +75,14 @@ class Repository(Protocol):
 
     def add_activity(self, activity: LeadActivity) -> None: ...
 
-    def list_activity(self, client_id: str, phone: str, limit: int = 50) -> list[LeadActivity]:
+    def list_activity(self, client_id: str, phone: str, limit: int = 50,
+                      kind: str | None = None) -> list[LeadActivity]:
         """Newest first."""
+        ...
+
+    def list_activity_by_kind(self, client_id: str, kind: str, since: datetime,
+                              limit: int = 500) -> list[LeadActivity]:
+        """Newest first across all customers of a client."""
         ...
 
     def get_activity(self, client_id: str, activity_id: str) -> LeadActivity | None: ...
@@ -134,6 +140,44 @@ class Repository(Protocol):
 
     def latest_human_outbound_at(self, client_id: str, phone: str) -> datetime | None: ...
 
+    def list_conversation_phones(self, client_id: str) -> list[str]: ...
+
+    def count_unread_conversations(self, client_id: str) -> int: ...
+
+    def inbox_filter_counts(
+        self,
+        client_id: str,
+        *,
+        auto_resume_cutoff: datetime,
+        manual_reasons: frozenset[str],
+    ) -> dict[str, int]: ...
+
+    def list_inbox_conversations(
+        self,
+        client_id: str,
+        *,
+        filter_name: str = "all",
+        search: str = "",
+        limit: int = 80,
+        offset: int = 0,
+        auto_resume_cutoff: datetime,
+        manual_reasons: frozenset[str],
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
+    def latest_staff_outbound_message(self, client_id: str, phone: str) -> Message | None: ...
+
+    def latest_handoff_summary_message(self, client_id: str, phone: str) -> str | None: ...
+
+    def list_customers_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Customer]: ...
+
+    def list_latest_messages_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Message]: ...
+
+    def list_open_leads_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Lead]: ...
+
+    def list_active_requirements_by_phones(self, client_id: str, phones: list[str]) -> dict[str, list[Requirement]]: ...
+
+    def has_sulaimani_since_restart(self, client_id: str, phone: str, limit: int = 300) -> bool: ...
+
     def conversation_summaries(self, client_id: str, search: str = "") -> list[dict[str, Any]]: ...
 
     # ------------------------------------------------------------------ pending (voice confirm)
@@ -156,7 +200,7 @@ class Repository(Protocol):
         ...
 
     def list_enquiries(self, client_id: str, status: EnquiryStatus | None = None,
-                   limit: int = 200) -> list[Enquiry]:
+                   limit: int = 200, phone: str | None = None) -> list[Enquiry]:
         """Newest first."""
         ...
 

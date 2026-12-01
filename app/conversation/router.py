@@ -183,13 +183,13 @@ class MessageRouter:
         in_meta = _inbound_meta(msg)
         body_fallback = msg.text or msg.caption or (msg.filename if msg.type == "document" and msg.filename else f"[{msg.type}]")
 
-        if msg.type in SILENT_TYPES or (msg.is_text and is_emoji_only(msg.text)
-                                        and not self.repo.get_pending_action(cid, phone)):
+        pending = self.repo.get_pending_action(cid, phone) if msg.is_text else None
+        if msg.type in SILENT_TYPES or (msg.is_text and is_emoji_only(msg.text) and not pending):
             # A reaction, sticker or lone emoji needs no answer (user, 2026-10-21): keep a record, say nothing.
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
                                           id=msg.id, wa_id=msg.id, meta=in_meta))
             return "ignored"
-        if msg.is_text and is_closer(msg.text) and not self.repo.get_pending_action(cid, phone) \
+        if msg.is_text and is_closer(msg.text) and not pending \
                 and not self._we_asked_something(cid, phone):
             # "ok" / "thanks" after our answer just ends the chat (user, 2026-10-31): no bot-like reply.
             self.repo.add_message(Message(cid, phone, "in", msg.text, now, source="customer",

@@ -97,11 +97,26 @@ class DashboardService:
 
     # ------------------------------------------------------------------ lists
 
-    def _card(self, user: StaffUser, r: Rating, today) -> Card:
-        customer = self.repo.get_customer(self.cid, r.phone)
-        enquiries = self.repo.list_enquiries(self.cid, limit=500)
-        mine = [e for e in enquiries if e.phone == r.phone]
-        lead = self.repo.find_open_lead(self.cid, r.phone)
+    def _card(
+        self,
+        user: StaffUser,
+        r: Rating,
+        today,
+        *,
+        customer=None,
+        enquiries=None,
+        lead=None,
+        reqs=None,
+        recent=None,
+        prefetched: bool = False,
+    ) -> Card:
+        if not prefetched:
+            customer = self.repo.get_customer(self.cid, r.phone)
+            enquiries = self.repo.list_enquiries(self.cid, limit=10, phone=r.phone)
+            lead = self.repo.find_open_lead(self.cid, r.phone)
+            reqs = None if (enquiries and enquiries[0].interest) or lead else self.repo.list_requirements(self.cid, "active", r.phone)
+            recent = self.repo.list_messages(self.cid, r.phone, 1)
+        mine = enquiries or []
         name = (customer.name if customer else None) or (mine[0].name if mine and mine[0].name else None) \
             or (lead.name if lead else None) or "Customer"
         interest = ""
@@ -110,7 +125,6 @@ class DashboardService:
         elif lead:
             interest = lead.requirement.summary()
         else:
-            reqs = self.repo.list_requirements(self.cid, "active", r.phone)
             if reqs:
                 q = reqs[0]
                 interest = " ".join(str(x) for x in [q.make, q.model, q.fuel] if x) or (q.notes or "")
@@ -120,12 +134,39 @@ class DashboardService:
                    default=None)
         due = to_ist(r.follow_up_at).date() if r.follow_up_at else None
         shown = r.phone if user.role == "admin" else mask_phone(r.phone)
-        recent = self.repo.list_messages(self.cid, r.phone, 1)
         preview = " ".join((recent[0].text or "").split())[:90] if recent else ""
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
                     paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None)
+
+    def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
+        if not ratings:
+            return []
+        phones = [r.phone for r in ratings]
+        customers = self.repo.list_customers_by_phones(self.cid, phones)
+        enquiries_by_phone: dict[str, list] = {}
+        for enq in self.repo.list_enquiries(self.cid, limit=500):
+            enquiries_by_phone.setdefault(enq.phone, []).append(enq)
+        open_leads = self.repo.list_open_leads_by_phones(self.cid, phones)
+        need_reqs = [
+            p for p in phones
+            if not (enquiries_by_phone.get(p) and enquiries_by_phone[p][0].interest) and p not in open_leads
+        ]
+        reqs_by_phone = self.repo.list_active_requirements_by_phones(self.cid, need_reqs) if need_reqs else {}
+        latest_msgs = self.repo.list_latest_messages_by_phones(self.cid, phones)
+        return [
+            self._card(
+                user, r, today,
+                customer=customers.get(r.phone),
+                enquiries=enquiries_by_phone.get(r.phone, []),
+                lead=open_leads.get(r.phone),
+                reqs=reqs_by_phone.get(r.phone, []),
+                recent=[latest_msgs[r.phone]] if r.phone in latest_msgs else [],
+                prefetched=True,
+            )
+            for r in ratings
+        ]
 
     def _groups(self, user: StaffUser):
         today = to_ist(self.clock.now()).date()
@@ -150,13 +191,50 @@ class DashboardService:
         counts["overdue"] = sum(1 for r in groups["followups"] if to_ist(r.follow_up_at).date() < today)
         return counts
 
+    def sidebar_counts(self, user: StaffUser) -> dict[str, int]:
+        """Lightweight counts for the navigation sidebar without loading card details."""
+        groups, _, today = self._groups(user)
+        return self._counts(groups, today)
+
     def board(self, user: StaffUser, tab: str, showroom: str = "") -> tuple[list[Card], dict[str, int]]:
         groups, _, today = self._groups(user)
         counts = self._counts(groups, today)
         rows = groups.get(tab, groups["hot"])
         if showroom:
             rows = [r for r in rows if r.showroom == showroom]
-        return [self._card(user, r, today) for r in rows[:100]], counts
+        return self._cards_bulk(user, rows[:100], today), counts
+
+    def board_page(
+        self, user: StaffUser, tab: str, showroom: str = "", page: int = 1, page_size: int = 12
+    ) -> tuple[list[Card], int, int, int, dict[str, int], list[str]]:
+        """Paginate ratings before fetching customer/enquiry/message details for only the visible page."""
+        groups, visible, today = self._groups(user)
+        counts = self._counts(groups, today)
+        rows = groups.get(tab, groups["hot"])
+        if showroom:
+            rows = [r for r in rows if r.showroom == showroom]
+        total = min(len(rows), 100)
+        pages = max(1, -(-total // page_size))
+        page = min(max(page, 1), pages)
+        page_rows = rows[:100][(page - 1) * page_size:page * page_size]
+        rooms = sorted({r.showroom for r in visible if r.showroom} | set(SHOWROOMS))
+        return self._cards_bulk(user, page_rows, today), total, page, pages, counts, rooms
+
+    def _team_rows(self) -> list[TeamRow]:
+        now = self.clock.now()
+        ist_now = to_ist(now)
+        today_start_ist = ist_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        calls: dict[str, list] = {}
+        for a in self.repo.list_activity_by_kind(self.cid, "call", today_start_ist):
+            if to_ist(a.created_at).date() == ist_now.date():
+                calls.setdefault(a.by, []).append(a.created_at)
+        rows = []
+        for u in self.repo.list_staff(self.cid, active_only=False):
+            if u.role != "salesman":
+                continue
+            mine = calls.get(u.username, [])
+            rows.append(TeamRow(u, called_today=len(mine), last_at=max(mine, default=None)))
+        return rows
 
     def overview(self, user: StaffUser) -> dict:
         """Everything the home page shows. The manager also gets the team, pipeline and showroom tables."""
@@ -173,21 +251,9 @@ class DashboardService:
         for r in groups["followups"] + groups["hot"]:
             if r not in urgent:
                 urgent.append(r)
-        data: dict = {"counts": counts, "attention": [self._card(user, r, today) for r in urgent[:6]]}
+        data: dict = {"counts": counts, "attention": self._cards_bulk(user, urgent[:6], today)}
         if user.role == "admin":
-            calls: dict[str, list] = {}
-            for r in visible:
-                if r.last_call_at and to_ist(r.last_call_at).date() == today:
-                    for a in self.repo.list_activity(self.cid, r.phone, 30):
-                        if a.kind == "call" and to_ist(a.created_at).date() == today:
-                            calls.setdefault(a.by, []).append(a.created_at)
-            rows = []
-            for u in self.repo.list_staff(self.cid, active_only=False):
-                if u.role != "salesman":
-                    continue
-                mine = calls.get(u.username, [])
-                rows.append(TeamRow(u, called_today=len(mine), last_at=max(mine, default=None)))
-            data["team"] = rows
+            data["team"] = self._team_rows()
             data["stages"] = [(STAGE_LABELS[s], sum(1 for r in visible if r.stage == s), s) for s in SALES_STAGES]
             by_room: dict[str, int] = {}
             for r in open_:
@@ -209,7 +275,7 @@ class DashboardService:
 
     def team(self, user: StaffUser) -> list[TeamRow]:
         self._admin(user)
-        return self.overview(user)["team"]
+        return self._team_rows()
 
     def add_salesman(self, user: StaffUser, username: str, name: str, pin: str, showroom: str) -> None:
         self._admin(user)

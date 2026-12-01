@@ -97,9 +97,9 @@ def _page(request: Request, name: str, client_id: str, **context) -> HTMLRespons
     if user is not None:
         if not context.get("counts"):
             service, _ = _service(request, client_id)
-            context["counts"] = service.board(user, "hot")[1]
+            context["counts"] = service.sidebar_counts(user)
         if "unread_chats" not in context:
-            context["unread_chats"] = _inbox_service(request, client_id).total_unread_conversations()
+            context["unread_chats"] = runtime.repo.count_unread_conversations(client_id)
     context.update(client_id=client_id, base=f"/d/{client_id}", shop=runtime.config.display_name,
                    theme=THEME, brand_contrast=BRAND_CONTRAST, logo_url=logo, now=runtime.clock.now())
     return templates.TemplateResponse(request, name, context)
@@ -250,12 +250,10 @@ PAGE_SIZE = 12
 
 def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None):
     tab = tab if tab in TABS else "hot"
-    cards, counts = service.board(user, tab, showroom)
-    pages = max(1, -(-len(cards) // PAGE_SIZE))
-    page = min(max(page, 1), pages)
+    cards, total, page, pages, counts, rooms = service.board_page(user, tab, showroom, page, PAGE_SIZE)
     return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
-                 cards=cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], total=len(cards), page=page, pages=pages,
-                 counts=counts, tabs=TABS, rooms=service.filters(user), f_room=showroom,
+                 cards=cards, total=total, page=page, pages=pages,
+                 counts=counts, tabs=TABS, rooms=rooms, f_room=showroom,
                  ago=lambda v: _ago(v, service.clock.now()))
 
 
@@ -464,8 +462,9 @@ def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "a
     inbox = _inbox_service(request, client_id)
     initial_list = inbox.list_conversations(user, filter_name=filter, search=q, limit=80)
     selected_key = key or ""
-    if selected_key and inbox.resolve_phone(selected_key) is None:
-        selected_key = ""
+    if selected_key and not any(c["key"] == selected_key for c in initial_list["conversations"]):
+        if inbox.resolve_phone(selected_key) is None:
+            selected_key = ""
     csrf = sessions.csrf_token(cookie, client_id, user.username)
     boot_data = {
         "client_id": client_id,

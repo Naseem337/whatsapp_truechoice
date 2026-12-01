@@ -75,6 +75,8 @@ CREATE TABLE IF NOT EXISTS messages (
     wa_id TEXT,
     sender TEXT,
     error TEXT,
+    media_id TEXT,
+    history_read INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (client_id, id)
 );
 CREATE INDEX IF NOT EXISTS messages_by_customer
@@ -247,7 +249,12 @@ class SQLiteRepository:
         self._on_event: EventCallback | None = on_event
         self._connection = sqlite3.connect(self._database, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
+        self._connection.execute("PRAGMA busy_timeout = 5000")
         self._connection.execute("PRAGMA foreign_keys = ON")
+        self._connection.execute("PRAGMA temp_store = MEMORY")
+        if self._database != ":memory:" and "mode=memory" not in self._database:
+            self._connection.execute("PRAGMA journal_mode = WAL")
+            self._connection.execute("PRAGMA synchronous = NORMAL")
         self._migrate_old_leads_table()
         self._connection.executescript(_SCHEMA)
         self._migrate_ratings_table()
@@ -287,24 +294,92 @@ class SQLiteRepository:
         self._connection.commit()
 
     def _migrate_inbox_columns(self) -> None:
-        """Add Coexistence inbox columns and indexes to older SQLite databases without losing data."""
+        """Add Coexistence inbox columns and performance indexes to older SQLite databases without losing data."""
         cust_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(customers)")}
         for name, ddl in (("last_read_at", "TEXT"), ("number_id", "TEXT")):
             if name not in cust_cols:
                 self._connection.execute(f"ALTER TABLE customers ADD COLUMN {name} {ddl}")
         msg_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(messages)")}
-        for name, ddl in (("status", "TEXT"), ("wa_id", "TEXT"), ("sender", "TEXT"), ("error", "TEXT")):
+        added_media_id = False
+        added_history_read = False
+        for name, ddl in (
+            ("status", "TEXT"),
+            ("wa_id", "TEXT"),
+            ("sender", "TEXT"),
+            ("error", "TEXT"),
+            ("media_id", "TEXT"),
+            ("history_read", "INTEGER NOT NULL DEFAULT 0"),
+        ):
             if name not in msg_cols:
                 self._connection.execute(f"ALTER TABLE messages ADD COLUMN {name} {ddl}")
+                if name == "media_id":
+                    added_media_id = True
+                elif name == "history_read":
+                    added_history_read = True
+        if added_media_id:
+            self._connection.execute(
+                "UPDATE messages SET media_id = json_extract(meta, '$.media_id') "
+                "WHERE media_id IS NULL AND meta IS NOT NULL AND json_valid(meta) "
+                "AND json_extract(meta, '$.media_id') IS NOT NULL "
+                "AND json_extract(meta, '$.media_id') != ''"
+            )
+        if added_history_read:
+            self._connection.execute(
+                "UPDATE messages SET history_read = 1 "
+                "WHERE history_read = 0 AND meta IS NOT NULL AND json_valid(meta) "
+                "AND COALESCE(json_extract(meta, '$.history_read'), 0) != 0"
+            )
         act_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(lead_activity)")}
         if "updated_at" not in act_cols:
             self._connection.execute("ALTER TABLE lead_activity ADD COLUMN updated_at TEXT")
-        self._connection.execute("CREATE INDEX IF NOT EXISTS messages_by_wa_id ON messages (client_id, wa_id)")
-        self._connection.execute("CREATE INDEX IF NOT EXISTS messages_by_client_ts ON messages (client_id, ts DESC)")
+
+        self._connection.executescript("""
+            CREATE INDEX IF NOT EXISTS messages_by_wa_id ON messages (client_id, wa_id);
+            CREATE INDEX IF NOT EXISTS messages_by_client_ts ON messages (client_id, ts DESC);
+            CREATE INDEX IF NOT EXISTS messages_by_media_id ON messages (client_id, media_id) WHERE media_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS messages_by_cust_dir_ts ON messages (client_id, phone, direction, history_read, ts DESC);
+            CREATE INDEX IF NOT EXISTS customers_by_paused ON customers (client_id, bot_paused, paused_at DESC);
+            CREATE INDEX IF NOT EXISTS ratings_by_client_updated ON ratings (client_id, COALESCE(updated_at, created_at) DESC);
+            CREATE INDEX IF NOT EXISTS leads_by_client_status ON leads (client_id, status, created_at DESC);
+            CREATE INDEX IF NOT EXISTS enquiries_by_phone ON enquiries (client_id, phone, created_at DESC);
+            CREATE INDEX IF NOT EXISTS requirements_by_phone_status ON requirements (client_id, phone, status, created_at DESC);
+            CREATE INDEX IF NOT EXISTS alerts_by_phone_date ON alerts (client_id, phone, created_at DESC);
+            CREATE INDEX IF NOT EXISTS lead_activity_by_kind ON lead_activity (client_id, kind, created_at DESC);
+            CREATE INDEX IF NOT EXISTS processed_events_by_expiry ON processed_events (client_id, expires_at);
+        """)
 
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+
+    def backup_to(self, destination: str | Path) -> Path:
+        """Create a transactionally consistent online backup (including committed WAL frames)."""
+        import os
+        import tempfile
+
+        dest = Path(destination)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{dest.name}.", suffix=".tmp", dir=str(dest.parent))
+        os.close(fd)
+        tmp_path = Path(tmp_name)
+        dst_conn: sqlite3.Connection | None = None
+        try:
+            dst_conn = sqlite3.connect(tmp_path)
+            with self._lock:
+                self._connection.backup(dst_conn)
+            dst_conn.close()
+            dst_conn = None
+            os.replace(tmp_path, dest)
+            return dest
+        except Exception:
+            if dst_conn is not None:
+                try:
+                    dst_conn.close()
+                except Exception:
+                    pass
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+            raise
 
     def _execute(self, sql: str, values: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -468,10 +543,27 @@ class SQLiteRepository:
         row = self._one(
             """SELECT COUNT(*) AS n FROM messages m
             LEFT JOIN customers c ON c.client_id=m.client_id AND c.phone=m.phone
-            WHERE m.client_id=? AND m.phone=? AND m.direction='in'
-              AND (c.last_read_at IS NULL OR m.ts > c.last_read_at)
-              AND COALESCE(json_extract(m.meta, '$.history_read'), 0) = 0""",
+            WHERE m.client_id=? AND m.phone=? AND m.direction='in' AND m.history_read=0
+              AND (c.last_read_at IS NULL OR m.ts > c.last_read_at)""",
             (client_id, phone),
+        )
+        return int(row["n"]) if row else 0
+
+    def count_unread_conversations(self, client_id: str) -> int:
+        row = self._one(
+            """WITH all_phones AS (
+                SELECT phone FROM customers WHERE client_id=?
+                UNION
+                SELECT phone FROM ratings WHERE client_id=?
+            )
+            SELECT COUNT(*) AS n FROM all_phones ap
+            LEFT JOIN customers c ON c.client_id=? AND c.phone=ap.phone
+            WHERE EXISTS (
+                SELECT 1 FROM messages m
+                WHERE m.client_id=? AND m.phone=ap.phone AND m.direction='in' AND m.history_read=0
+                  AND (c.last_read_at IS NULL OR m.ts > c.last_read_at)
+            )""",
+            (client_id, client_id, client_id, client_id),
         )
         return int(row["n"]) if row else 0
 
@@ -501,17 +593,20 @@ class SQLiteRepository:
         ts_str = _dt(message.ts)
         inserted = False
         seq_val: int | None = None
+        media_id = message.meta.get("media_id") if message.meta else None
+        history_read = 1 if (message.meta and message.meta.get("history_read")) else 0
         with self._lock:
             cursor = self._connection.execute(
                 """INSERT INTO messages (
                     client_id, id, phone, direction, text, ts, source, alert_id, meta,
-                    status, wa_id, sender, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, wa_id, sender, error, media_id, history_read
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (client_id, id) DO NOTHING""",
                 (message.client_id, message.id, message.phone, message.direction, message.text,
                  ts_str, message.source, message.alert_id,
                  json.dumps(message.meta, separators=(",", ":")),
-                 message.status, message.wa_id, message.sender, message.error),
+                 message.status, message.wa_id, message.sender, message.error,
+                 media_id, history_read),
             )
             if cursor.rowcount:
                 inserted = True
@@ -550,7 +645,7 @@ class SQLiteRepository:
 
     def find_message_by_media(self, client_id: str, media_id: str) -> Message | None:
         row = self._one(
-            "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND json_extract(meta, '$.media_id')=? LIMIT 1",
+            "SELECT rowid AS seq, * FROM messages WHERE client_id=? AND media_id=? LIMIT 1",
             (client_id, media_id),
         )
         return self._message(row) if row else None
@@ -697,6 +792,321 @@ class SQLiteRepository:
         )
         return _read_dt(row["last_ts"]) if row and row["last_ts"] else None
 
+    def list_conversation_phones(self, client_id: str) -> list[str]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT phone FROM customers WHERE client_id=? UNION SELECT phone FROM ratings WHERE client_id=?",
+                (client_id, client_id),
+            ).fetchall()
+        return [r["phone"] for r in rows]
+
+    def inbox_filter_counts(
+        self,
+        client_id: str,
+        *,
+        auto_resume_cutoff: datetime,
+        manual_reasons: frozenset[str],
+    ) -> dict[str, int]:
+        cutoff_str = _dt(auto_resume_cutoff)
+        reason_list = sorted(manual_reasons)
+        marks = ", ".join("?" for _ in reason_list)
+        sql = f"""
+        WITH all_phones AS (
+            SELECT phone FROM customers WHERE client_id=?
+            UNION
+            SELECT phone FROM ratings WHERE client_id=?
+        ),
+        chat_flags AS (
+            SELECT
+                c.bot_paused,
+                c.paused_at,
+                c.paused_reason,
+                EXISTS (
+                    SELECT 1 FROM messages m
+                    WHERE m.client_id=? AND m.phone=ap.phone
+                      AND m.direction='in' AND m.history_read=0
+                      AND (c.last_read_at IS NULL OR m.ts > c.last_read_at)
+                ) AS is_unread
+            FROM all_phones ap
+            LEFT JOIN customers c ON c.client_id=? AND c.phone=ap.phone
+        )
+        SELECT
+            COUNT(*) AS total_all,
+            SUM(is_unread) AS total_unread,
+            SUM(1 - is_unread) AS total_read,
+            SUM(CASE WHEN COALESCE(bot_paused, 0)=0 OR (paused_at IS NOT NULL AND paused_at<=?) THEN 1 ELSE 0 END) AS total_ai_active,
+            SUM(CASE WHEN COALESCE(bot_paused, 0)=1 AND (paused_at IS NULL OR paused_at>?) THEN 1 ELSE 0 END) AS total_ai_paused,
+            SUM(CASE WHEN COALESCE(bot_paused, 0)=1 AND (paused_at IS NULL OR paused_at>?)
+                      AND COALESCE(paused_reason, '') NOT IN ({marks}) THEN 1 ELSE 0 END) AS total_handoff
+        FROM chat_flags
+        """
+        params = [client_id, client_id, client_id, client_id, cutoff_str, cutoff_str, cutoff_str, *reason_list]
+        row = self._one(sql, tuple(params))
+        if not row:
+            return {"all": 0, "unread": 0, "read": 0, "ai_active": 0, "ai_paused": 0, "handoff": 0}
+        return {
+            "all": int(row["total_all"] or 0),
+            "unread": int(row["total_unread"] or 0),
+            "read": int(row["total_read"] or 0),
+            "ai_active": int(row["total_ai_active"] or 0),
+            "ai_paused": int(row["total_ai_paused"] or 0),
+            "handoff": int(row["total_handoff"] or 0),
+        }
+
+    def list_inbox_conversations(
+        self,
+        client_id: str,
+        *,
+        filter_name: str = "all",
+        search: str = "",
+        limit: int = 80,
+        offset: int = 0,
+        auto_resume_cutoff: datetime,
+        manual_reasons: frozenset[str],
+    ) -> tuple[list[dict[str, Any]], int]:
+        limit = max(1, min(limit, 200))
+        offset = max(0, offset)
+        cutoff_str = _dt(auto_resume_cutoff)
+        reason_list = sorted(manual_reasons)
+        marks = ", ".join("?" for _ in reason_list)
+
+        where_parts: list[str] = []
+        where_params: list[Any] = []
+        unread_exists = (
+            "EXISTS (SELECT 1 FROM messages m WHERE m.client_id=? AND m.phone=ap.phone "
+            "AND m.direction='in' AND m.history_read=0 AND (c.last_read_at IS NULL OR m.ts > c.last_read_at))"
+        )
+
+        if filter_name == "unread":
+            where_parts.append(unread_exists)
+            where_params.append(client_id)
+        elif filter_name == "read":
+            where_parts.append(f"NOT {unread_exists}")
+            where_params.append(client_id)
+        elif filter_name == "ai_active":
+            where_parts.append("(COALESCE(c.bot_paused, 0)=0 OR (c.paused_at IS NOT NULL AND c.paused_at<=?))")
+            where_params.append(cutoff_str)
+        elif filter_name == "ai_paused":
+            where_parts.append("(COALESCE(c.bot_paused, 0)=1 AND (c.paused_at IS NULL OR c.paused_at>?))")
+            where_params.append(cutoff_str)
+        elif filter_name == "handoff":
+            where_parts.append(
+                f"(COALESCE(c.bot_paused, 0)=1 AND (c.paused_at IS NULL OR c.paused_at>?) "
+                f"AND COALESCE(c.paused_reason, '') NOT IN ({marks}))"
+            )
+            where_params.extend([cutoff_str, *reason_list])
+
+        needle = search.strip().lower()
+        digits = re.sub(r"\D", "", needle)
+        if needle:
+            like = f"%{needle}%"
+            clauses = [
+                "LOWER(COALESCE(c.name, '')) LIKE ?",
+                "LOWER(ap.phone) LIKE ?",
+                "EXISTS (SELECT 1 FROM enquiries e WHERE e.client_id=? AND e.phone=ap.phone AND LOWER(COALESCE(e.name, '')) LIKE ?)",
+                "EXISTS (SELECT 1 FROM leads l WHERE l.client_id=? AND l.phone=ap.phone AND LOWER(COALESCE(l.name, '')) LIKE ?)",
+                "EXISTS (SELECT 1 FROM messages ms WHERE ms.client_id=? AND ms.phone=ap.phone AND LOWER(ms.text) LIKE ?)",
+            ]
+            where_params.extend([like, like, client_id, like, client_id, like, client_id, like])
+            if len(digits) >= 3:
+                clauses.append("REPLACE(ap.phone, '+', '') LIKE ?")
+                where_params.append(f"%{digits}%")
+            where_parts.append(f"({' OR '.join(clauses)})")
+
+        where_sql = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+
+        base_sql = f"""
+        WITH all_phones AS (
+            SELECT phone FROM customers WHERE client_id=?
+            UNION
+            SELECT phone FROM ratings WHERE client_id=?
+        )
+        SELECT
+            ap.phone AS p_phone,
+            c.client_id, c.phone, c.created_at, c.name, c.language, c.consent, c.consent_at,
+            c.consent_source, c.consent_recorded_by, c.opted_out_at, c.bot_paused, c.paused_at,
+            c.paused_reason, c.last_inbound_at, c.last_outbound_at, c.last_read_at, c.number_id,
+            r.temp AS rating_temp, r.reason AS rating_reason, r.stage AS rating_stage,
+            r.showroom AS rating_showroom, r.updated_at AS rating_updated_at, r.created_at AS rating_created_at,
+            COUNT(*) OVER() AS total_matched
+        FROM all_phones ap
+        LEFT JOIN customers c ON c.client_id=? AND c.phone=ap.phone
+        LEFT JOIN ratings r ON r.client_id=? AND r.phone=ap.phone
+        {where_sql}
+        ORDER BY MAX(
+            COALESCE(c.last_inbound_at, ''),
+            COALESCE(c.last_outbound_at, ''),
+            COALESCE(r.updated_at, ''),
+            COALESCE(c.created_at, ''),
+            COALESCE(r.created_at, '')
+        ) DESC, ap.phone ASC
+        LIMIT ? OFFSET ?
+        """
+        params: list[Any] = [client_id, client_id, client_id, client_id, *where_params, limit, offset]
+
+        with self._lock:
+            rows = self._connection.execute(base_sql, tuple(params)).fetchall()
+            if not rows:
+                return [], 0
+            total_matched = int(rows[0]["total_matched"])
+            phones = [row["p_phone"] for row in rows]
+            latest_msgs = self.list_latest_messages_by_phones(client_id, phones)
+
+            # Batch unread counts for ONLY the <= limit phones on this page
+            p_marks = ", ".join("?" for _ in phones)
+            unread_rows = self._connection.execute(
+                f"""SELECT m.phone, COUNT(*) AS unread
+                FROM messages m
+                LEFT JOIN customers cu ON cu.client_id=m.client_id AND cu.phone=m.phone
+                WHERE m.client_id=? AND m.phone IN ({p_marks})
+                  AND m.direction='in' AND m.history_read=0
+                  AND (cu.last_read_at IS NULL OR m.ts > cu.last_read_at)
+                GROUP BY m.phone""",
+                (client_id, *phones),
+            ).fetchall()
+            unread_map = {r["phone"]: int(r["unread"]) for r in unread_rows}
+
+            # Batch fallback names ONLY for paged rows missing customer.name
+            unnamed = [r["p_phone"] for r in rows if not r["name"]]
+            fallback_names: dict[str, str] = {}
+            if unnamed:
+                u_marks = ", ".join("?" for _ in unnamed)
+                for lr in self._connection.execute(
+                    f"""SELECT phone, name FROM leads
+                    WHERE client_id=? AND phone IN ({u_marks}) AND name IS NOT NULL AND name<>''
+                    ORDER BY created_at DESC, rowid DESC""",
+                    (client_id, *unnamed),
+                ).fetchall():
+                    fallback_names.setdefault(lr["phone"], lr["name"])
+                for er in self._connection.execute(
+                    f"""SELECT phone, name FROM enquiries
+                    WHERE client_id=? AND phone IN ({u_marks}) AND name IS NOT NULL AND name<>''
+                    ORDER BY created_at DESC, id DESC""",
+                    (client_id, *unnamed),
+                ).fetchall():
+                    fallback_names.setdefault(er["phone"], er["name"])
+
+        results: list[dict[str, Any]] = []
+        for row in rows:
+            phone = row["p_phone"]
+            customer = self._customer(row) if row["created_at"] is not None else None
+            results.append({
+                "phone": phone,
+                "customer": customer,
+                "last_message": latest_msgs.get(phone),
+                "unread_count": unread_map.get(phone, 0),
+                "fallback_name": fallback_names.get(phone),
+                "rating_temp": row["rating_temp"],
+                "rating_reason": row["rating_reason"] or "",
+                "rating_stage": row["rating_stage"] or "new",
+                "rating_showroom": row["rating_showroom"],
+                "rating_at": _read_dt(row["rating_updated_at"] or row["rating_created_at"]),
+            })
+        return results, total_matched
+
+    def latest_staff_outbound_message(self, client_id: str, phone: str) -> Message | None:
+        sources = sorted((*HUMAN_OUTBOUND_SOURCES, "template"))
+        marks = ", ".join("?" for _ in sources)
+        row = self._one(
+            f"SELECT rowid AS seq, * FROM messages WHERE client_id=? AND phone=? "
+            f"AND direction='out' AND source IN ({marks}) ORDER BY ts DESC, rowid DESC LIMIT 1",
+            (client_id, phone, *sources),
+        )
+        return self._message(row) if row else None
+
+    def latest_handoff_summary_message(self, client_id: str, phone: str) -> str | None:
+        row = self._one(
+            "SELECT json_extract(meta, '$.handoff_summary') AS summary "
+            "FROM messages WHERE client_id=? AND phone=? AND direction='out' "
+            "AND json_extract(meta, '$.handoff_summary') IS NOT NULL "
+            "ORDER BY ts DESC, rowid DESC LIMIT 1",
+            (client_id, phone),
+        )
+        return str(row["summary"]) if (row and row["summary"]) else None
+
+    def list_customers_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Customer]:
+        if not phones:
+            return {}
+        marks = ", ".join("?" for _ in phones)
+        with self._lock:
+            rows = self._connection.execute(
+                f"SELECT * FROM customers WHERE client_id=? AND phone IN ({marks})",
+                (client_id, *phones),
+            ).fetchall()
+        return {r["phone"]: self._customer(r) for r in rows}
+
+    def list_latest_messages_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Message]:
+        if not phones:
+            return {}
+        unique = list(dict.fromkeys(phones))
+        values_sql = ", ".join("(?)" for _ in unique)
+        sql = f"""
+        WITH target(phone) AS (VALUES {values_sql}),
+        picked AS (
+            SELECT (
+                SELECT m2.id FROM messages m2
+                WHERE m2.client_id=? AND m2.phone=t.phone
+                ORDER BY m2.ts DESC, m2.rowid DESC LIMIT 1
+            ) AS msg_id
+            FROM target t
+        )
+        SELECT m.rowid AS seq, m.*
+        FROM picked p
+        JOIN messages m ON m.client_id=? AND m.id=p.msg_id
+        WHERE p.msg_id IS NOT NULL
+        """
+        with self._lock:
+            rows = self._connection.execute(sql, (*unique, client_id, client_id)).fetchall()
+        return {row["phone"]: self._message(row) for row in rows}
+
+    def list_open_leads_by_phones(self, client_id: str, phones: list[str]) -> dict[str, Lead]:
+        if not phones:
+            return {}
+        marks = ", ".join("?" for _ in phones)
+        with self._lock:
+            rows = self._connection.execute(
+                f"""SELECT * FROM leads WHERE client_id=? AND phone IN ({marks})
+                AND status IN ('pending_consent', 'active')
+                ORDER BY created_at DESC, rowid DESC""",
+                (client_id, *phones),
+            ).fetchall()
+        out: dict[str, Lead] = {}
+        for r in rows:
+            if r["phone"] not in out:
+                out[r["phone"]] = self._yard_lead(r)
+        return out
+
+    def list_active_requirements_by_phones(self, client_id: str, phones: list[str]) -> dict[str, list[Requirement]]:
+        if not phones:
+            return {}
+        marks = ", ".join("?" for _ in phones)
+        with self._lock:
+            rows = self._connection.execute(
+                f"""SELECT * FROM requirements WHERE client_id=? AND phone IN ({marks})
+                AND status='active' ORDER BY created_at DESC, id DESC""",
+                (client_id, *phones),
+            ).fetchall()
+        out: dict[str, list[Requirement]] = {}
+        for r in rows:
+            out.setdefault(r["phone"], []).append(self._requirement(r))
+        return out
+
+    def has_sulaimani_since_restart(self, client_id: str, phone: str, limit: int = 300) -> bool:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT direction, text, json_extract(meta, '$.restart') AS is_restart "
+                "FROM messages WHERE client_id=? AND phone=? ORDER BY ts DESC, rowid DESC LIMIT ?",
+                (client_id, phone, limit),
+            ).fetchall()
+        for row in rows:
+            if row["is_restart"]:
+                return False
+            if row["direction"] == "out":
+                low = (row["text"] or "").lower()
+                if "sulaimani" in low or "sulaimaani" in low or "സുലൈമാനി" in (row["text"] or ""):
+                    return True
+        return False
+
     def conversation_summaries(self, client_id: str, search: str = "") -> list[dict[str, Any]]:
         needle = search.strip().lower()
         digits = re.sub(r"\D", "", needle)
@@ -734,9 +1144,8 @@ class SQLiteRepository:
             FROM messages m
             LEFT JOIN customers cu ON cu.client_id=m.client_id AND cu.phone=m.phone
             WHERE m.client_id=?
-              AND m.direction='in'
+              AND m.direction='in' AND m.history_read=0
               AND (cu.last_read_at IS NULL OR m.ts > cu.last_read_at)
-              AND COALESCE(json_extract(m.meta, '$.history_read'), 0) = 0
             GROUP BY m.phone
         )
         SELECT
@@ -839,12 +1248,15 @@ class SQLiteRepository:
             raise NotFound(enquiry_id)
 
     def list_enquiries(self, client_id: str, status: EnquiryStatus | None = None,
-                   limit: int = 200) -> list[Enquiry]:
+                   limit: int = 200, phone: str | None = None) -> list[Enquiry]:
         sql = "SELECT * FROM enquiries WHERE client_id=?"
         values: tuple = (client_id,)
         if status is not None:
             sql += " AND status=?"
             values += (status,)
+        if phone is not None:
+            sql += " AND phone=?"
+            values += (phone,)
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         with self._lock:
             rows = self._connection.execute(sql, values + (limit,)).fetchall()
@@ -1171,11 +1583,27 @@ class SQLiteRepository:
         )
         self._emit(activity.client_id, "conversation.updated", {"phone": activity.phone, "activity": activity.kind})
 
-    def list_activity(self, client_id: str, phone: str, limit: int = 50) -> list[LeadActivity]:
+    def list_activity(self, client_id: str, phone: str, limit: int = 50,
+                      kind: str | None = None) -> list[LeadActivity]:
+        sql = "SELECT * FROM lead_activity WHERE client_id=? AND phone=?"
+        params: list[Any] = [client_id, phone]
+        if kind is not None:
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._connection.execute(sql, tuple(params)).fetchall()
+        return [self._activity(r) for r in rows]
+
+    def list_activity_by_kind(self, client_id: str, kind: str, since: datetime,
+                              limit: int = 500) -> list[LeadActivity]:
         with self._lock:
             rows = self._connection.execute(
-                "SELECT * FROM lead_activity WHERE client_id=? AND phone=? ORDER BY created_at DESC, rowid DESC LIMIT ?",
-                (client_id, phone, limit)).fetchall()
+                "SELECT * FROM lead_activity WHERE client_id=? AND kind=? AND created_at>=? "
+                "ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                (client_id, kind, _dt(since), limit),
+            ).fetchall()
         return [self._activity(r) for r in rows]
 
     def get_activity(self, client_id: str, activity_id: str) -> LeadActivity | None:
@@ -1215,6 +1643,7 @@ class SQLiteRepository:
                 if cursor.rowcount:
                     counts[table] = cursor.rowcount
             self._connection.commit()
+        self._emit(client_id, "customer.deleted", {"phone": phone})
         return DeletionReport(counts)
 
     def purge_old_data(self, client_id: str, cutoff: datetime) -> DeletionReport:

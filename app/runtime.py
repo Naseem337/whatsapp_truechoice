@@ -6,8 +6,10 @@ if a key is missing; the error then appears in the log for the request that need
 
 from __future__ import annotations
 
-import logging
+from collections import OrderedDict
 from functools import cached_property
+import logging
+import threading
 
 import httpx
 
@@ -58,6 +60,19 @@ class ClientRuntime:
         self._tts = tts
         self._ffmpeg = ffmpeg
         self._http = http
+        self._inbox_key_lock = threading.Lock()
+        self._inbox_key_caches: dict[str, OrderedDict[str, str]] = {}
+
+    def invalidate_phone_cache(self, phone: str | None = None) -> None:
+        """Drop cached chat-key mappings for one phone (or all phones) for this tenant."""
+        with self._inbox_key_lock:
+            if phone is None:
+                self._inbox_key_caches.clear()
+                return
+            for cache in self._inbox_key_caches.values():
+                stale_keys = [k for k, v in cache.items() if v == phone]
+                for k in stale_keys:
+                    del cache[k]
 
     def secret(self, name: str) -> str:
         return self.secrets.get(name)
@@ -147,13 +162,20 @@ class Runtime:
                  ffmpeg: str | None = None, http: httpx.Client | None = None,
                  events: EventBus | None = None) -> None:
         self.events = events or EventBus()
-        if hasattr(repo, "set_event_listener"):
-            repo.set_event_listener(self.events.publish)
         self.clients = {
             cid: ClientRuntime(cfg, repo, secrets, clock or SystemClock(), llm=llm, stt=stt, tts=tts,
                                ffmpeg=ffmpeg, http=http)
             for cid, cfg in clients.items()
         }
+        if hasattr(repo, "set_event_listener"):
+            repo.set_event_listener(self._on_repo_event)
+
+    def _on_repo_event(self, client_id: str, event: str, payload: dict) -> None:
+        if event == "customer.deleted":
+            cr = self.clients.get(client_id)
+            if cr is not None:
+                cr.invalidate_phone_cache(payload.get("phone"))
+        self.events.publish(client_id, event, payload)
 
     @classmethod
     def from_settings(cls, settings: Settings | None = None) -> "Runtime":

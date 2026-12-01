@@ -189,8 +189,9 @@ class Agent:
         if profile_name and not re.search(r"[A-Za-zഀ-ൿ]", profile_name):
             profile_name = None  # '~', emoji or digits only: WhatsApp's 'no name', so no clue about gender
         customer = self.repo.get_or_create_customer(cid, phone, now)
-        history = self._since_restart(
-            self.repo.list_messages(cid, phone, limit=self.config.business_rules.bot.history_messages))
+        history_limit = self.config.business_rules.bot.history_messages
+        raw_history = self.repo.list_messages(cid, phone, limit=history_limit)
+        history = self._since_restart(raw_history)
 
         language = detect_language(text, default=customer.language)  # type: ignore[arg-type]
         if language != customer.language:
@@ -217,8 +218,9 @@ class Agent:
             notes.append("The customer asked for a voice reply: your reply WILL be sent as a voice note. Give "
                          "the answer they were waiting for (e.g. explain or compare the cars just discussed) "
                          "in the reply; don't ask what they mean and don't mention voice or audio.")
-        invited = any(m.direction == "out" and mentions_sulaimani(m.text)
-                      for m in self._since_restart(self.repo.list_messages(cid, phone, limit=300)))
+        invited = any(m.direction == "out" and mentions_sulaimani(m.text) for m in history)
+        if not invited and history_limit > 0 and len(raw_history) == history_limit and len(history) == len(raw_history):
+            invited = self.repo.has_sulaimani_since_restart(cid, phone, limit=300)
         if invited:
             notes.append("You ALREADY used the Sulaimani invitation with this customer: never say it again; "
                          "invite them in other plain words if needed.")

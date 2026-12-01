@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 import hashlib
 import hmac
 import logging
 import re
+import threading
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -23,6 +25,7 @@ from app.storage.models import (
     Customer,
     LeadActivity,
     Message,
+    Rating,
     StaffUser,
     new_id,
 )
@@ -81,12 +84,42 @@ class InboxService:
     def key(self, phone: str) -> str:
         return hmac.new(self._secret.encode(), phone.encode(), hashlib.sha256).hexdigest()[:16]
 
+    _MAX_PHONE_CACHE_SIZE = 20_000
+
+    def _phone_cache(self) -> tuple[threading.Lock, OrderedDict[str, str]]:
+        """Return the tenant-scoped, lock-protected chat-key -> phone LRU cache."""
+        lock = self.runtime._inbox_key_lock
+        with lock:
+            caches = self.runtime._inbox_key_caches
+            cache = caches.get(self._secret)
+            if cache is None:
+                cache = OrderedDict()
+                caches[self._secret] = cache
+            return lock, cache
+
+    def _cache_phones(self, phones: list[str]) -> None:
+        if not phones:
+            return
+        lock, cache = self._phone_cache()
+        with lock:
+            for phone in phones:
+                k = self.key(phone)
+                cache[k] = phone
+                cache.move_to_end(k)
+            while len(cache) > self._MAX_PHONE_CACHE_SIZE:
+                cache.popitem(last=False)
+
     def resolve_phone(self, key: str) -> str | None:
-        for row in self.repo.conversation_summaries(self.cid):
-            phone = row["phone"]
-            if self.key(phone) == key:
+        lock, cache = self._phone_cache()
+        with lock:
+            phone = cache.get(key)
+            if phone is not None:
+                cache.move_to_end(key)
                 return phone
-        return None
+        phones = self.repo.list_conversation_phones(self.cid)
+        self._cache_phones(phones)
+        with lock:
+            return cache.get(key)
 
     def _staff_map(self) -> dict[str, str]:
         if self._staff_names is None:
@@ -314,16 +347,15 @@ class InboxService:
 
     # ------------------------------------------------------------------ conversation list
 
-    def _resolve_names_bulk(self) -> dict[str, str]:
-        """Fallback customer names from enquiries and leads when customer.name is None."""
-        fallback: dict[str, str] = {}
-        for lead in self.repo.list_leads(self.cid, limit=500):
-            if lead.name and lead.phone not in fallback:
-                fallback[lead.phone] = lead.name
-        for enq in self.repo.list_enquiries(self.cid, limit=500):
-            if enq.name and enq.phone not in fallback:
-                fallback[enq.phone] = enq.name
-        return fallback
+    def _fallback_name_for_phone(self, phone: str) -> str | None:
+        """Fallback customer name from leads and enquiries for one phone."""
+        for lead in self.repo.list_leads(self.cid, phone=phone, limit=5):
+            if lead.name:
+                return lead.name
+        for enq in self.repo.list_enquiries(self.cid, limit=5, phone=phone):
+            if enq.name:
+                return enq.name
+        return None
 
     def list_conversations(
         self,
@@ -334,55 +366,43 @@ class InboxService:
         limit: int = 80,
         offset: int = 0,
     ) -> dict[str, Any]:
+        """Return filtered/searched conversations ordered by recent activity.
+
+        Note: Uses SQL LIMIT/OFFSET; the current UI only fetches page 1 (offset=0, limit=80).
+        Direct API callers passing offset>0 may observe row shifts if a new message arrives
+        between page requests.
+        """
         now = self.clock.now()
         filter_name = filter_name if filter_name in INBOX_FILTERS else "all"
-        all_rows = self.repo.conversation_summaries(self.cid, search="")
-        fallback_names = self._resolve_names_bulk()
-
-        counts = {k: 0 for k in INBOX_FILTERS}
-        total_unread_messages = 0
-        for r in all_rows:
-            cust: Customer | None = r["customer"]
-            unread = r["unread_count"]
-            ai_state, paused, _, _ = self._ai_state(cust, now)
-            counts["all"] += 1
-            total_unread_messages += unread
-            if unread > 0:
-                counts["unread"] += 1
-            else:
-                counts["read"] += 1
-            if ai_state == "ai_active":
-                counts["ai_active"] += 1
-            if paused:
-                counts["ai_paused"] += 1
-            if ai_state == "handoff":
-                counts["handoff"] += 1
-
-        matched_rows = self.repo.conversation_summaries(self.cid, search=search) if search.strip() else all_rows
+        cutoff = now - timedelta(hours=self.config.business_rules.bot.auto_resume_hours)
+        counts = self.repo.inbox_filter_counts(
+            self.cid, auto_resume_cutoff=cutoff, manual_reasons=MANUAL_PAUSE_REASONS,
+        )
+        matched_rows, total_filtered = self.repo.list_inbox_conversations(
+            self.cid,
+            filter_name=filter_name,
+            search=search,
+            limit=limit,
+            offset=offset,
+            auto_resume_cutoff=cutoff,
+            manual_reasons=MANUAL_PAUSE_REASONS,
+        )
+        self._cache_phones([r["phone"] for r in matched_rows])
 
         items: list[dict[str, Any]] = []
+        total_unread_messages = 0
         for r in matched_rows:
             phone = r["phone"]
-            cust = r["customer"]
+            cust: Customer | None = r["customer"]
             unread = r["unread_count"]
+            total_unread_messages += unread
             ai_state, paused, paused_reason, _ = self._ai_state(cust, now)
-
-            if filter_name == "unread" and unread == 0:
-                continue
-            if filter_name == "read" and unread > 0:
-                continue
-            if filter_name == "ai_active" and ai_state != "ai_active":
-                continue
-            if filter_name == "ai_paused" and not paused:
-                continue
-            if filter_name == "handoff" and ai_state != "handoff":
-                continue
 
             last_msg: Message | None = r["last_message"]
             profile_hint = (last_msg.meta or {}).get("profile_name") if last_msg else None
             display_name = (
                 (cust.name if cust and cust.name else None)
-                or fallback_names.get(phone)
+                or r.get("fallback_name")
                 or (profile_hint if profile_hint else None)
                 or format_phone_display(phone)
             )
@@ -438,10 +458,8 @@ class InboxService:
                 "number_label": self._number_label(cust.number_id if cust else None),
             })
 
-        total_filtered = len(items)
-        paged = items[offset: offset + max(1, min(limit, 200))]
         return {
-            "conversations": paged,
+            "conversations": items,
             "total": total_filtered,
             "counts": counts,
             "total_unread_messages": total_unread_messages,
@@ -450,7 +468,7 @@ class InboxService:
         }
 
     def total_unread_conversations(self) -> int:
-        return sum(1 for r in self.repo.conversation_summaries(self.cid) if r["unread_count"] > 0)
+        return self.repo.count_unread_conversations(self.cid)
 
     # ------------------------------------------------------------------ messages & header
 
@@ -462,30 +480,29 @@ class InboxService:
 
     def _handoff_and_staff_details(self, phone: str) -> dict[str, str | None]:
         """Extract latest handoff summary, staff notification status, and latest staff sender from real records."""
-        activities = self.repo.list_activity(self.cid, phone, limit=40)
-        recent_msgs = self.repo.list_messages(self.cid, phone, limit=60)
+        handoffs = self.repo.list_activity(self.cid, phone, limit=1, kind="handoff")
 
         handoff_summary: str | None = None
         staff_notify: str | None = None
-        for act in activities:
-            if act.kind == "handoff":
-                m = re.search(r"\[([^\]]+)\]\s*$", act.text)
-                if m and not staff_notify:
-                    staff_notify = m.group(1)
-                s = re.search(r"—\s*(.+?)(?:\s*\[[^\]]+\])?\s*$", act.text)
-                if s and not handoff_summary:
-                    handoff_summary = s.group(1).strip()
-                break
+        if handoffs:
+            act = handoffs[0]
+            m = re.search(r"\[([^\]]+)\]\s*$", act.text)
+            if m:
+                staff_notify = m.group(1)
+            s = re.search(r"—\s*(.+?)(?:\s*\[[^\]]+\])?\s*$", act.text)
+            if s:
+                handoff_summary = s.group(1).strip()
+
+        if not handoff_summary:
+            handoff_summary = self.repo.latest_handoff_summary_message(self.cid, phone)
 
         latest_staff_sender: str | None = None
-        for msg in reversed(recent_msgs):
-            if msg.direction == "out" and msg.meta.get("handoff_summary") and not handoff_summary:
-                handoff_summary = str(msg.meta["handoff_summary"])
-            if latest_staff_sender is None and msg.direction == "out" and msg.source in (*HUMAN_OUTBOUND_SOURCES, "template"):
-                if msg.source == "whatsapp_business_app":
-                    latest_staff_sender = "WhatsApp Business App"
-                elif msg.sender and msg.sender != "system":
-                    latest_staff_sender = self.staff_display_name(msg.sender)
+        latest_staff_msg = self.repo.latest_staff_outbound_message(self.cid, phone)
+        if latest_staff_msg is not None:
+            if latest_staff_msg.source == "whatsapp_business_app":
+                latest_staff_sender = "WhatsApp Business App"
+            elif latest_staff_msg.sender and latest_staff_msg.sender != "system":
+                latest_staff_sender = self.staff_display_name(latest_staff_msg.sender)
 
         return {
             "handoff_summary": handoff_summary,
@@ -493,20 +510,25 @@ class InboxService:
             "latest_staff_sender": latest_staff_sender,
         }
 
-    def conversation_header(self, user: StaffUser, phone: str) -> dict[str, Any]:
+    def conversation_header(
+        self,
+        user: StaffUser,
+        phone: str,
+        *,
+        cust: Customer | None = None,
+        rating: Rating | None = None,
+        _prefetched: bool = False,
+    ) -> dict[str, Any]:
         now = self.clock.now()
-        cust = self.repo.get_customer(self.cid, phone)
-        rating = self.repo.get_rating(self.cid, phone)
-        fallback_names = self._resolve_names_bulk()
-        recent = self.repo.list_messages(self.cid, phone, limit=5)
-        profile_hint = next(((m.meta or {}).get("profile_name") for m in reversed(recent)
-                             if (m.meta or {}).get("profile_name")), None)
-        display_name = (
-            (cust.name if cust and cust.name else None)
-            or fallback_names.get(phone)
-            or profile_hint
-            or format_phone_display(phone)
-        )
+        if not _prefetched:
+            cust = self.repo.get_customer(self.cid, phone)
+            rating = self.repo.get_rating(self.cid, phone)
+        display_name = (cust.name if cust and cust.name else None) or self._fallback_name_for_phone(phone)
+        if not display_name:
+            recent = self.repo.list_messages(self.cid, phone, limit=5)
+            profile_hint = next(((m.meta or {}).get("profile_name") for m in reversed(recent)
+                                 if (m.meta or {}).get("profile_name")), None)
+            display_name = profile_hint or format_phone_display(phone)
         words = [w for w in (display_name if not display_name.startswith("+") else "WA").replace(".", " ").split()
                  if w[:1].isalpha()]
         initials = ("".join(w[0] for w in words[:2]) or "WA").upper()
@@ -964,10 +986,10 @@ class InboxService:
     def get_profile(self, user: StaffUser, key: str) -> dict[str, Any]:
         phone = self._require_phone(key)
         now = self.clock.now()
-        header = self.conversation_header(user, phone)
         cust = self.repo.get_customer(self.cid, phone)
         rating = self.repo.get_rating(self.cid, phone)
-        enquiries = [e for e in self.repo.list_enquiries(self.cid, limit=300) if e.phone == phone]
+        header = self.conversation_header(user, phone, cust=cust, rating=rating, _prefetched=True)
+        enquiries = self.repo.list_enquiries(self.cid, limit=100, phone=phone)
         leads = self.repo.list_leads(self.cid, phone=phone, limit=20)
         reqs = self.repo.list_requirements(self.cid, phone=phone)
         activities = self.repo.list_activity(self.cid, phone, limit=100)
