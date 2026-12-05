@@ -1,6 +1,6 @@
 /* ==========================================================================
    True Choice — Unified WhatsApp Business Coexistence Inbox
-   Uses existing dashboard design system tokens (--brand: #4f46e5, Inter, light surfaces).
+   Uses existing dashboard design system tokens (--brand: #EC0031, Inter, light surfaces).
    ========================================================================== */
 
 .app.app--inbox {
@@ -188,7 +188,7 @@
 
 .wa-filter.on {
   background: var(--brand-soft);
-  border-color: #c7d2fe;
+  border-color: var(--brand-border);
   color: var(--brand-deep);
 }
 
@@ -666,22 +666,22 @@
 }
 
 .wa-msg.out[data-origin="ai_agent"] {
-  background: #eef2ff;
-  border: 1px solid #c7d2fe;
-  color: #1e1b4b;
+  background: var(--brand-soft);
+  border: 1px solid var(--brand-border);
+  color: var(--text);
 }
 
 .wa-msg.out[data-origin="whatsapp_business_app"] {
   background: #ffffff;
-  border: 1px solid #a5b4fc;
+  border: 1px solid var(--brand-border);
   border-right: 3px solid var(--brand);
   color: var(--text);
 }
 
 .wa-msg.out[data-origin="template"] {
-  background: #f5f3ff;
-  border: 1px solid #ddd6fe;
-  color: #2e1065;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+  color: var(--text);
 }
 
 .wa-msg.failed {
@@ -1321,7 +1321,7 @@
 
 .wa-act-item[data-kind="handoff"] .wa-act-dot { background: var(--hot); }
 .wa-act-item[data-kind="ai"] .wa-act-dot,
-.wa-act-item[data-kind="ai_interaction"] .wa-act-dot { background: #8b5cf6; }
+.wa-act-item[data-kind="ai_interaction"] .wa-act-dot { background: var(--accent); }
 .wa-act-item[data-kind="outgoing_staff"] .wa-act-dot,
 .wa-act-item[data-kind="staff_reply"] .wa-act-dot,
 .wa-act-item[data-kind="call"] .wa-act-dot { background: var(--brand); }
@@ -1379,11 +1379,11 @@
 .wa-tpl-preview {
   padding: 12px;
   border-radius: 10px;
-  background: #f5f3ff;
-  border: 1px solid #ddd6fe;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
   font-size: 13px;
   white-space: pre-wrap;
-  color: #2e1065;
+  color: var(--text);
 }
 
 .wa-lightbox {
