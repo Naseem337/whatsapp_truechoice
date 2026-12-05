@@ -63,6 +63,22 @@
     });
   }
 
+  /* quick search shortcut (Cmd/Ctrl+K) */
+  var sideSearch = $("#side-search-trigger");
+  function focusQuickSearch() {
+    var target = $("[data-search-input], #wa-search");
+    if (target) { target.focus(); target.select && target.select(); return true; }
+    if (sideSearch && sideSearch.dataset.leadsUrl) { location.href = sideSearch.dataset.leadsUrl; return true; }
+    return false;
+  }
+  if (sideSearch) sideSearch.addEventListener("click", focusQuickSearch);
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      focusQuickSearch();
+    }
+  });
+
   /* the whole table row opens the lead (links, buttons and forms keep their own action) */
   document.addEventListener("click", function (e) {
     var row = e.target.closest("tr.lead");

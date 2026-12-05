@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 HERE = Path(__file__).parent
 STATIC = HERE / "static"
 COOKIE = "tc_session"
-THEME = "#EC0031"  # True Choice CARLET primary red; a client can override via config
+THEME = "#111827"  # Attio/Linear jet-black primary accent; a client can override via config
 BRAND_CONTRAST = "#FFFFFF"
 
 router = APIRouter(prefix="/d/{client_id}")
