@@ -13,6 +13,12 @@
 <div class="app{% block app_class %}{% endblock %}">
   <aside class="sidebar" aria-label="Main">
     {{ brand() }}
+    <button type="button" class="side-search" id="side-search-trigger" data-leads-url="{{ base }}/leads?tab=hot" aria-label="Quick actions">
+      {{ icon("search", "sm") }}
+      <span>Quick actions</span>
+      <kbd>⌘K</kbd>
+    </button>
+    <div class="side-lbl">Work</div>
     <nav class="side-nav">
       <a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>
       <a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>

@@ -38,7 +38,8 @@
   {% if cards %}
   <form id="bulk" method="post" action="{{ base }}/leads/bulk" class="bulk" data-bulk>
     <input type="hidden" name="back" value="{{ base }}/leads?tab={{ tab }}">
-    <span><b data-bulk-count>0</b> selected</span>
+    <button class="bulk-close" type="button" data-bulk-clear aria-label="Clear selection">{{ icon("x", "sm") }}</button>
+    <span>Selected: <b data-bulk-count>0</b></span>
     <span class="sp"></span>
     <button class="btn sm" type="submit" name="temp" value="hot">Mark hot</button>
     <button class="btn sm" type="submit" name="temp" value="warm">Mark warm</button>

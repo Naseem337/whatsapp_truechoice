@@ -57,11 +57,35 @@
       if (all) { all.checked = on > 0 && on === boxes().length; all.indeterminate = on > 0 && on < boxes().length; }
       boxes().forEach(function (b) { b.closest("tr").classList.toggle("sel", b.checked); });
     };
+    var clearBtn = $("[data-bulk-clear]", bulk);
+    if (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        boxes().forEach(function (b) { b.checked = false; });
+        if (all) { all.checked = false; all.indeterminate = false; }
+        sync();
+      });
+    }
     document.addEventListener("change", function (e) {
       if (e.target === all) boxes().forEach(function (b) { b.checked = all.checked; });
       if (e.target === all || e.target.matches("#board input[name=keys]")) sync();
     });
   }
+
+  /* quick actions shortcut (Cmd/Ctrl+K) */
+  var sideSearch = $("#side-search-trigger");
+  function focusQuickSearch() {
+    var target = $("[data-search-input], #wa-search");
+    if (target) { target.focus(); target.select && target.select(); return true; }
+    if (sideSearch && sideSearch.dataset.leadsUrl) { location.href = sideSearch.dataset.leadsUrl; return true; }
+    return false;
+  }
+  if (sideSearch) sideSearch.addEventListener("click", focusQuickSearch);
+  document.addEventListener("keydown", function (e) {
+    if ((e.metaKey || e.ctrlKey) && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      focusQuickSearch();
+    }
+  });
 
   /* the whole table row opens the lead (links, buttons and forms keep their own action) */
   document.addEventListener("click", function (e) {

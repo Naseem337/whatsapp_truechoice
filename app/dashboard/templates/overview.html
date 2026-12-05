@@ -5,16 +5,40 @@
 {% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
 {% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}
 {% block actions %}<a class="btn" href="{{ base }}/leads?tab=hot">{{ icon("list") }}All leads</a><a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}New lead</a>{% if is_admin %}<a class="btn" href="{{ base }}/team">{{ icon("users") }}Team</a>{% endif %}{% endblock %}
-{% macro card(label, value, hint, link, tone="", chip="", chip_tone="") -%}
-<a class="stat {{ tone }}" href="{{ link }}"><span class="top"><span class="l">{{ label }}</span>{% if chip %}<span class="chip {{ chip_tone }}">{{ chip }}</span>{% endif %}</span><span class="v num">{{ value }}</span><span class="h">{{ hint }}</span></a>
+{% macro card(label, value, hint, link, tone="", chip="", chip_tone="", viz="spark") -%}
+<a class="stat {{ tone }}" href="{{ link }}">
+  <span class="top"><span class="l">{{ label }}</span>{% if chip %}<span class="chip {{ chip_tone }}">{{ chip }}</span>{% endif %}</span>
+  <div class="stat-row">
+    <span class="v num">{{ value }}</span>
+    {% if viz == "gauge" %}
+    <svg class="stat-viz gauge" viewBox="0 0 64 16" fill="none" aria-hidden="true">
+      <line x1="4" y1="9" x2="4" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".3"/>
+      <line x1="11" y1="9" x2="11" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".35"/>
+      <line x1="18" y1="9" x2="18" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".4"/>
+      <line x1="25" y1="9" x2="25" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".5"/>
+      <line x1="32" y1="9" x2="32" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".6"/>
+      <line x1="39" y1="9" x2="39" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".7"/>
+      <line x1="46" y1="9" x2="46" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".8"/>
+      <line x1="53" y1="9" x2="53" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".9"/>
+      <line x1="60" y1="9" x2="60" y2="14" stroke="currentColor" stroke-width="1.5"/>
+      <path d="M39 2L42 6H36L39 2Z" fill="#18181B"/>
+    </svg>
+    {% else %}
+    <svg class="stat-viz" viewBox="0 0 56 18" fill="none" aria-hidden="true">
+      <path d="M2 14C10 14 14 10 22 11C30 12 36 5 54 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+    </svg>
+    {% endif %}
+  </div>
+  <span class="h">{{ hint }}</span>
+</a>
 {%- endmacro %}
 {% block page %}
 <section class="stats" aria-label="Numbers">
-  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up") }}
-  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up") }}
-  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up") }}
-  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups") }}
-  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won") }}
+  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up", "spark") }}
+  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up", "gauge") }}
+  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up", "spark") }}
+  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups", "", "", "", "gauge") }}
+  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won", "", "", "spark") }}
 </section>
 
 <div class="grid-2">

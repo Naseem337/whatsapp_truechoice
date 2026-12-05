@@ -1,6 +1,6 @@
 /* ==========================================================================
    True Choice — Unified WhatsApp Business Coexistence Inbox
-   Uses existing dashboard design system tokens (--brand: #EC0031, Inter, light surfaces).
+   Uses existing dashboard design system tokens (--brand: #18181B, Inter, light surfaces).
    ========================================================================== */
 
 .app.app--inbox {
@@ -666,21 +666,21 @@
 }
 
 .wa-msg.out[data-origin="ai_agent"] {
-  background: var(--brand-soft);
-  border: 1px solid var(--brand-border);
+  background: var(--subtle);
+  border: 1px solid var(--border);
   color: var(--text);
 }
 
 .wa-msg.out[data-origin="whatsapp_business_app"] {
-  background: #ffffff;
-  border: 1px solid var(--brand-border);
+  background: #FFFFFF;
+  border: 1px solid var(--border);
   border-right: 3px solid var(--brand);
   color: var(--text);
 }
 
 .wa-msg.out[data-origin="template"] {
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
+  background: var(--warm-bg);
+  border: 1px solid var(--warm-border);
   color: var(--text);
 }
 
@@ -1321,7 +1321,7 @@
 
 .wa-act-item[data-kind="handoff"] .wa-act-dot { background: var(--hot); }
 .wa-act-item[data-kind="ai"] .wa-act-dot,
-.wa-act-item[data-kind="ai_interaction"] .wa-act-dot { background: var(--accent); }
+.wa-act-item[data-kind="ai_interaction"] .wa-act-dot { background: var(--muted); }
 .wa-act-item[data-kind="outgoing_staff"] .wa-act-dot,
 .wa-act-item[data-kind="staff_reply"] .wa-act-dot,
 .wa-act-item[data-kind="call"] .wa-act-dot { background: var(--brand); }
@@ -1378,9 +1378,9 @@
 
 .wa-tpl-preview {
   padding: 12px;
-  border-radius: 10px;
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
+  border-radius: 8px;
+  background: var(--warm-bg);
+  border: 1px solid var(--warm-border);
   font-size: 13px;
   white-space: pre-wrap;
   color: var(--text);
