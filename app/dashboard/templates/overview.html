@@ -5,36 +5,16 @@
 {% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
 {% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}
 {% block actions %}<a class="btn" href="{{ base }}/leads?tab=hot">{{ icon("list") }}All leads</a><a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}New lead</a>{% if is_admin %}<a class="btn" href="{{ base }}/team">{{ icon("users") }}Team</a>{% endif %}{% endblock %}
-{% macro card(label, value, hint, link, tone="", chip="", chip_tone="", viz="spark") -%}
-<a class="stat {{ tone }}" href="{{ link }}">
-  <span class="top"><span class="l">{{ label }}</span>{% if chip %}<span class="chip {{ chip_tone }}">{{ chip }}</span>{% endif %}</span>
-  <div class="stat-row">
-    <span class="v num">{{ value }}</span>
-    {% if viz == "ticks" %}
-    <svg class="stat-viz" viewBox="0 0 44 18" aria-hidden="true">
-      <rect x="2" y="10" width="3" height="6" rx="1" fill="currentColor" opacity=".25"/>
-      <rect x="9" y="7" width="3" height="9" rx="1" fill="currentColor" opacity=".35"/>
-      <rect x="16" y="11" width="3" height="5" rx="1" fill="currentColor" opacity=".35"/>
-      <rect x="23" y="5" width="3" height="11" rx="1" fill="currentColor" opacity=".55"/>
-      <rect x="30" y="8" width="3" height="8" rx="1" fill="currentColor" opacity=".7"/>
-      <rect x="37" y="3" width="3" height="13" rx="1" fill="currentColor"/>
-    </svg>
-    {% else %}
-    <svg class="stat-viz" viewBox="0 0 56 18" fill="none" aria-hidden="true">
-      <path d="M2 14L12 11L22 13L32 7L42 9L54 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
-    </svg>
-    {% endif %}
-  </div>
-  <span class="h">{{ hint }}</span>
-</a>
+{% macro card(label, value, hint, link, tone="", chip="", chip_tone="") -%}
+<a class="stat {{ tone }}" href="{{ link }}"><span class="top"><span class="l">{{ label }}</span>{% if chip %}<span class="chip {{ chip_tone }}">{{ chip }}</span>{% endif %}</span><span class="v num">{{ value }}</span><span class="h">{{ hint }}</span></a>
 {%- endmacro %}
 {% block page %}
 <section class="stats" aria-label="Numbers">
-  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up", "spark") }}
-  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up", "ticks") }}
-  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up", "spark") }}
-  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups", "", "", "", "ticks") }}
-  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won", "", "", "spark") }}
+  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up") }}
+  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up") }}
+  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up") }}
+  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups") }}
+  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won") }}
 </section>
 
 <div class="grid-2">
