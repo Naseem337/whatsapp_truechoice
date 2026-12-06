@@ -23,7 +23,7 @@ from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_sec
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
 from app.dashboard.service import (STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up)
 from app.settings import SecretNotFound, get_settings
-from app.storage.models import SALES_STAGES, TEMPERATURES
+from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
 
 log = logging.getLogger(__name__)
 
@@ -112,19 +112,56 @@ def _current(request: Request, client_id: str):
     return service, service.user(username)
 
 
-def _api_auth(request: Request, client_id: str, *, require_csrf: bool = False):
-    """Authenticate an Inbox API request and enforce CSRF protection on state-changing operations."""
+def _api_auth(
+    request: Request,
+    client_id: str,
+    *,
+    require_csrf: bool = False,
+    sections: tuple[str, ...] = ("inbox", "whatsapp"),
+    capability: str | None = None,
+):
+    """Authenticate an Inbox API request, enforce CSRF protection, and check section/capability access."""
     service, sessions = _service(request, client_id)
     token = request.cookies.get(COOKIE)
     username = sessions.read(token, client_id)
     user = service.user(username)
     if not user:
         raise HTTPException(401, "Authentication required.")
+    if sections and not any(user.has_section(s) for s in sections):
+        raise HTTPException(403, "Section access denied.")
+    if capability and not user.has_capability(capability):
+        raise HTTPException(403, "Permission denied.")
     if require_csrf:
         provided = request.headers.get("x-csrf-token")
         if not sessions.verify_csrf(token, client_id, user.username, provided):
             raise HTTPException(403, "Invalid or missing CSRF token.")
     return _inbox_service(request, client_id), user, sessions, token or ""
+
+
+def _section_landing(client_id: str, user: StaffUser) -> str | None:
+    mapping = (
+        ("overview", f"/d/{client_id}/"),
+        ("inbox", f"/d/{client_id}/inbox"),
+        ("whatsapp", f"/d/{client_id}/inbox"),
+        ("leads", f"/d/{client_id}/leads?tab=hot"),
+        ("calls", f"/d/{client_id}/leads?tab=hot"),
+        ("stock", f"/d/{client_id}/stock"),
+        ("new_lead", f"/d/{client_id}/new-lead"),
+        ("team", f"/d/{client_id}/team"),
+    )
+    for sec, url in mapping:
+        if user.has_section(sec):
+            return url
+    return None
+
+
+def _require_section(client_id: str, user: StaffUser, *sections: str) -> RedirectResponse | None:
+    if any(user.has_section(s) for s in sections):
+        return None
+    target = _section_landing(client_id, user)
+    if target:
+        return RedirectResponse(target, status_code=303)
+    raise HTTPException(403, "Section access denied.")
 
 
 def _login_redirect(client_id: str) -> RedirectResponse:
@@ -210,6 +247,8 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
         return _login_redirect(client_id)
     if tab is not None:  # older links: /?tab=hot is the lead list
         return _leads_page(request, client_id, service, user, tab, showroom, page)
+    if redir := _require_section(client_id, user, "overview"):
+        return redir
     data = service.overview(user)
     hour = to_ist(service.clock.now()).hour
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
@@ -249,6 +288,8 @@ PAGE_SIZE = 12
 
 
 def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None):
+    if redir := _require_section(client_id, user, "leads", "calls"):
+        return redir
     tab = tab if tab in TABS else "hot"
     cards, total, page, pages, counts, rooms = service.board_page(user, tab, showroom, page, PAGE_SIZE)
     return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
@@ -269,24 +310,55 @@ def team(request: Request, client_id: str, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    if user.role != "admin":
+    if not user.is_admin or not user.has_section("team"):
         raise HTTPException(404)
     rooms = service.filters(user)
     return _page(request, "team.html", client_id, user=user, active="team", rows=service.team(user), rooms=rooms,
+                 org=service.org_summary(), sections=service.available_sections(),
+                 capabilities=service.available_capabilities(),
                  msg=msg, counts={}, ago=lambda v: _ago(v, service.clock.now()))
 
 
 @router.post("/team/add")
 def team_add(request: Request, client_id: str, username: str = Form(""), name: str = Form(""),
-             pin: str = Form(""), showroom: str = Form("")):
+             pin: str = Form(""), showroom: str = Form(""), role: str = Form("salesman"),
+             role_label: str = Form(""), department: str = Form(""), reports_to: str = Form(""),
+             phone: str = Form(""), assigned_branches: list[str] = Form([]),
+             allowed_sections: list[str] = Form([]), capabilities: list[str] = Form([])):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
-        service.add_salesman(user, username, name, pin, showroom)
+        service.add_salesman(
+            user, username, name, pin, showroom,
+            role=role, role_label=role_label, department=department, reports_to=reports_to,
+            phone=phone, assigned_branches=assigned_branches,
+            allowed_sections=allowed_sections, capabilities=capabilities,
+        )
     except DashboardError as exc:
         return _team_redirect(client_id, str(exc))
-    return _team_redirect(client_id, "Salesman saved.")
+    return _team_redirect(client_id, "Section login saved.")
+
+
+@router.post("/team/{username}/access")
+def team_access(request: Request, client_id: str, username: str,
+                role_label: str = Form(""), department: str = Form(""), reports_to: str = Form(""),
+                showroom: str = Form(""), phone: str = Form(""),
+                assigned_branches: list[str] = Form([]),
+                allowed_sections: list[str] = Form([]), capabilities: list[str] = Form([])):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        service.update_access(
+            user, username,
+            role_label=role_label, department=department, reports_to=reports_to,
+            showroom=showroom, phone=phone, assigned_branches=assigned_branches,
+            allowed_sections=allowed_sections, capabilities=capabilities,
+        )
+    except DashboardError as exc:
+        return _team_redirect(client_id, str(exc))
+    return _team_redirect(client_id, "Section permissions updated.")
 
 
 @router.post("/team/{username}/active")
@@ -318,6 +390,8 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "leads", "calls"):
+        return redir
     detail = service.detail(user, key)
     if detail is None:
         raise HTTPException(404)
@@ -389,6 +463,8 @@ def new_lead_form(request: Request, client_id: str):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "new_lead"):
+        return redir
     return _new_lead_page(request, client_id, service, user)
 
 
@@ -400,9 +476,13 @@ def new_lead(request: Request, client_id: str, name: str = Form(""), phone: str 
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "new_lead"):
+        return redir
+    if not user.has_capability("edit"):
+        raise HTTPException(403, "Permission denied.")
     form = dict(name=name, phone=phone, models=models, budget=budget, fuel=fuel, gearbox=gearbox,
                 body_type=body_type, notes=notes, consent=bool(consent), showroom=showroom)
-    if user.role == "admin":
+    if user.is_admin:
         showroom = showroom or None
     else:  # a salesman's lead is filed under their own showroom
         showroom = user.showroom
@@ -424,6 +504,8 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "stock"):
+        return redir
     try:
         cars = [c for c in _client(request, client_id).inventory.list_all_cars() if c.status == "available"]
         error = None
@@ -459,6 +541,8 @@ def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "a
     user = service.user(username)
     if not user:
         return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "inbox", "whatsapp"):
+        return redir
     inbox = _inbox_service(request, client_id)
     initial_list = inbox.list_conversations(user, filter_name=filter, search=q, limit=80)
     selected_key = key or ""
@@ -547,7 +631,9 @@ async def _json_body(request: Request) -> dict:
 
 @router.post("/api/conversations/{key}/messages")
 async def api_send_message(request: Request, client_id: str, key: str):
-    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    inbox, user, _, _ = _api_auth(
+        request, client_id, require_csrf=True, sections=("inbox", "whatsapp"), capability="whatsapp_reply",
+    )
     payload = await _json_body(request)
     try:
         sent = inbox.send_message(
@@ -555,6 +641,8 @@ async def api_send_message(request: Request, client_id: str, key: str):
             str(payload.get("text") or ""),
             client_msg_id=str(payload.get("client_msg_id") or ""),
         )
+    except PermissionDeniedError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
     except WindowClosedError as exc:
         return JSONResponse({"error": str(exc), "code": "window_closed"}, status_code=409)
     except DashboardError as exc:

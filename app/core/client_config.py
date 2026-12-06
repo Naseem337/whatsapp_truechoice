@@ -215,6 +215,47 @@ class LeadsConfig(BaseModel):
     expiry_days: int = Field(90, ge=1, le=730)
 
 
+class BranchConfig(BaseModel):
+    name: str
+    is_main: bool = False
+    manager: str | None = None
+    crm_handlers: list[str] = []
+
+
+class OrgMemberConfig(BaseModel):
+    username: str
+    name: str
+    role: str
+    department: str = "sales"
+    phone: str | None = None
+    showroom: str | None = None
+    assigned_branches: list[str] = []
+    reports_to: str | None = None
+    handles_calls: bool = False
+    handles_whatsapp: bool = False
+
+
+class SectionConfig(BaseModel):
+    key: str
+    label: str
+
+
+class OrganizationConfig(BaseModel):
+    """Dealership hierarchy: branches, sections, leadership, CRMs, and Purchase handlers."""
+
+    branches: list[BranchConfig] = []
+    sections: list[SectionConfig] = []
+    leadership: list[OrgMemberConfig] = []
+    crms: list[OrgMemberConfig] = []
+    purchase_team: list[OrgMemberConfig] = []
+
+    def branch_names(self) -> list[str]:
+        return [b.name for b in self.branches]
+
+    def crm_by_branch(self, branch: str) -> list[OrgMemberConfig]:
+        return [c for c in self.crms if branch in c.assigned_branches]
+
+
 class ClientConfig(BaseModel):
     client_id: str = Field(pattern=r"^[a-z0-9_]{2,32}$")
     display_name: str
@@ -229,6 +270,7 @@ class ClientConfig(BaseModel):
     voice: VoiceConfig = VoiceConfig()
     dashboard: DashboardConfig
     leads: LeadsConfig = LeadsConfig()
+    organization: OrganizationConfig = OrganizationConfig()
     business_rules: BusinessRules
     config_dir: Path
 

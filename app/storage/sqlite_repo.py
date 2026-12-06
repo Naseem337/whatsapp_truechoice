@@ -333,6 +333,19 @@ class SQLiteRepository:
         if "updated_at" not in act_cols:
             self._connection.execute("ALTER TABLE lead_activity ADD COLUMN updated_at TEXT")
 
+        staff_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(staff_users)")}
+        for name, ddl in (
+            ("phone", "TEXT"),
+            ("department", "TEXT NOT NULL DEFAULT ''"),
+            ("reports_to", "TEXT"),
+            ("assigned_branches", "TEXT NOT NULL DEFAULT '[]'"),
+            ("role_label", "TEXT NOT NULL DEFAULT ''"),
+            ("allowed_sections", "TEXT NOT NULL DEFAULT '[]'"),
+            ("capabilities", "TEXT NOT NULL DEFAULT '[]'"),
+        ):
+            if name not in staff_cols:
+                self._connection.execute(f"ALTER TABLE staff_users ADD COLUMN {name} {ddl}")
+
         self._connection.executescript("""
             CREATE INDEX IF NOT EXISTS messages_by_wa_id ON messages (client_id, wa_id);
             CREATE INDEX IF NOT EXISTS messages_by_client_ts ON messages (client_id, ts DESC);
@@ -1539,10 +1552,28 @@ class SQLiteRepository:
     # ---- dashboard logins and lead history
 
     @staticmethod
+    def _json_tuple(raw: str | None) -> tuple[str, ...]:
+        try:
+            data = json.loads(raw or "[]")
+            return tuple(str(x) for x in data) if isinstance(data, list) else ()
+        except (ValueError, TypeError):
+            return ()
+
+    @staticmethod
     def _staff(row: sqlite3.Row) -> StaffUser:
-        return StaffUser(client_id=row["client_id"], username=row["username"], name=row["name"],
-                         created_at=_read_dt(row["created_at"]), role=row["role"], pin_hash=row["pin_hash"],
-                         showroom=row["showroom"], active=bool(row["active"]))
+        keys = row.keys()
+        return StaffUser(
+            client_id=row["client_id"], username=row["username"], name=row["name"],
+            created_at=_read_dt(row["created_at"]), role=row["role"], pin_hash=row["pin_hash"],
+            showroom=row["showroom"], active=bool(row["active"]),
+            phone=row["phone"] if "phone" in keys else None,
+            department=row["department"] if "department" in keys and row["department"] else "",
+            reports_to=row["reports_to"] if "reports_to" in keys else None,
+            assigned_branches=SQLiteRepository._json_tuple(row["assigned_branches"]) if "assigned_branches" in keys else (),
+            role_label=row["role_label"] if "role_label" in keys and row["role_label"] else "",
+            allowed_sections=SQLiteRepository._json_tuple(row["allowed_sections"]) if "allowed_sections" in keys else (),
+            capabilities=SQLiteRepository._json_tuple(row["capabilities"]) if "capabilities" in keys else (),
+        )
 
     def get_staff(self, client_id: str, username: str) -> StaffUser | None:
         row = self._one("SELECT * FROM staff_users WHERE client_id=? AND username=?", (client_id, username))
@@ -1550,13 +1581,21 @@ class SQLiteRepository:
 
     def save_staff(self, user: StaffUser) -> None:
         self._execute(
-            """INSERT INTO staff_users (client_id, username, name, role, pin_hash, showroom, active, created_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO staff_users (
+                client_id, username, name, role, pin_hash, showroom, active, created_at,
+                phone, department, reports_to, assigned_branches, role_label, allowed_sections, capabilities
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, username) DO UPDATE SET
               name=excluded.name, role=excluded.role, pin_hash=excluded.pin_hash,
-              showroom=excluded.showroom, active=excluded.active""",
+              showroom=excluded.showroom, active=excluded.active,
+              phone=excluded.phone, department=excluded.department,
+              reports_to=excluded.reports_to, assigned_branches=excluded.assigned_branches,
+              role_label=excluded.role_label, allowed_sections=excluded.allowed_sections,
+              capabilities=excluded.capabilities""",
             (user.client_id, user.username, user.name, user.role, user.pin_hash, user.showroom,
-             int(user.active), _dt(user.created_at)),
+             int(user.active), _dt(user.created_at), user.phone, user.department, user.reports_to,
+             json.dumps(list(user.assigned_branches)), user.role_label,
+             json.dumps(list(user.allowed_sections)), json.dumps(list(user.capabilities))),
         )
 
     def list_staff(self, client_id: str, active_only: bool = True) -> list[StaffUser]:

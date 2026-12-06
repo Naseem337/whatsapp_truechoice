@@ -292,19 +292,74 @@ SALES_STAGES: tuple[str, ...] = ("new", "contacted", "follow_up", "visit_booked"
 CLOSED_STAGES: frozenset[str] = frozenset({"sold", "lost"})
 
 
+DEFAULT_SECTIONS: tuple[tuple[str, str], ...] = (
+    ("overview", "Overview"),
+    ("inbox", "Inbox"),
+    ("leads", "Leads"),
+    ("stock", "Stock"),
+    ("new_lead", "New lead"),
+    ("calls", "Calls"),
+    ("whatsapp", "WhatsApp"),
+    ("alerts", "Alerts"),
+    ("team", "Team"),
+)
+DEFAULT_CAPABILITIES: tuple[tuple[str, str], ...] = (
+    ("view", "View records"),
+    ("edit", "Create & edit leads"),
+    ("call", "Make & log calls"),
+    ("whatsapp_reply", "Reply on WhatsApp"),
+    ("manage_team", "Manage section logins"),
+)
+LEGACY_SALESMAN_SECTIONS: frozenset[str] = frozenset({
+    "overview", "inbox", "leads", "stock", "new_lead", "calls", "whatsapp", "alerts",
+})
+LEGACY_SALESMAN_CAPABILITIES: frozenset[str] = frozenset({
+    "view", "edit", "call", "whatsapp_reply",
+})
+
+
 @dataclass
 class StaffUser:
-    """A dashboard login. Salesmen see their showroom's leads; the admin sees everything.
-    The PIN is stored only as a salted hash."""
+    """A dashboard/section login with dynamic hierarchy metadata and section-level permissions.
+    Empty allowed_sections/capabilities preserve legacy salesman/admin defaults."""
 
     client_id: str
     username: str
     name: str
     created_at: datetime
-    role: str = "salesman"  # salesman | admin
+    role: str = "salesman"
     pin_hash: str = ""
     showroom: str | None = None
     active: bool = True
+    phone: str | None = None
+    department: str = ""
+    reports_to: str | None = None
+    assigned_branches: tuple[str, ...] = ()
+    role_label: str = ""
+    allowed_sections: tuple[str, ...] = ()
+    capabilities: tuple[str, ...] = ()
+
+    @property
+    def display_role(self) -> str:
+        return self.role_label or self.role.replace("_", " ").title()
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin" or "*" in self.allowed_sections or "manage_team" in self.capabilities
+
+    def has_section(self, section: str) -> bool:
+        if self.role == "admin" or "*" in self.allowed_sections:
+            return True
+        if self.allowed_sections:
+            return section in self.allowed_sections
+        return section in LEGACY_SALESMAN_SECTIONS
+
+    def has_capability(self, capability: str) -> bool:
+        if self.role == "admin" or "*" in self.capabilities:
+            return True
+        if self.capabilities:
+            return capability in self.capabilities
+        return capability in LEGACY_SALESMAN_CAPABILITIES
 
 
 @dataclass

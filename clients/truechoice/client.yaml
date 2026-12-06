@@ -169,3 +169,30 @@ leads:
 
 dashboard:
   password_secret: truechoice/dashboard_password
+
+organization:
+  branches:
+    - name: Makkaraparamba
+      is_main: true
+      crm_handlers: [vijisha, adhilakshmi, athira, shoukkya]
+    - name: Panangangara
+      crm_handlers: [vijisha]
+    - name: Pattambi
+      crm_handlers: [adhilakshmi]
+    - name: Cochin
+      crm_handlers: [athira]
+    - name: Branch 5
+      crm_handlers: [shoukkya]
+  leadership:
+    - {username: boss, name: Boss, role: boss, department: executive}
+    - {username: sales_manager, name: Sales Manager, role: sales_manager, department: sales, reports_to: boss}
+    - {username: marketing_manager, name: Marketing Manager, role: marketing_manager, department: marketing, reports_to: boss}
+    - {username: purchase_manager, name: Purchase Manager, role: purchase_manager, department: purchase, reports_to: boss}
+  crms:
+    - {username: vijisha, name: Vijisha, role: crm, department: crm, phone: "+919645846463", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Panangangara], reports_to: sales_manager, handles_calls: true}
+    - {username: adhilakshmi, name: Adhilakshmi, role: crm, department: crm, phone: "+919645846491", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Pattambi], reports_to: sales_manager, handles_calls: true}
+    - {username: athira, name: Athira, role: crm, department: crm, phone: "+919645846481", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Cochin], reports_to: sales_manager, handles_calls: true}
+    - {username: shoukkya, name: Shoukkya, role: crm, department: crm, phone: "+919645846430", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Branch 5], reports_to: sales_manager, handles_calls: true}
+  purchase_team:
+    - {username: purchase_1, name: Purchase Executive 1, role: purchase_executive, department: purchase, reports_to: purchase_manager, handles_calls: true, handles_whatsapp: true}
+    - {username: purchase_2, name: Purchase Executive 2, role: purchase_executive, department: purchase, reports_to: purchase_manager, handles_calls: true, handles_whatsapp: true}

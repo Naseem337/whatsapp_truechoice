@@ -3,7 +3,7 @@
     Pages fill {% block crumbs %} (the title), {% block actions %} (buttons) and {% block page %}. -#}
 {% extends "base.html" %}
 {% from "_icons.html" import icon %}
-{% set is_admin = user.role == "admin" %}
+{% set is_admin = user.is_admin %}
 {% set hot = counts.hot if counts is defined and counts else 0 %}
 {% set unread_n = unread_chats if unread_chats is defined and unread_chats else 0 %}
 {% macro brand() %}
@@ -20,16 +20,16 @@
     </button>
     <div class="side-lbl">Work</div>
     <nav class="side-nav">
-      <a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>
-      <a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>
-      <a class="nav{% if active == 'leads' %} on{% endif %}" href="{{ base }}/leads?tab=hot">{{ icon("message") }}<span>Leads</span>{% if hot %}<b class="count num">{{ hot }}</b>{% endif %}</a>
-      <a class="nav{% if active == 'stock' %} on{% endif %}" href="{{ base }}/stock">{{ icon("car") }}<span>Stock</span></a>
-      <a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>
-      {% if is_admin %}<a class="nav{% if active == 'team' %} on{% endif %}" href="{{ base }}/team">{{ icon("users") }}<span>Team</span></a>{% endif %}
+      {% if user.has_section("overview") %}<a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>{% endif %}
+      {% if user.has_section("inbox") or user.has_section("whatsapp") %}<a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>{% endif %}
+      {% if user.has_section("leads") or user.has_section("calls") %}<a class="nav{% if active == 'leads' %} on{% endif %}" href="{{ base }}/leads?tab=hot">{{ icon("message") }}<span>Leads</span>{% if hot %}<b class="count num">{{ hot }}</b>{% endif %}</a>{% endif %}
+      {% if user.has_section("stock") %}<a class="nav{% if active == 'stock' %} on{% endif %}" href="{{ base }}/stock">{{ icon("car") }}<span>Stock</span></a>{% endif %}
+      {% if user.has_section("new_lead") %}<a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>{% endif %}
+      {% if is_admin and user.has_section("team") %}<a class="nav{% if active == 'team' %} on{% endif %}" href="{{ base }}/team">{{ icon("users") }}<span>Team</span></a>{% endif %}
     </nav>
     <div class="side-user">
       <span class="avatar" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
-      <div class="who"><div class="n">{{ user.name }}</div><div class="r">{% if is_admin %}Manager{% else %}{{ user.showroom or "Salesman" }}{% endif %}</div></div>
+      <div class="who"><div class="n">{{ user.name }}</div><div class="r">{{ user.display_role }}{% if user.showroom and not is_admin %} · {{ user.showroom }}{% endif %}</div></div>
       <form method="post" action="{{ base }}/logout"><button class="out" type="submit" aria-label="Sign out" title="Sign out">{{ icon("log-out") }}</button></form>
     </div>
   </aside>
@@ -44,7 +44,7 @@
         <div class="menu-panel" role="menu">
           <div class="menu-head">
             <span class="avatar lg" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
-            <div><div class="n">{{ user.name }}</div><div class="r">{% if is_admin %}Manager{% else %}Salesman{% endif %}{% if user.showroom %} · {{ user.showroom }}{% endif %}</div></div>
+            <div><div class="n">{{ user.name }}</div><div class="r">{{ user.display_role }}{% if user.showroom %} · {{ user.showroom }}{% endif %}</div></div>
           </div>
           <form method="post" action="{{ base }}/logout"><button class="menu-item" type="submit" role="menuitem">{{ icon("log-out") }}Sign out</button></form>
         </div>
@@ -61,12 +61,12 @@
   </div>
 
   <nav class="tabbar" aria-label="Main">
-    <a href="{{ base }}/"{% if active == 'home' %} class="on"{% endif %}>{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>
-    <a href="{{ base }}/inbox"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message-circle") }}<span>Inbox</span></a>
-    <a href="{{ base }}/leads?tab=hot"{% if active == 'leads' %} class="on"{% endif %}>{{ icon("message") }}<span>Leads</span></a>
-    <a href="{{ base }}/stock"{% if active == 'stock' %} class="on"{% endif %}>{{ icon("car") }}<span>Stock</span></a>
-    <a href="{{ base }}/new-lead"{% if active == 'new' %} class="on"{% endif %}>{{ icon("plus") }}<span>New</span></a>
-    {% if is_admin %}<a href="{{ base }}/team"{% if active == 'team' %} class="on"{% endif %}>{{ icon("users") }}<span>Team</span></a>{% endif %}
+    {% if user.has_section("overview") %}<a href="{{ base }}/"{% if active == 'home' %} class="on"{% endif %}>{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>{% endif %}
+    {% if user.has_section("inbox") or user.has_section("whatsapp") %}<a href="{{ base }}/inbox"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message-circle") }}<span>Inbox</span></a>{% endif %}
+    {% if user.has_section("leads") or user.has_section("calls") %}<a href="{{ base }}/leads?tab=hot"{% if active == 'leads' %} class="on"{% endif %}>{{ icon("message") }}<span>Leads</span></a>{% endif %}
+    {% if user.has_section("stock") %}<a href="{{ base }}/stock"{% if active == 'stock' %} class="on"{% endif %}>{{ icon("car") }}<span>Stock</span></a>{% endif %}
+    {% if user.has_section("new_lead") %}<a href="{{ base }}/new-lead"{% if active == 'new' %} class="on"{% endif %}>{{ icon("plus") }}<span>New</span></a>{% endif %}
+    {% if is_admin and user.has_section("team") %}<a href="{{ base }}/team"{% if active == 'team' %} class="on"{% endif %}>{{ icon("users") }}<span>Team</span></a>{% endif %}
   </nav>
 </div>
 {% endblock %}

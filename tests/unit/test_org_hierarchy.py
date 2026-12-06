@@ -1,0 +1,158 @@
+from __future__ import annotations
+
+import hashlib
+import hmac
+from datetime import datetime, timezone
+from pathlib import Path
+import sqlite3
+
+import httpx
+import respx
+from fastapi.testclient import TestClient
+
+from app.core.client_config import load_client_config
+from app.core.clock import FixedClock
+from app.dashboard.inbox import InboxService
+from app.dashboard.service import DashboardService
+from app.main import create_app
+from app.runtime import Runtime
+from app.settings import SecretNotFound, get_settings
+from app.storage.models import Message, Rating, StaffUser
+from app.storage.sqlite_repo import SQLiteRepository
+
+
+NOW = datetime(2026, 12, 6, 0, 0, tzinfo=timezone.utc)
+CID = "truechoice"
+CLIENTS_DIR = Path(__file__).resolve().parents[2] / "clients"
+PHONE_ID = "1414805245056988"
+
+
+class _Secrets:
+    def get(self, name: str) -> str:
+        if name == "truechoice/dashboard_password":
+            return "boss-pass"
+        if "whatsapp" in name:
+            return "wa-token"
+        raise SecretNotFound(name)
+
+
+def test_truechoice_org_config_has_5_branches_4_crms_leadership_and_purchase():
+    cfg = load_client_config(CID, CLIENTS_DIR)
+    org = cfg.organization
+    assert len(org.branches) == 5
+    assert set(org.branch_names()) == {"Makkaraparamba", "Panangangara", "Pattambi", "Cochin", "Branch 5"}
+    assert [m.role for m in org.leadership] == ["boss", "sales_manager", "marketing_manager", "purchase_manager"]
+
+    crms = {c.name: c for c in org.crms}
+    assert set(crms) == {"Vijisha", "Adhilakshmi", "Athira", "Shoukkya"}
+    assert crms["Vijisha"].phone == "+919645846463"
+    assert crms["Adhilakshmi"].phone == "+919645846491"
+    assert crms["Athira"].phone == "+919645846481"
+    assert crms["Shoukkya"].phone == "+919645846430"
+    for crm in org.crms:
+        assert "Makkaraparamba" in crm.assigned_branches
+        assert crm.handles_calls is True
+
+    assert len(org.purchase_team) == 2
+    assert all(p.role == "purchase_executive" and p.handles_calls and p.handles_whatsapp for p in org.purchase_team)
+
+
+def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "org-test-secret")
+    get_settings.cache_clear()
+
+    db_path = tmp_path / "org.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE staff_users (
+            client_id TEXT NOT NULL, username TEXT NOT NULL, name TEXT NOT NULL,
+            role TEXT NOT NULL, pin_hash TEXT NOT NULL, showroom TEXT,
+            active INTEGER NOT NULL, created_at TEXT NOT NULL,
+            PRIMARY KEY (client_id, username)
+        );
+        """
+    )
+    conn.execute(
+        "INSERT INTO staff_users VALUES (?, 'legacy_s', 'Legacy Sales', 'salesman', 'hash', 'Cochin', 1, ?)",
+        (CID, NOW.isoformat()),
+    )
+    conn.commit()
+    conn.close()
+
+    repo = SQLiteRepository(db_path)
+    try:
+        legacy = repo.get_staff(CID, "legacy_s")
+        assert legacy is not None and legacy.has_section("leads") and legacy.has_capability("whatsapp_reply")
+        assert not legacy.has_section("team") and not legacy.has_capability("manage_team")
+
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "org-test-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+
+        # 1. Admin creates a Calls-only CRM login (cannot reply on WhatsApp)
+        svc.add_salesman(
+            boss, "vijisha", "Vijisha", "4821", "Makkaraparamba",
+            role="crm", role_label="CRM", department="crm", reports_to="sales_manager",
+            phone="96458 46463", assigned_branches=("Makkaraparamba", "Panangangara"),
+            allowed_sections=("leads", "calls"), capabilities=("view", "call"),
+        )
+        # 2. Admin creates a WhatsApp-only Purchase login (cannot access Leads/Stock/Team)
+        svc.add_salesman(
+            boss, "purchase_wa", "Purchase Handler", "4822", "Makkaraparamba",
+            role="purchase_executive", role_label="Purchase Handler", department="purchase",
+            reports_to="purchase_manager",
+            allowed_sections=("inbox", "whatsapp"), capabilities=("view", "whatsapp_reply"),
+        )
+
+        cust_phone = "+919800012345"
+        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Swift", showroom="Makkaraparamba"))
+        repo.add_message(Message(CID, cust_phone, "in", "Selling my car", NOW, id="in-1"))
+
+        # CRM call logging records dynamic actor, role, department
+        vij = repo.get_staff(CID, "vijisha")
+        assert vij is not None and vij.phone == "+919645846463"
+        svc.start_call(vij, svc.key(cust_phone))
+        acts = repo.list_activity(CID, cust_phone, limit=5)
+        assert any("Vijisha (CRM · crm)" in a.text for a in acts)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with respx.mock(assert_all_called=False) as graph:
+            graph.post(f"https://graph.facebook.com/v25.0/{PHONE_ID}/messages").mock(
+                return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.99"}]})
+            )
+            with TestClient(create_app(rt), follow_redirects=False) as client:
+                # Boss can see configured CRMs & branches on /team and update section access
+                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+                team_html = client.get(f"/d/{CID}/team").text
+                for expected in ("Vijisha", "+919645846463", "Adhilakshmi", "Athira", "Shoukkya", "Branch 5"):
+                    assert expected in team_html
+
+                # Sign in as Purchase WhatsApp-only login: allowed on /inbox, redirected from /stock
+                assert client.post(f"/d/{CID}/login", data={"username": "purchase_wa", "pin": "4822"}).status_code == 303
+                inbox_res = client.get(f"/d/{CID}/inbox")
+                assert inbox_res.status_code == 200
+                assert f"/d/{CID}/stock" not in inbox_res.text  # gated out of sidebar nav
+                stock_res = client.get(f"/d/{CID}/stock")
+                assert stock_res.status_code == 303 and stock_res.headers["location"].endswith("/inbox")
+
+                # Purchase handler sends WhatsApp reply -> metadata stores actor_id, role, department, section
+                import re
+                csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
+                key = hmac.new(b"org-test-secret", cust_phone.encode(), hashlib.sha256).hexdigest()[:16]
+                send_res = client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Purchase team can inspect your car today."},
+                    headers={"X-CSRF-Token": csrf},
+                )
+                assert send_res.status_code == 200
+                out_msg = repo.get_message(CID, "wamid.out.99")
+                assert out_msg is not None and out_msg.meta["department"] == "purchase" and out_msg.meta["section"] == "whatsapp"
+
+                # Sign in as Calls-only CRM login: allowed on /leads, blocked (403) on WhatsApp API
+                assert client.post(f"/d/{CID}/login", data={"username": "vijisha", "pin": "4821"}).status_code == 303
+                assert client.get(f"/d/{CID}/leads?tab=hot").status_code == 200
+                assert client.get(f"/d/{CID}/api/conversations").status_code == 403
+    finally:
+        repo.close()

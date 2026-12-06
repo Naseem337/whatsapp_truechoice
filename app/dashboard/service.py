@@ -17,17 +17,16 @@ from datetime import datetime, timedelta
 
 from app.core.clock import IST, Clock, to_ist
 from app.core.client_config import ClientConfig
-from app.core.phone import mask_phone
+from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
-from app.storage.models import (CLOSED_STAGES, SALES_STAGES, TEMPERATURES, LeadActivity, Message, Rating,
-                                StaffUser)
+from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
+                                TEMPERATURES, LeadActivity, Message, Rating, StaffUser)
 from app.storage.repository import Repository
 
 TABS = ("hot", "warm", "cold", "followups", "closed")
 STAGE_LABELS = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked",
                 "sold": "Sold", "lost": "Lost"}
 CONVERSATION_MESSAGES = 30
-SHOWROOMS = ("Makkaraparamba", "Panangangara", "Pattambi", "Cochin")
 
 
 @dataclass
@@ -217,7 +216,7 @@ class DashboardService:
         pages = max(1, -(-total // page_size))
         page = min(max(page, 1), pages)
         page_rows = rows[:100][(page - 1) * page_size:page * page_size]
-        rooms = sorted({r.showroom for r in visible if r.showroom} | set(SHOWROOMS))
+        rooms = sorted({r.showroom for r in visible if r.showroom} | set(self.config.organization.branch_names()))
         return self._cards_bulk(user, page_rows, today), total, page, pages, counts, rooms
 
     def _team_rows(self) -> list[TeamRow]:
@@ -252,7 +251,7 @@ class DashboardService:
             if r not in urgent:
                 urgent.append(r)
         data: dict = {"counts": counts, "attention": self._cards_bulk(user, urgent[:6], today)}
-        if user.role == "admin":
+        if user.is_admin:
             data["team"] = self._team_rows()
             data["stages"] = [(STAGE_LABELS[s], sum(1 for r in visible if r.stage == s), s) for s in SALES_STAGES]
             by_room: dict[str, int] = {}
@@ -262,40 +261,122 @@ class DashboardService:
             data["showrooms"] = sorted(by_room.items(), key=lambda kv: -kv[1])
         return data
 
-    def filters(self, user: StaffUser) -> list[str]:
-        """Showroom choices for the list filter."""
-        return sorted({r.showroom for r in self.repo.list_ratings(self.cid) if r.showroom} | set(SHOWROOMS))
+    def available_sections(self) -> list[tuple[str, str]]:
+        configured = [(s.key, s.label) for s in self.config.organization.sections]
+        return configured or list(DEFAULT_SECTIONS)
 
-    # ------------------------------------------------------------------ team (manager only)
+    def available_capabilities(self) -> list[tuple[str, str]]:
+        return list(DEFAULT_CAPABILITIES)
+
+    def filters(self, user: StaffUser) -> list[str]:
+        """Branch choices loaded dynamically from config, ratings, and staff records."""
+        configured = set(self.config.organization.branch_names())
+        rating_rooms = {r.showroom for r in self.repo.list_ratings(self.cid) if r.showroom}
+        staff_rooms = {u.showroom for u in self.repo.list_staff(self.cid, active_only=False) if u.showroom}
+        return sorted(configured | rating_rooms | staff_rooms)
+
+    # ------------------------------------------------------------------ team & section logins
 
     @staticmethod
     def _admin(user: StaffUser) -> None:
-        if user.role != "admin":
-            raise DashboardError("Only the manager can do this.")
+        if not user.is_admin:
+            raise DashboardError("Only authorized managers can manage section logins.")
+
+    def org_summary(self):
+        return self.config.organization
 
     def team(self, user: StaffUser) -> list[TeamRow]:
         self._admin(user)
         return self._team_rows()
 
-    def add_salesman(self, user: StaffUser, username: str, name: str, pin: str, showroom: str) -> None:
+    def add_salesman(
+        self,
+        user: StaffUser,
+        username: str,
+        name: str,
+        pin: str,
+        showroom: str,
+        *,
+        role: str = "salesman",
+        role_label: str = "",
+        department: str = "",
+        reports_to: str = "",
+        phone: str = "",
+        assigned_branches: tuple[str, ...] | list[str] = (),
+        allowed_sections: tuple[str, ...] | list[str] = (),
+        capabilities: tuple[str, ...] | list[str] = (),
+    ) -> None:
         self._admin(user)
         username, name, showroom = username.strip().lower(), name.strip(), showroom.strip()
+        role = (role or "salesman").strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{2,30}", role) or role == ADMIN_USERNAME:
+            raise DashboardError("Role key must be 2-30 letters, digits, or underscores.")
         if username == ADMIN_USERNAME or not re.fullmatch(r"[a-z0-9_.-]{2,30}", username):
             raise DashboardError("Username: 2-30 letters or digits, and not 'admin'.")
         if not name or not showroom:
-            raise DashboardError("Please fill the name and showroom.")
+            raise DashboardError("Please fill the name and branch.")
         if len(pin) < 4:
             raise DashboardError("The PIN must be at least 4 characters.")
+        normalized_phone = try_normalize_phone(phone) if phone.strip() else None
+        if phone.strip() and not normalized_phone:
+            raise DashboardError("Please enter a valid 10-digit phone number.")
         existing = self.repo.get_staff(self.cid, username)
-        if existing and existing.role != "salesman":
+        if existing and existing.role == "admin":
             raise DashboardError("That username is taken.")
-        self.repo.save_staff(StaffUser(self.cid, username, name, existing.created_at if existing else self.clock.now(),
-                                       "salesman", hash_pin(pin), showroom, True))
+        branches = tuple(b.strip() for b in assigned_branches if b and b.strip()) or (showroom,)
+        sections = tuple(dict.fromkeys(s.strip() for s in allowed_sections if s and s.strip()))
+        caps = tuple(dict.fromkeys(c.strip() for c in capabilities if c and c.strip()))
+        self.repo.save_staff(StaffUser(
+            self.cid, username, name,
+            existing.created_at if existing else self.clock.now(),
+            role, hash_pin(pin), showroom, True,
+            phone=normalized_phone,
+            department=department.strip(),
+            reports_to=reports_to.strip() or None,
+            assigned_branches=branches,
+            role_label=role_label.strip(),
+            allowed_sections=sections,
+            capabilities=caps,
+        ))
+
+    def update_access(
+        self,
+        user: StaffUser,
+        username: str,
+        *,
+        role_label: str = "",
+        department: str = "",
+        reports_to: str = "",
+        showroom: str = "",
+        phone: str = "",
+        assigned_branches: tuple[str, ...] | list[str] = (),
+        allowed_sections: tuple[str, ...] | list[str] = (),
+        capabilities: tuple[str, ...] | list[str] = (),
+    ) -> None:
+        self._admin(user)
+        target = self._salesman(username)
+        if showroom.strip():
+            target.showroom = showroom.strip()
+        if phone.strip():
+            normalized = try_normalize_phone(phone)
+            if not normalized:
+                raise DashboardError("Please enter a valid 10-digit phone number.")
+            target.phone = normalized
+        elif phone == "":
+            target.phone = target.phone
+        target.role_label = role_label.strip()
+        target.department = department.strip()
+        target.reports_to = reports_to.strip() or None
+        if assigned_branches:
+            target.assigned_branches = tuple(b.strip() for b in assigned_branches if b and b.strip())
+        target.allowed_sections = tuple(dict.fromkeys(s.strip() for s in allowed_sections if s and s.strip()))
+        target.capabilities = tuple(dict.fromkeys(c.strip() for c in capabilities if c and c.strip()))
+        self.repo.save_staff(target)
 
     def _salesman(self, username: str) -> StaffUser:
         target = self.repo.get_staff(self.cid, username)
-        if not target or target.role != "salesman":
-            raise DashboardError("Salesman not found.")
+        if not target or target.role == "admin":
+            raise DashboardError("Team member not found.")
         return target
 
     def set_active(self, user: StaffUser, username: str, active: bool) -> None:
@@ -328,6 +409,8 @@ class DashboardService:
     def set_ai_paused(self, user: StaffUser, key: str, paused: bool) -> None:
         """Pause or resume the AI for one customer. A paused chat is stored but the bot stays quiet; it resumes by
         itself after bot.auto_resume_hours, so a forgotten pause never leaves a customer unanswered for good."""
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to change AI status.")
         r = self._owned(user, key)
         customer = self.repo.get_customer(self.cid, r.phone)
         if customer is None:
@@ -354,6 +437,8 @@ class DashboardService:
 
     def start_call(self, user: StaffUser, key: str) -> str:
         """Log the call and return the number for the phone's dialer."""
+        if not user.has_section("calls") or not user.has_capability("call"):
+            raise DashboardError("You do not have permission to make calls.")
         r = self._owned(user, key)
         if r.stage in CLOSED_STAGES:
             raise DashboardError("This lead is closed.")
@@ -362,11 +447,15 @@ class DashboardService:
         if r.stage == "new":
             r.stage = "contacted"
         self.repo.save_rating(r)
-        self._log(r, user, "call", f"Called by {user.name}")
+        meta_parts = [p for p in (user.display_role, user.department) if p]
+        suffix = f" ({' · '.join(meta_parts)})" if meta_parts and user.role != "salesman" else ""
+        self._log(r, user, "call", f"Called by {user.name}{suffix}")
         return r.phone
 
     def update(self, user: StaffUser, key: str, *, temp: str | None, stage: str | None, comment: str,
                follow_up: str | None) -> None:
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to edit leads.")
         r = self._owned(user, key)
         now, notes = self.clock.now(), []
         if temp and temp != r.temp:

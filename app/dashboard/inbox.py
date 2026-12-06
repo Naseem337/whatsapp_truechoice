@@ -594,6 +594,8 @@ class InboxService:
         *,
         client_msg_id: str = "",
     ) -> dict[str, Any]:
+        if not (user.has_section("whatsapp") or user.has_section("inbox")) or not user.has_capability("whatsapp_reply"):
+            raise PermissionDeniedError("You do not have permission to send WhatsApp replies.")
         phone = self._require_phone(key)
         body = (text or "").strip()
         if not body:
@@ -611,7 +613,7 @@ class InboxService:
         if not in_service_window(cust, now):
             raise WindowClosedError(self._window_info(cust, now)["reason"])
 
-        source = "dashboard_admin" if user.role == "admin" else "dashboard_salesman"
+        source = "dashboard_admin" if user.is_admin else "dashboard_salesman"
         self.runtime.router.note_human_outbound(phone, now)
         number_id = cust.number_id if cust else None
 
@@ -633,11 +635,19 @@ class InboxService:
             self.repo.add_message(failed_msg)
             raise DashboardError(f"Could not send WhatsApp message: {exc}") from exc
 
+        out_meta = {
+            "actor_id": user.username,
+            "role": user.display_role,
+            "department": user.department,
+            "section": "whatsapp",
+        }
+        if number_id:
+            out_meta["number_id"] = number_id
         msg = Message(
             client_id=self.cid, phone=phone, direction="out", text=body, ts=now,
             source=source,  # type: ignore[arg-type]
             id=wamid, wa_id=wamid, status="sent", sender=user.username,
-            meta={"number_id": number_id} if number_id else {},
+            meta=out_meta,
         )
         self.repo.add_message(msg)
         self.repo.add_activity(LeadActivity(
@@ -779,7 +789,7 @@ class InboxService:
         filename = (filename or "attachment").strip()[:240]
         ffmpeg = self.runtime._ffmpeg or find_ffmpeg()
         number_id = cust.number_id if cust else None
-        source = "dashboard_admin" if user.role == "admin" else "dashboard_salesman"
+        source = "dashboard_admin" if user.is_admin else "dashboard_salesman"
 
         upload_bytes = data
         upload_mime = mime
