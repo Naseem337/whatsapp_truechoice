@@ -6,15 +6,18 @@ dashboard password. Every state change is a POST behind a SameSite cookie.
 
 from __future__ import annotations
 
+import hmac
 import json
 import logging
 from datetime import datetime
 from urllib.parse import quote
 from pathlib import Path
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.templating import Jinja2Templates
+from jinja2 import pass_context
+from markupsafe import Markup, escape
 
 from app.core.clock import to_ist
 from app.core.money import format_lakh
@@ -22,6 +25,7 @@ from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
 from app.dashboard.service import (STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up)
+from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound, get_settings
 from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
 
@@ -36,6 +40,35 @@ BRAND_CONTRAST = "#FFFFFF"
 router = APIRouter(prefix="/d/{client_id}")
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 _throttle = LoginThrottle()
+
+
+class CsrfError(Exception):
+    """Raised when an HTML form POST lacks a valid session-bound CSRF token."""
+
+    def __init__(self, client_id: str) -> None:
+        self.client_id = client_id
+        super().__init__("Session expired, please reload the page")
+
+
+@pass_context
+def _csrf_field(ctx: dict) -> Markup:
+    token = escape(str(ctx.get("csrf_token") or ""))
+    return Markup(f'<input type="hidden" name="csrf_token" value="{token}">')
+
+
+templates.env.globals["csrf_field"] = _csrf_field
+
+
+def verify_form_csrf(request: Request, client_id: str, csrf_token: str = Form("")) -> None:
+    """Validate the hidden form CSRF token against the session cookie using hmac.compare_digest."""
+    _, sessions = _service(request, client_id)
+    cookie = request.cookies.get(COOKIE)
+    username = sessions.read(cookie, client_id)
+    if not username:
+        return  # Unauthenticated requests fall through to _current() -> login redirect
+    expected = sessions.csrf_token(cookie or "", client_id, username)
+    if not csrf_token or not hmac.compare_digest(expected, csrf_token.strip()):
+        raise CsrfError(client_id)
 
 
 def _ist(value: datetime | None, fmt: str = "%d %b, %I:%M %p") -> str:
@@ -95,11 +128,15 @@ def _page(request: Request, name: str, client_id: str, **context) -> HTMLRespons
                  if (STATIC / n).exists()), None)  # drop logo-<client>.svg into static/ to re-skin a client
     user = context.get("user")
     if user is not None:
+        service, sessions = _service(request, client_id)
         if not context.get("counts"):
-            service, _ = _service(request, client_id)
             context["counts"] = service.sidebar_counts(user)
         if "unread_chats" not in context:
             context["unread_chats"] = runtime.repo.count_unread_conversations(client_id)
+        if "csrf_token" not in context:
+            cookie = request.cookies.get(COOKIE) or ""
+            context["csrf_token"] = sessions.csrf_token(cookie, client_id, user.username) if cookie else ""
+    context.setdefault("csrf_token", "")
     context.update(client_id=client_id, base=f"/d/{client_id}", shop=runtime.config.display_name,
                    theme=THEME, brand_contrast=BRAND_CONTRAST, logo_url=logo, now=runtime.clock.now())
     return templates.TemplateResponse(request, name, context)
@@ -231,7 +268,7 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
     return response
 
 
-@router.post("/logout")
+@router.post("/logout", dependencies=[Depends(verify_form_csrf)])
 def logout(client_id: str):
     response = _login_redirect(client_id)
     response.delete_cookie(COOKIE, path=f"/d/{client_id}")
@@ -261,14 +298,14 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
 
 @router.get("/leads", response_class=HTMLResponse)
 def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", assigned: str = "",
-          ftype: str = "", page: int = 1, msg: str | None = None):
+          ftype: str = "", q: str = "", page: int = 1, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    return _leads_page(request, client_id, service, user, tab, showroom, page, msg, assigned, ftype)
+    return _leads_page(request, client_id, service, user, tab, showroom, page, msg, assigned, ftype, q)
 
 
-@router.post("/leads/auto-assign")
+@router.post("/leads/auto-assign", dependencies=[Depends(verify_form_csrf)])
 def leads_auto_assign(request: Request, client_id: str, enabled: str = Form("0"), back: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
@@ -283,7 +320,7 @@ def leads_auto_assign(request: Request, client_id: str, enabled: str = Form("0")
     return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(note)}", status_code=303)
 
 
-@router.post("/leads/bulk")
+@router.post("/leads/bulk", dependencies=[Depends(verify_form_csrf)])
 def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), temp: str = Form(""),
                stage: str = Form(""), assign_to: str = Form(""), back: str = Form("")):
     """Set the rating, stage, or assignee of several leads at once (the checkboxes in the leads table)."""
@@ -309,17 +346,17 @@ def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), tem
 PAGE_SIZE = 12
 
 
-def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None, assigned="", ftype=""):
+def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None, assigned="", ftype="", q=""):
     if redir := _require_section(client_id, user, "leads", "calls"):
         return redir
     tab = tab if tab in TABS else "hot"
     cards, total, page, pages, counts, rooms = service.board_page(
-        user, tab, showroom, page, PAGE_SIZE, assigned_to=assigned, forward_type=ftype
+        user, tab, showroom, page, PAGE_SIZE, assigned_to=assigned, forward_type=ftype, q=q
     )
     return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
                  cards=cards, total=total, page=page, pages=pages,
                  counts=counts, tabs=TABS, rooms=rooms, f_room=showroom, f_assigned=assigned, f_type=ftype,
-                 auto_assign=service.auto_assign_enabled(),
+                 f_q=q, auto_assign=service.auto_assign_enabled(),
                  assignees=service.assignable_staff(),
                  ago=lambda v: _ago(v, service.clock.now()))
 
@@ -345,7 +382,7 @@ def team(request: Request, client_id: str, msg: str | None = None):
                  msg=msg, counts={}, ago=lambda v: _ago(v, service.clock.now()))
 
 
-@router.post("/team/add")
+@router.post("/team/add", dependencies=[Depends(verify_form_csrf)])
 def team_add(request: Request, client_id: str, username: str = Form(""), name: str = Form(""),
              pin: str = Form(""), showroom: str = Form(""), role: str = Form("salesman"),
              role_label: str = Form(""), department: str = Form(""), reports_to: str = Form(""),
@@ -366,7 +403,7 @@ def team_add(request: Request, client_id: str, username: str = Form(""), name: s
     return _team_redirect(client_id, "Section login saved.")
 
 
-@router.post("/team/{username}/access")
+@router.post("/team/{username}/access", dependencies=[Depends(verify_form_csrf)])
 def team_access(request: Request, client_id: str, username: str,
                 role_label: str = Form(""), department: str = Form(""), reports_to: str = Form(""),
                 showroom: str = Form(""), phone: str = Form(""),
@@ -387,7 +424,7 @@ def team_access(request: Request, client_id: str, username: str,
     return _team_redirect(client_id, "Section permissions updated.")
 
 
-@router.post("/team/{username}/role")
+@router.post("/team/{username}/role", dependencies=[Depends(verify_form_csrf)])
 def team_role(request: Request, client_id: str, username: str, role: str = Form(""), showroom: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
@@ -399,7 +436,7 @@ def team_role(request: Request, client_id: str, username: str, role: str = Form(
     return _team_redirect(client_id, "Role updated.")
 
 
-@router.post("/team/{username}/active")
+@router.post("/team/{username}/active", dependencies=[Depends(verify_form_csrf)])
 def team_active(request: Request, client_id: str, username: str, active: str = Form("1")):
     service, user = _current(request, client_id)
     if not user:
@@ -411,7 +448,7 @@ def team_active(request: Request, client_id: str, username: str, active: str = F
     return _team_redirect(client_id, "Done.")
 
 
-@router.post("/team/{username}/pin")
+@router.post("/team/{username}/pin", dependencies=[Depends(verify_form_csrf)])
 def team_pin(request: Request, client_id: str, username: str, pin: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
@@ -449,7 +486,7 @@ def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
     return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={msg}", status_code=303)
 
 
-@router.post("/lead/{key}/forward")
+@router.post("/lead/{key}/forward", dependencies=[Depends(verify_form_csrf)])
 def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""),
                  showroom: str = Form(""), follow_up: str = Form(""), forward_type: str = Form("")):
     service, user = _current(request, client_id)
@@ -466,7 +503,7 @@ def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""
     return _back(client_id, key, "Forwarded to Sales Manager for manual assignment.")
 
 
-@router.post("/lead/{key}/accept")
+@router.post("/lead/{key}/accept", dependencies=[Depends(verify_form_csrf)])
 def lead_accept(request: Request, client_id: str, key: str, back: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
@@ -483,7 +520,7 @@ def lead_accept(request: Request, client_id: str, key: str, back: str = Form("")
     return _back(client_id, key, note)
 
 
-@router.post("/lead/{key}/assign")
+@router.post("/lead/{key}/assign", dependencies=[Depends(verify_form_csrf)])
 def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form(""), back: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
@@ -500,7 +537,7 @@ def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = F
     return _back(client_id, key, note)
 
 
-@router.post("/lead/{key}/ai")
+@router.post("/lead/{key}/ai", dependencies=[Depends(verify_form_csrf)])
 def ai_switch(request: Request, client_id: str, key: str, paused: str = Form("1")):
     service, user = _current(request, client_id)
     if not user:
@@ -513,7 +550,7 @@ def ai_switch(request: Request, client_id: str, key: str, paused: str = Form("1"
                  else "AI resumed. The bot will reply to this customer again.")
 
 
-@router.post("/lead/{key}/call", response_class=HTMLResponse)
+@router.post("/lead/{key}/call", response_class=HTMLResponse, dependencies=[Depends(verify_form_csrf)])
 def call(request: Request, client_id: str, key: str):
     """Logs the call and opens the phone's dialer. The number is only on this page, never in a list."""
     service, user = _current(request, client_id)
@@ -526,7 +563,7 @@ def call(request: Request, client_id: str, key: str):
     return _page(request, "call.html", client_id, key=key, tel=f"tel:{phone}")
 
 
-@router.post("/lead/{key}/update")
+@router.post("/lead/{key}/update", dependencies=[Depends(verify_form_csrf)])
 def update(request: Request, client_id: str, key: str, temp: str = Form(""), stage: str = Form(""),
            comment: str = Form(""), follow_up: str | None = Form(None)):
     service, user = _current(request, client_id)
@@ -560,7 +597,7 @@ def new_lead_form(request: Request, client_id: str):
     return _new_lead_page(request, client_id, service, user)
 
 
-@router.post("/new-lead", response_class=HTMLResponse)
+@router.post("/new-lead", response_class=HTMLResponse, dependencies=[Depends(verify_form_csrf)])
 def new_lead(request: Request, client_id: str, name: str = Form(""), phone: str = Form(""),
              models: str = Form(""), budget: str = Form(""), fuel: str = Form(""), gearbox: str = Form(""),
              body_type: str = Form(""), notes: str = Form(""), consent: str = Form(""),
@@ -633,9 +670,16 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     )
 
 
-@router.post("/stock/add")
+def _trigger_car_alerts(client_rt, car) -> None:
+    try:
+        client_rt.alerts.run_for_car(car)
+    except Exception:
+        log.exception("Background alert matching failed for %s", car.id)
+
+
+@router.post("/stock/add", dependencies=[Depends(verify_form_csrf)])
 def stock_add(
-    request: Request, client_id: str,
+    request: Request, client_id: str, background_tasks: BackgroundTasks,
     branch: str = Form(""), make: str = Form(""), model: str = Form(""), variant: str = Form(""),
     year: int = Form(2020), fuel: str = Form("petrol"), transmission: str = Form(""),
     km_driven: int = Form(0), color: str = Form(""), owners: int = Form(1),
@@ -652,24 +696,27 @@ def stock_add(
         )
     except DashboardError as exc:
         return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
+    background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
     note = f"Added {car.year} {car.make} {car.model} ({car.branch})."
-    if matched:
-        note += f" {matched} waiting customer{'s' if matched != 1 else ''} match this car."
+    note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be notified."
     return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
 
 
-@router.post("/stock/{car_id}/update")
-def stock_update(request: Request, client_id: str, car_id: str, price: int = Form(0), status: str = Form("")):
+@router.post("/stock/{car_id}/update", dependencies=[Depends(verify_form_csrf)])
+def stock_update(request: Request, client_id: str, car_id: str, background_tasks: BackgroundTasks,
+                 price: int = Form(0), status: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
-        car, matched = service.update_yard_car(user, car_id, price=price or None, status=status)
+        car, matched, should_trigger = service.update_yard_car(user, car_id, price=price or None, status=status)
     except DashboardError as exc:
         return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
+    if should_trigger:
+        background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
     note = f"Updated {car.make} {car.model} ({car.status})."
-    if matched:
-        note += f" {matched} waiting customer{'s' if matched != 1 else ''} match this car."
+    if should_trigger:
+        note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be notified."
     return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
 
 

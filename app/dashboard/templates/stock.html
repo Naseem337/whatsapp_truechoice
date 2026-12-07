@@ -56,6 +56,7 @@
             <td>
               {% if can_manage_stock %}
               <form method="post" action="{{ base }}/stock/{{ yc.car_id }}/update" style="display:flex;gap:6px;align-items:center;">
+                {{ csrf_field() }}
                 <input name="price" type="number" min="10000" step="5000" value="{{ yc.price }}" aria-label="Price" style="width:95px;">
                 <select name="status" aria-label="Status" style="width:auto;">
                   <option value="available"{% if yc.status == "available" %} selected{% endif %}>Available</option>
@@ -80,6 +81,7 @@
   <section class="panel">
     <header class="panel-h"><h2>Add Yard Car</h2></header>
     <form method="post" action="{{ base }}/stock/add" class="form pad">
+      {{ csrf_field() }}
       <div class="two">
         <label class="field"><span class="lbl">Branch</span>
           <select name="branch" required>

@@ -23,6 +23,7 @@
         <span class="person-actions">
           <details class="pop"><summary class="btn sm">{{ icon("filter", "sm") }}Role</summary>
             <form method="post" action="{{ base }}/team/{{ t.user.username }}/role" class="pop-body" style="width:240px;flex-direction:column;gap:8px;">
+              {{ csrf_field() }}
               <select name="role" aria-label="Role">
                 {% for r_key, r_label, r_dept in roles %}
                 <option value="{{ r_key }}"{% if t.user.role == r_key %} selected{% endif %}>{{ r_label }}</option>
@@ -38,10 +39,12 @@
           </details>
           <details class="pop"><summary class="btn sm">{{ icon("key", "sm") }}New PIN</summary>
             <form method="post" action="{{ base }}/team/{{ t.user.username }}/pin" class="pop-body">
+              {{ csrf_field() }}
               <input name="pin" type="password" minlength="4" required placeholder="New PIN" autocomplete="new-password" aria-label="New PIN">
               <button class="btn primary sm" type="submit">Save</button>
             </form></details>
           <form method="post" action="{{ base }}/team/{{ t.user.username }}/active">
+            {{ csrf_field() }}
             <input type="hidden" name="active" value="{{ 0 if t.user.active else 1 }}">
             <button class="btn sm" type="submit">{{ icon("power", "sm") }}{% if t.user.active %}Deactivate{% else %}Activate{% endif %}</button>
           </form>
@@ -57,6 +60,7 @@
   <section class="panel">
     <header class="panel-h"><h2>Add team member</h2></header>
     <form method="post" action="{{ base }}/team/add" class="form pad">
+      {{ csrf_field() }}
       <div class="two">
         <label class="field"><span class="lbl">Full name</span><input name="name" required maxlength="60" placeholder="e.g. Anil Kumar"></label>
         <label class="field"><span class="lbl">Sign-in username</span><input name="username" required maxlength="30" autocapitalize="none" spellcheck="false" placeholder="e.g. anil"></label>

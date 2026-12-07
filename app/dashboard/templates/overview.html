@@ -69,12 +69,14 @@
       <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
         {% if not c.accepted_by %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/accept" style="display:inline;">
+          {{ csrf_field() }}
           <input type="hidden" name="back" value="{{ base }}/">
           <button class="btn sm" type="submit">Accept ownership</button>
         </form>
         {% endif %}
         {% if data.assignees %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" style="display:flex;align-items:center;gap:8px;">
+          {{ csrf_field() }}
           <input type="hidden" name="back" value="{{ base }}/">
           <select name="assigned_to" required aria-label="Assign {{ c.name }} to sales executive" style="width:auto;min-width:170px;">
             <option value="">Assign to executive…</option>

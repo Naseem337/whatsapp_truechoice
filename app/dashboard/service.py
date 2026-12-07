@@ -13,12 +13,15 @@ import hashlib
 import hmac
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
+from app.alerts.matcher import match_car, wish_from_requirement
 from app.core.clock import IST, Clock, to_ist
 from app.core.client_config import ClientConfig
 from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
+from app.inventory.aliases import ModelAliases
+from app.inventory.composite_adapter import yard_car_to_car
 from app.leads.rating import auto_assign_rating
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser, YardCar, new_id)
@@ -99,6 +102,16 @@ class DashboardService:
     def __init__(self, config: ClientConfig, repo: Repository, clock: Clock, secret: str) -> None:
         self.config, self.repo, self.clock, self._secret = config, repo, clock, secret
         self.cid = config.client_id
+        backfill = getattr(self.repo, "backfill_rating_keys", None)
+        if backfill is not None:
+            sig = hashlib.sha256(self._secret.encode()).hexdigest()[:12]
+            get_set = getattr(self.repo, "get_setting", None)
+            set_set = getattr(self.repo, "set_setting", None)
+            stored_sig = get_set(self.cid, "lead_key_sig") if get_set else None
+            recompute = bool(stored_sig and stored_sig != sig)
+            backfill(self.cid, self.key, recompute=recompute)
+            if set_set and stored_sig != sig:
+                set_set(self.cid, "lead_key_sig", sig, self.clock.now())
 
     # ------------------------------------------------------------------ users
 
@@ -114,7 +127,21 @@ class DashboardService:
         return hmac.new(self._secret.encode(), phone.encode(), hashlib.sha256).hexdigest()[:16]
 
     def _rating_for(self, key: str) -> Rating | None:
-        return next((r for r in self.repo.list_ratings(self.cid) if self.key(r.phone) == key), None)
+        by_key = getattr(self.repo, "get_rating_by_key", None)
+        if by_key is not None:
+            found = by_key(self.cid, key)
+            if found is not None:
+                return found
+        found = next((r for r in self.repo.list_ratings(self.cid) if self.key(r.phone) == key), None)
+        if found is not None and not found.lead_key:
+            found.lead_key = key
+            self.repo.save_rating(found)
+        return found
+
+    def _save_rating(self, r: Rating) -> None:
+        if not r.lead_key:
+            r.lead_key = self.key(r.phone)
+        self.repo.save_rating(r)
 
     @staticmethod
     def _visible(user: StaffUser, r: Rating) -> bool:
@@ -264,8 +291,44 @@ class DashboardService:
         counts["overdue"] = sum(1 for r in groups["followups"] if to_ist(r.follow_up_at).date() < today)
         return counts
 
+    def _sql_scope(self, user: StaffUser) -> dict:
+        today = to_ist(self.clock.now()).date()
+        today_start_ist = datetime(today.year, today.month, today.day, 0, 0, 0, tzinfo=IST)
+        tomorrow_start_ist = today_start_ist + timedelta(days=1)
+        managers = tuple(
+            u.username for u in self.repo.list_staff(self.cid, active_only=False)
+            if u.role in ("sales_manager", "admin")
+        )
+        vis_assigned = user.username if user.role == "sales_executive" else None
+        vis_branches = None
+        vis_user = None
+        if user.role == "branch_manager":
+            vis_branches = tuple(sorted(set(user.assigned_branches) | ({user.showroom} if user.showroom else set())))
+            vis_user = user.username
+        return {
+            "today": today,
+            "today_start_utc_iso": today_start_ist.astimezone(timezone.utc).isoformat(),
+            "tomorrow_start_utc_iso": tomorrow_start_ist.astimezone(timezone.utc).isoformat(),
+            "manager_usernames": managers,
+            "visible_assigned": vis_assigned,
+            "visible_branches": vis_branches,
+            "visible_user": vis_user,
+        }
+
     def sidebar_counts(self, user: StaffUser) -> dict[str, int]:
-        """Lightweight counts for the navigation sidebar without loading card details."""
+        """Lightweight counts for the navigation sidebar using SQL aggregate queries."""
+        counts_fn = getattr(self.repo, "rating_board_counts", None)
+        if counts_fn is not None:
+            sc = self._sql_scope(user)
+            return counts_fn(
+                self.cid,
+                today_start_utc_iso=sc["today_start_utc_iso"],
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
         groups, _, today = self._groups(user)
         return self._counts(groups, today)
 
@@ -284,9 +347,63 @@ class DashboardService:
 
     def board_page(
         self, user: StaffUser, tab: str, showroom: str = "", page: int = 1, page_size: int = 12,
-        assigned_to: str = "", forward_type: str = "",
+        assigned_to: str = "", forward_type: str = "", q: str = "",
     ) -> tuple[list[Card], int, int, int, dict[str, int], list[str]]:
-        """Paginate ratings before fetching customer/enquiry/message details for only the visible page."""
+        """Paginate ratings in SQL before fetching customer/enquiry/message details for only the visible page."""
+        counts_fn = getattr(self.repo, "rating_board_counts", None)
+        page_fn = getattr(self.repo, "list_ratings_page", None)
+        if counts_fn is not None and page_fn is not None:
+            sc = self._sql_scope(user)
+            counts = counts_fn(
+                self.cid,
+                today_start_utc_iso=sc["today_start_utc_iso"],
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            eff_tab = tab if tab in TABS else "hot"
+            eff_assigned = user.username if assigned_to == "me" else assigned_to
+            eff_ftype = forward_type if forward_type in FORWARD_TYPES else ""
+            # First query with requested page offset; clamp if page exceeds total
+            req_page = max(page, 1)
+            page_rows, total, db_rooms = page_fn(
+                self.cid,
+                tab=eff_tab,
+                showroom=showroom,
+                assigned_to=eff_assigned,
+                forward_type=eff_ftype,
+                q=q,
+                limit=page_size,
+                offset=(req_page - 1) * page_size,
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            pages = max(1, -(-total // page_size))
+            clamped_page = min(req_page, pages)
+            if clamped_page != req_page:
+                page_rows, total, db_rooms = page_fn(
+                    self.cid,
+                    tab=eff_tab,
+                    showroom=showroom,
+                    assigned_to=eff_assigned,
+                    forward_type=eff_ftype,
+                    q=q,
+                    limit=page_size,
+                    offset=(clamped_page - 1) * page_size,
+                    tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                    manager_usernames=sc["manager_usernames"],
+                    visible_assigned=sc["visible_assigned"],
+                    visible_branches=sc["visible_branches"],
+                    visible_user=sc["visible_user"],
+                )
+            rooms = sorted(set(db_rooms) | set(self.config.organization.branch_names()))
+            return self._cards_bulk(user, page_rows, sc["today"]), total, clamped_page, pages, counts, rooms
+
         groups, visible, today = self._groups(user)
         counts = self._counts(groups, today)
         rows = groups.get(tab, groups["hot"])
@@ -320,7 +437,87 @@ class DashboardService:
         return rows
 
     def overview(self, user: StaffUser) -> dict:
-        """Everything the home page shows. The manager also gets the team, pipeline and showroom tables."""
+        """Everything the home page shows. Uses SQL aggregate & paged queries when available."""
+        counts_fn = getattr(self.repo, "rating_board_counts", None)
+        page_fn = getattr(self.repo, "list_ratings_page", None)
+        ov_fn = getattr(self.repo, "rating_overview_stats", None)
+        if counts_fn is not None and page_fn is not None and ov_fn is not None:
+            sc = self._sql_scope(user)
+            today = sc["today"]
+            now = self.clock.now()
+            counts = counts_fn(
+                self.cid,
+                today_start_utc_iso=sc["today_start_utc_iso"],
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            month_start_ist = datetime(today.year, today.month, 1, 0, 0, 0, tzinfo=IST)
+            ov = ov_fn(
+                self.cid,
+                today_start_utc_iso=sc["today_start_utc_iso"],
+                month_start_utc_iso=month_start_ist.astimezone(timezone.utc).isoformat(),
+                hot_15m_iso=(now - timedelta(minutes=15)).astimezone(timezone.utc).isoformat(),
+                warm_2h_iso=(now - timedelta(hours=2)).astimezone(timezone.utc).isoformat(),
+                cold_24h_iso=(now - timedelta(hours=24)).astimezone(timezone.utc).isoformat(),
+                fwd_4h_iso=(now - timedelta(hours=4)).astimezone(timezone.utc).isoformat(),
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            counts["new_today"] = ov["new_today"]
+            counts["hot_today"] = ov["hot_today"]
+            counts["open"] = counts["hot"] + counts["warm"] + counts["cold"]
+            counts["called_today"] = ov["called_today"]
+            counts["sold_month"] = ov["sold_month"]
+            fups, _, _ = page_fn(
+                self.cid, tab="followups", limit=6, offset=0,
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            hots, _, _ = page_fn(
+                self.cid, tab="hot", limit=6, offset=0,
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            urgent: list[Rating] = list(fups)
+            seen_u = {r.phone for r in urgent}
+            for r in hots:
+                if r.phone not in seen_u:
+                    urgent.append(r)
+                    seen_u.add(r.phone)
+            fwds, _, _ = page_fn(
+                self.cid, tab="forwarded", limit=25, offset=0,
+                tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                manager_usernames=sc["manager_usernames"],
+                visible_assigned=sc["visible_assigned"],
+                visible_branches=sc["visible_branches"],
+                visible_user=sc["visible_user"],
+            )
+            can_assign = user.is_admin or user.has_capability("assign")
+            data: dict = {
+                "counts": counts,
+                "attention": self._cards_bulk(user, urgent[:6], today),
+                "forwarded": self._cards_bulk(user, fwds, today),
+                "sla_alerts": self._cards_bulk(user, ov["sla_ratings"], today),
+                "sla_count": ov["sla_count"],
+                "can_assign": can_assign,
+                "assignees": self.assignable_staff() if can_assign else [],
+            }
+            if user.is_admin:
+                data["team"] = self._team_rows()
+                data["stages"] = [(STAGE_LABELS[s], ov["stages"].get(s, 0), s) for s in SALES_STAGES]
+                data["showrooms"] = ov["showrooms"]
+            return data
+
         groups, visible, today = self._groups(user)
         counts = self._counts(groups, today)
         open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
@@ -376,7 +573,11 @@ class DashboardService:
     def filters(self, user: StaffUser) -> list[str]:
         """Branch choices loaded dynamically from config, ratings, and staff records."""
         configured = set(self.config.organization.branch_names())
-        rating_rooms = {r.showroom for r in self.repo.list_ratings(self.cid) if r.showroom}
+        rooms_fn = getattr(self.repo, "list_rating_showrooms", None)
+        if rooms_fn is not None:
+            rating_rooms = set(rooms_fn(self.cid))
+        else:
+            rating_rooms = {r.showroom for r in self.repo.list_ratings(self.cid) if r.showroom}
         staff_rooms = {u.showroom for u in self.repo.list_staff(self.cid, active_only=False) if u.showroom}
         return sorted(configured | rating_rooms | staff_rooms)
 
@@ -578,7 +779,7 @@ class DashboardService:
         r.last_call_at, r.updated_at = now, now
         if r.stage == "new":
             r.stage = "contacted"
-        self.repo.save_rating(r)
+        self._save_rating(r)
         meta_parts = [p for p in (user.display_role, user.department) if p]
         suffix = f" ({' · '.join(meta_parts)})" if meta_parts and user.role != "salesman" else ""
         self._log(r, user, "call", f"Called by {user.name}{suffix}")
@@ -615,7 +816,7 @@ class DashboardService:
         if not notes:
             return
         r.updated_at = now
-        self.repo.save_rating(r)
+        self._save_rating(r)
         for kind, text in notes:
             self._log(r, user, kind, text)
 
@@ -647,7 +848,7 @@ class DashboardService:
             r.stage = "converted"
             self._log(r, user, "stage", f"{STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS['converted']}")
         r.updated_at = now
-        self.repo.save_rating(r)
+        self._save_rating(r)
         self._log(r, user, "assign", f"Ownership accepted by {user.name}")
 
     def assign_lead(self, user: StaffUser, key: str, target_username: str | None) -> StaffUser | None:
@@ -659,7 +860,7 @@ class DashboardService:
         if not clean:
             r.assigned_to = None
             r.updated_at = now
-            self.repo.save_rating(r)
+            self._save_rating(r)
             self._log(r, user, "assign", f"Unassigned by {user.name}")
             return None
         target = self.repo.get_staff(self.cid, clean)
@@ -674,7 +875,7 @@ class DashboardService:
             r.stage = "assigned"
             self._log(r, user, "stage", f"{STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS['assigned']}")
         r.updated_at = now
-        self.repo.save_rating(r)
+        self._save_rating(r)
         self._log(r, user, "assign", f"Assigned to {target.name} by {user.name}")
         return target
 
@@ -720,7 +921,7 @@ class DashboardService:
         if self.auto_assign_enabled():
             return auto_assign_rating(self.repo, self.cid, r, now, by=user.username)
         r.updated_at = now
-        self.repo.save_rating(r)
+        self._save_rating(r)
         return None
 
     @staticmethod
@@ -728,22 +929,33 @@ class DashboardService:
         return user.is_admin or user.role in ("sales_executive", "branch_manager", "sales_manager", "salesman")
 
     def count_matching_requirements(self, make: str, model: str, year: int, fuel: str, price: int) -> int:
-        reqs = self.repo.list_requirements(self.cid, "active")
-        mk, md, fl = make.strip().lower(), model.strip().lower(), fuel.strip().lower()
-        hits = 0
-        for req in reqs:
-            if req.budget_max and price > int(req.budget_max * 1.1):
-                continue
-            if req.min_year and year < req.min_year:
-                continue
-            if req.fuel and fl and req.fuel.strip().lower() != fl:
-                continue
-            if req.make and mk and req.make.strip().lower() not in mk and mk not in req.make.strip().lower():
-                continue
-            if req.model and md and req.model.strip().lower() not in md and md not in req.model.strip().lower():
-                continue
-            hits += 1
-        return hits
+        from app.inventory.base import Car
+
+        car = Car(
+            id="yard:preview",
+            make=make.strip() or "Car",
+            model=model.strip() or "Model",
+            year=year,
+            price=price,
+            km=0,
+            fuel="electric" if fuel.strip().lower() == "ev" else (fuel.strip().lower() or "petrol"),
+            status="available",
+        )
+        aliases = ModelAliases(self.config.business_rules.model_aliases)
+        near_cfg = self.config.business_rules.alerts.near_match
+        phones: set[str] = set()
+        for req in self.repo.list_requirements(self.cid, "active"):
+            want = wish_from_requirement(req)
+            if not want.is_empty() and match_car(car, want, aliases, near_cfg) is not None:
+                cust = self.repo.get_customer(self.cid, req.phone)
+                if cust and not cust.opted_out and cust.consent:
+                    phones.add(req.phone)
+        for lead in self.repo.list_leads(self.cid, status="active", limit=10_000):
+            if not lead.requirement.is_empty() and match_car(car, lead.requirement, aliases, near_cfg) is not None:
+                cust = self.repo.get_customer(self.cid, lead.phone)
+                if cust is None or not cust.opted_out:
+                    phones.add(lead.phone)
+        return len(phones)
 
     def list_yard_cars_for_user(self, user: StaffUser) -> list[YardCar]:
         fn = getattr(self.repo, "list_yard_cars", None)
@@ -806,7 +1018,7 @@ class DashboardService:
         return car, matched
 
     def update_yard_car(self, user: StaffUser, car_id: str, *, price: int | None = None,
-                        status: str = "") -> tuple[YardCar, int]:
+                        status: str = "") -> tuple[YardCar, int, bool]:
         if not self.can_manage_stock(user):
             raise DashboardError("You do not have permission to update yard cars.")
         get_fn = getattr(self.repo, "get_yard_car", None)
@@ -816,6 +1028,7 @@ class DashboardService:
         car = get_fn(self.cid, car_id)
         if not car:
             raise DashboardError("Car not found.")
+        old_status = (car.status or "").strip().lower()
         price_dropped = False
         if price is not None and price > 0 and price != car.price:
             price_dropped = price < car.price
@@ -823,12 +1036,14 @@ class DashboardService:
         clean_status = status.strip().lower()
         if clean_status in ("available", "reserved", "sold"):
             car.status = clean_status
+        became_available = old_status != "available" and car.status == "available"
         car.updated_at = self.clock.now()
         save_fn(car)
+        should_trigger = car.status == "available" and (price_dropped or became_available)
         matched = 0
-        if car.status == "available" and (price_dropped or clean_status == "available"):
+        if should_trigger:
             matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
-        return car, matched
+        return car, matched, should_trigger
 
     @staticmethod
     def _follow_up(value: str) -> datetime | None:

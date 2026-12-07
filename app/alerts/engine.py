@@ -146,6 +146,36 @@ class AlertEngine:
                 self._alert_customer(phone, customer_wishes, recent, seen, inventory, now, report)
         return report
 
+    def run_for_car(self, car: Car, *, dry_run: bool = False) -> AlertReport:
+        """Match a single newly added or price-dropped available car against open requirements."""
+        now, cid = self.clock.now(), self.config.client_id
+        report = AlertReport(dry_run=dry_run)
+        report.expired = self.repo.expire_leads(cid, now) + self._expire_requirements(now)
+        if not car.is_available:
+            report.aborted = "car is not available"
+            return report
+        report.cars = 1
+        report.recent_cars = 1
+        self.repo.mark_cars_seen(cid, [car.id], now)
+        seen = {car.id: now}
+
+        window = self.rules.send_window
+        if not in_window(now, window.start, window.end):
+            report.deferred = f"outside the send window ({window.start}–{window.end} IST)"
+            if not dry_run:
+                return report
+
+        wishes: dict[str, list[Wish]] = defaultdict(list)
+        for wish in self._wishes(now):
+            wishes[wish.phone].append(wish)
+        report.waiting = len(wishes)
+        inventory = self._inventory()
+        for phone, customer_wishes in wishes.items():
+            self._alert_customer(
+                phone, customer_wishes, [car], seen, inventory, now, report, cooldown_days=3,
+            )
+        return report
+
     # ------------------------------------------------------------------ who is waiting
 
     def _wishes(self, now: datetime) -> list[Wish]:
@@ -172,7 +202,8 @@ class AlertEngine:
     # ------------------------------------------------------------------ one customer
 
     def _alert_customer(self, phone: str, wishes: list[Wish], recent: list[Car], seen: dict[str, datetime],
-                        inventory: InventoryAdapter, now: datetime, report: AlertReport) -> None:
+                        inventory: InventoryAdapter, now: datetime, report: AlertReport,
+                        *, cooldown_days: int | None = None) -> None:
         cid, who = self.config.client_id, mask_phone(phone)
         customer = self.repo.get_customer(cid, phone)
 
@@ -187,6 +218,10 @@ class AlertEngine:
         wishes = [w for w in wishes if w.lead or customer.consent]  # an active lead carries its own YES
         if not wishes:
             return skip("no consent")
+        if cooldown_days is not None and not report.dry_run:
+            since_cool = now - timedelta(days=cooldown_days)
+            if any(a.status in ("sent", "pending") for a in self.repo.list_alerts(cid, phone=phone, since=since_cool)):
+                return skip(f"already alerted within {cooldown_days} days")
 
         picks = self._picks(phone, wishes, recent, seen, inventory, now)
         if not picks:

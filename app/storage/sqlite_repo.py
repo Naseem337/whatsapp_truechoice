@@ -321,9 +321,18 @@ class SQLiteRepository:
                           ("forwarded_at", "TEXT"), ("forwarded_by", "TEXT"),
                           ("forward_note", "TEXT NOT NULL DEFAULT ''"),
                           ("forward_type", "TEXT NOT NULL DEFAULT ''"),
-                          ("accepted_by", "TEXT"), ("accepted_at", "TEXT")):
+                          ("accepted_by", "TEXT"), ("accepted_at", "TEXT"),
+                          ("lead_key", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
+        for idx_sql in (
+            "CREATE INDEX IF NOT EXISTS ratings_by_lead_key ON ratings (client_id, lead_key)",
+            "CREATE INDEX IF NOT EXISTS ratings_by_stage_temp ON ratings (client_id, stage, temp)",
+            "CREATE INDEX IF NOT EXISTS ratings_by_assigned ON ratings (client_id, assigned_to)",
+            "CREATE INDEX IF NOT EXISTS ratings_by_showroom ON ratings (client_id, showroom)",
+            "CREATE INDEX IF NOT EXISTS ratings_by_created ON ratings (client_id, created_at)",
+        ):
+            self._connection.execute(idx_sql)
         self._connection.commit()
 
     def _migrate_inbox_columns(self) -> None:
@@ -1557,19 +1566,63 @@ class SQLiteRepository:
             forward_type=row["forward_type"] if "forward_type" in keys and row["forward_type"] else "",
             accepted_by=row["accepted_by"] if "accepted_by" in keys else None,
             accepted_at=_read_dt(row["accepted_at"]) if "accepted_at" in keys else None,
+            lead_key=row["lead_key"] if "lead_key" in keys and row["lead_key"] else "",
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
         row = self._one("SELECT * FROM ratings WHERE client_id=? AND phone=?", (client_id, phone))
         return self._rating(row) if row else None
 
+    def get_rating_by_key(self, client_id: str, lead_key: str) -> Rating | None:
+        row = self._one("SELECT * FROM ratings WHERE client_id=? AND lead_key=?", (client_id, lead_key))
+        return self._rating(row) if row else None
+
+    def backfill_rating_keys(
+        self,
+        client_id: str,
+        key_fn: Callable[[str], str],
+        *,
+        recompute: bool = False,
+        batch_size: int = 500,
+    ) -> int:
+        """Idempotently populate (or recompute) lead_key in bounded batches, retrying if locked."""
+        import time
+
+        sql = (
+            "SELECT phone FROM ratings WHERE client_id=?"
+            if recompute
+            else "SELECT phone FROM ratings WHERE client_id=? AND (lead_key IS NULL OR lead_key='')"
+        )
+        with self._lock:
+            rows = self._connection.execute(sql, (client_id,)).fetchall()
+        if not rows:
+            return 0
+        updated = 0
+        for start in range(0, len(rows), batch_size):
+            batch = [(key_fn(r["phone"]), client_id, r["phone"]) for r in rows[start:start + batch_size]]
+            for attempt in range(5):
+                try:
+                    with self._lock:
+                        self._connection.executemany(
+                            "UPDATE ratings SET lead_key=? WHERE client_id=? AND phone=?",
+                            batch,
+                        )
+                        self._connection.commit()
+                    updated += len(batch)
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc).lower() or attempt == 4:
+                        raise
+                    time.sleep(0.05 * (attempt + 1))
+        return updated
+
     def save_rating(self, rating: Rating) -> None:
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
                                     forwarded_at, forwarded_by, forward_note, forward_type,
-                                    accepted_by, accepted_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    accepted_by, accepted_at, lead_key)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
@@ -1577,13 +1630,202 @@ class SQLiteRepository:
               last_call_at=excluded.last_call_at, forwarded_at=excluded.forwarded_at,
               forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note,
               forward_type=excluded.forward_type, accepted_by=excluded.accepted_by,
-              accepted_at=excluded.accepted_at""",
+              accepted_at=excluded.accepted_at,
+              lead_key=CASE WHEN excluded.lead_key != '' THEN excluded.lead_key ELSE ratings.lead_key END""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
              rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
              _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type,
-             rating.accepted_by, _dt(rating.accepted_at)),
+             rating.accepted_by, _dt(rating.accepted_at), rating.lead_key),
         )
+
+    @staticmethod
+    def _visibility_sql(
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> tuple[str, list[Any]]:
+        if visible_assigned:
+            return " AND assigned_to=?", [visible_assigned]
+        if visible_branches is not None:
+            if visible_branches:
+                ph = ",".join("?" for _ in visible_branches)
+                return f" AND (showroom IS NULL OR showroom='' OR showroom IN ({ph}) OR assigned_to=?)", [*visible_branches, visible_user or ""]
+            return " AND (showroom IS NULL OR showroom='' OR assigned_to=?)", [visible_user or ""]
+        return "", []
+
+    def rating_board_counts(
+        self,
+        client_id: str,
+        *,
+        today_start_utc_iso: str,
+        tomorrow_start_utc_iso: str,
+        manager_usernames: tuple[str, ...] = (),
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> dict[str, int]:
+        vis_sql, vis_vals = self._visibility_sql(visible_assigned, visible_branches, visible_user)
+        if manager_usernames:
+            mph = ",".join("?" for _ in manager_usernames)
+            fwd_cond = f"(forwarded_at IS NOT NULL AND (assigned_to IS NULL OR assigned_to IN ({mph}))) OR assigned_to IN ({mph})"
+            fwd_vals: list[Any] = [*manager_usernames, *manager_usernames]
+        else:
+            fwd_cond = "(forwarded_at IS NOT NULL AND assigned_to IS NULL)"
+            fwd_vals = []
+        sql = f"""
+        SELECT
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='hot' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='warm' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='cold' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND ({fwd_cond}) THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage IN ('sold','lost') THEN 1 ELSE 0 END)
+        FROM ratings WHERE client_id=?{vis_sql}
+        """
+        vals: list[Any] = [*fwd_vals, tomorrow_start_utc_iso, today_start_utc_iso, client_id, *vis_vals]
+        with self._lock:
+            row = self._connection.execute(sql, tuple(vals)).fetchone()
+        keys = ("hot", "warm", "cold", "forwarded", "followups", "overdue", "closed")
+        return {k: int(row[i] or 0) if row else 0 for i, k in enumerate(keys)}
+
+    def list_rating_showrooms(self, client_id: str) -> list[str]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT DISTINCT showroom FROM ratings WHERE client_id=? AND showroom IS NOT NULL AND showroom!=''",
+                (client_id,),
+            ).fetchall()
+        return [r[0] for r in rows]
+
+    def rating_overview_stats(
+        self,
+        client_id: str,
+        *,
+        today_start_utc_iso: str,
+        month_start_utc_iso: str,
+        hot_15m_iso: str,
+        warm_2h_iso: str,
+        cold_24h_iso: str,
+        fwd_4h_iso: str,
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> dict[str, Any]:
+        vis_sql, vis_vals = self._visibility_sql(visible_assigned, visible_branches, visible_user)
+        with self._lock:
+            agg = self._connection.execute(
+                f"""SELECT
+                  SUM(CASE WHEN created_at >= ? THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN temp='hot' AND created_at >= ? THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN last_call_at IS NOT NULL AND last_call_at >= ? THEN 1 ELSE 0 END),
+                  SUM(CASE WHEN stage='sold' AND updated_at IS NOT NULL AND updated_at >= ? THEN 1 ELSE 0 END)
+                FROM ratings WHERE client_id=?{vis_sql}""",
+                (today_start_utc_iso, today_start_utc_iso, today_start_utc_iso, month_start_utc_iso, client_id, *vis_vals),
+            ).fetchone()
+            stage_rows = self._connection.execute(
+                f"SELECT stage, COUNT(*) FROM ratings WHERE client_id=?{vis_sql} GROUP BY stage",
+                (client_id, *vis_vals),
+            ).fetchall()
+            room_rows = self._connection.execute(
+                f"SELECT COALESCE(NULLIF(showroom,''), 'No showroom'), COUNT(*) FROM ratings WHERE client_id=? AND stage NOT IN ('sold','lost'){vis_sql} GROUP BY 1",
+                (client_id, *vis_vals),
+            ).fetchall()
+            sla_cond = (
+                "(forwarded_at IS NOT NULL AND assigned_to IS NULL AND forwarded_at < ?) OR "
+                "(last_call_at IS NULL AND ((temp='hot' AND created_at < ?) OR (temp='warm' AND created_at < ?) OR (temp='cold' AND created_at < ?)))"
+            )
+            sla_vals = (client_id, fwd_4h_iso, hot_15m_iso, warm_2h_iso, cold_24h_iso, *vis_vals)
+            sla_count = int(self._connection.execute(
+                f"SELECT COUNT(*) FROM ratings WHERE client_id=? AND stage NOT IN ('sold','lost') AND ({sla_cond}){vis_sql}",
+                sla_vals,
+            ).fetchone()[0])
+            sla_rows = self._connection.execute(
+                f"SELECT * FROM ratings WHERE client_id=? AND stage NOT IN ('sold','lost') AND ({sla_cond}){vis_sql} ORDER BY created_at ASC LIMIT 10",
+                sla_vals,
+            ).fetchall()
+        return {
+            "new_today": int(agg[0] or 0) if agg else 0,
+            "hot_today": int(agg[1] or 0) if agg else 0,
+            "called_today": int(agg[2] or 0) if agg else 0,
+            "sold_month": int(agg[3] or 0) if agg else 0,
+            "stages": {r[0]: int(r[1]) for r in stage_rows},
+            "showrooms": sorted(((r[0], int(r[1])) for r in room_rows), key=lambda kv: -kv[1]),
+            "sla_count": sla_count,
+            "sla_ratings": [self._rating(r) for r in sla_rows],
+        }
+
+    def list_ratings_page(
+        self,
+        client_id: str,
+        *,
+        tab: str,
+        showroom: str = "",
+        assigned_to: str = "",
+        forward_type: str = "",
+        q: str = "",
+        limit: int = 12,
+        offset: int = 0,
+        tomorrow_start_utc_iso: str = "",
+        manager_usernames: tuple[str, ...] = (),
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> tuple[list[Rating], int, list[str]]:
+        vis_sql, vis_vals = self._visibility_sql(visible_assigned, visible_branches, visible_user)
+        conds = ["client_id=?"]
+        vals: list[Any] = [client_id]
+        if tab == "closed":
+            conds.append("stage IN ('sold','lost')")
+        else:
+            conds.append("stage NOT IN ('sold','lost')")
+            if tab in ("hot", "warm", "cold"):
+                conds.append("temp=?")
+                vals.append(tab)
+            elif tab == "followups":
+                conds.append("follow_up_at IS NOT NULL AND follow_up_at < ?")
+                vals.append(tomorrow_start_utc_iso)
+            elif tab == "forwarded":
+                if manager_usernames:
+                    mph = ",".join("?" for _ in manager_usernames)
+                    conds.append(f"((forwarded_at IS NOT NULL AND (assigned_to IS NULL OR assigned_to IN ({mph}))) OR assigned_to IN ({mph}))")
+                    vals.extend([*manager_usernames, *manager_usernames])
+                else:
+                    conds.append("(forwarded_at IS NOT NULL AND assigned_to IS NULL)")
+        if showroom:
+            conds.append("showroom=?")
+            vals.append(showroom)
+        if assigned_to:
+            conds.append("assigned_to=?")
+            vals.append(assigned_to)
+        if forward_type:
+            conds.append("forward_type=?")
+            vals.append(forward_type)
+        needle = q.strip().lower()
+        if needle:
+            like = f"%{needle}%"
+            conds.append(
+                "(LOWER(phone) LIKE ? OR LOWER(reason) LIKE ? OR LOWER(COALESCE(showroom,'')) LIKE ? "
+                "OR LOWER(forward_note) LIKE ? "
+                "OR EXISTS (SELECT 1 FROM customers c WHERE c.client_id=ratings.client_id AND c.phone=ratings.phone AND LOWER(COALESCE(c.name,'')) LIKE ?) "
+                "OR EXISTS (SELECT 1 FROM enquiries e WHERE e.client_id=ratings.client_id AND e.phone=ratings.phone AND (LOWER(COALESCE(e.name,'')) LIKE ? OR LOWER(COALESCE(e.interest,'')) LIKE ?)))"
+            )
+            vals.extend([like, like, like, like, like, like, like])
+        where = " AND ".join(conds) + vis_sql
+        all_vals = tuple([*vals, *vis_vals])
+        order = "follow_up_at ASC" if tab == "followups" else "COALESCE(updated_at, created_at) DESC"
+        with self._lock:
+            total = int(self._connection.execute(f"SELECT COUNT(*) FROM ratings WHERE {where}", all_vals).fetchone()[0])
+            rows = self._connection.execute(
+                f"SELECT * FROM ratings WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
+                (*all_vals, limit, offset),
+            ).fetchall()
+            room_rows = self._connection.execute(
+                f"SELECT DISTINCT showroom FROM ratings WHERE client_id=? AND showroom IS NOT NULL AND showroom!=''{vis_sql}",
+                (client_id, *vis_vals),
+            ).fetchall()
+        rooms = [r[0] for r in room_rows]
+        return [self._rating(r) for r in rows], total, rooms
 
     def save_yard_car(self, car: YardCar) -> None:
         self._execute(

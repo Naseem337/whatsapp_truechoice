@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
+from app.dashboard.auth import Sessions
 from app.dashboard.inbox import InboxService
 from app.dashboard.service import DashboardService
 from app.main import create_app
@@ -34,6 +35,24 @@ class _Secrets:
         if "whatsapp" in name:
             return "wa-token"
         raise SecretNotFound(name)
+
+
+def _csrf_client(raw_client: TestClient, secret: str):
+    sessions = Sessions(secret)
+
+    class _Wrapped:
+        def post(self, url: str, *, data=None, **kw):
+            if "/login" not in url and "/api/" not in url and "json" not in kw:
+                ck = raw_client.cookies.get("tc_session")
+                u = sessions.read(ck, CID) if ck else None
+                if u:
+                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
+            return raw_client.post(url, data=data, **kw)
+
+        def __getattr__(self, name: str):
+            return getattr(raw_client, name)
+
+    return _Wrapped()
 
 
 def test_truechoice_org_config_has_5_branches_4_crms_leadership_and_purchase():
@@ -123,7 +142,8 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
             graph.post(f"https://graph.facebook.com/v25.0/{PHONE_ID}/messages").mock(
                 return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.99"}]})
             )
-            with TestClient(create_app(rt), follow_redirects=False) as client:
+            with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+                client = _csrf_client(raw_client, "org-test-secret")
                 # Boss can see configured CRMs & branches on /team and update section access
                 assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 team_html = client.get(f"/d/{CID}/team").text
@@ -209,7 +229,8 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
         key = svc.key(cust_phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as client:
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "wf-test-secret")
             # Admin creates logins using only the simple Team form (role dropdown only)
             assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
             for uname, full_name, role, branch, pin in (
@@ -323,7 +344,7 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
 
 def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkeypatch):
     from datetime import timedelta
-    from app.storage.models import Requirement
+    from app.storage.models import Customer, Requirement
 
     monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
     monkeypatch.setenv("SESSION_SECRET", "crm-spec-secret")
@@ -344,13 +365,15 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
         p1, p2 = "+919800011111", "+919800022222"
         repo.save_rating(Rating(CID, p1, NOW - timedelta(minutes=30), temp="hot", reason="Creta SX", showroom="Cochin", assigned_to="se1"))
         repo.save_rating(Rating(CID, p2, NOW - timedelta(hours=2), temp="hot", reason="Seltos HTX", showroom="Pattambi"))
+        repo.save_customer(Customer(CID, p2, NOW, consent=True))
         repo.create_requirement(Requirement(
             CID, p2, NOW, NOW + timedelta(days=90),
             budget_max=1200000, min_year=2020, make="Hyundai", model="Creta", fuel="diesel",
         ))
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as client:
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "crm-spec-secret")
             # 1. Sales Executive se1 sees ONLY p1 (not p2) and cannot change temperature
             assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
             se_hot = client.get(f"/d/{CID}/leads?tab=hot").text

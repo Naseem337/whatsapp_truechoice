@@ -79,7 +79,7 @@ class ClientRuntime:
 
     @cached_property
     def inventory(self) -> InventoryAdapter:
-        return build_inventory_adapter(self.config)
+        return build_inventory_adapter(self.config, self.repo)
 
     @cached_property
     def llm(self) -> LLMProvider:

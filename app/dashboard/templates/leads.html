@@ -7,6 +7,7 @@
 {% block actions %}
 {% if user.is_admin %}
 <form method="post" action="{{ base }}/leads/auto-assign" style="display:inline;">
+  {{ csrf_field() }}
   <input type="hidden" name="enabled" value="{{ 0 if auto_assign else 1 }}">
   <input type="hidden" name="back" value="{{ base }}/leads?tab={{ tab }}">
   <button class="btn{% if auto_assign %} primary{% endif %}" type="submit" title="Toggle automatic lead assignment">
@@ -60,12 +61,14 @@
       {% for r in rooms %}<option{% if r == f_room %} selected{% endif %}>{{ r }}</option>{% endfor %}
     </select></label>
   <div class="search">{{ icon("search") }}<label class="sr" for="q">Search leads</label>
-    <input id="q" type="search" autocomplete="off" placeholder="Search name, car or showroom" data-search-input></div>
+    <input id="q" name="q" type="search" value="{{ f_q or '' }}" autocomplete="off" placeholder="Search name, car or showroom" data-search-input></div>
+  <button class="btn sm" type="submit">Search</button>
 </form>
 
 <div class="table-card">
   {% if cards %}
   <form id="bulk" method="post" action="{{ base }}/leads/bulk" class="bulk" data-bulk>
+    {{ csrf_field() }}
     <input type="hidden" name="back" value="{{ base }}/leads?tab={{ tab }}">
     <button class="bulk-close" type="button" data-bulk-clear aria-label="Clear selection">{{ icon("x", "sm") }}</button>
     <span>Selected: <b data-bulk-count>0</b></span>
@@ -88,7 +91,7 @@
     <tbody>{% for c in cards %}{{ lead_row(c, ago) }}{% endfor %}</tbody>
   </table>
   <div class="empty" id="no-match" hidden><div class="t">No match</div><div class="s">Try a different name, car or showroom.</div></div>
-  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else "") ~ ("&assigned=" ~ f_assigned if f_assigned else "") ~ ("&ftype=" ~ f_type if f_type else ""), page, pages) }}
+  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else "") ~ ("&assigned=" ~ f_assigned if f_assigned else "") ~ ("&ftype=" ~ f_type if f_type else "") ~ ("&q=" ~ (f_q | urlencode) if f_q else ""), page, pages) }}
   {% else %}{{ empty_state(tab) }}{% endif %}
 </div>
 {% endblock %}

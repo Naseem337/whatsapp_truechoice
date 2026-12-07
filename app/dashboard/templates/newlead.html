@@ -5,6 +5,7 @@
 {% block page %}
 {% if error %}<div class="alert" role="alert" style="margin-bottom:16px">{{ error }}</div>{% endif %}
 <form method="post" action="{{ base }}/new-lead" class="detail newlead">
+  {{ csrf_field() }}
   <div class="detail-main">
     <section class="panel">
       <header class="panel-h"><h2>Customer</h2></header>

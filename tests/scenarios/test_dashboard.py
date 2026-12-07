@@ -9,7 +9,7 @@ from app.core.client_config import load_client_config
 from urllib.parse import unquote
 
 from app.dashboard import routes
-from app.dashboard.auth import hash_pin, verify_pin
+from app.dashboard.auth import Sessions, hash_pin, verify_pin
 from app.dashboard.service import DashboardService
 from app.leads.rating import update_rating
 from app.main import create_app
@@ -44,9 +44,28 @@ def env(monkeypatch, clients_dir, tmp_path, clock):
     update_rating(repo, CID, HOT_PHONE, now, "salesman vilikkamo", ["handoff_to_human"], "customer request", "Pattambi")
     update_rating(repo, CID, FREE_PHONE, now, "swift undo", ["search_cars"])  # no showroom: unassigned
     routes._throttle._failures.clear()  # the lock-out list is process-wide
-    client = TestClient(create_app(Runtime({CID: config}, repo, Secrets(), clock)), follow_redirects=False)
+    raw_client = TestClient(create_app(Runtime({CID: config}, repo, Secrets(), clock)), follow_redirects=False)
+    sessions = Sessions(get_settings().session_secret)
+
+    class _CsrfClient:
+        def __init__(self, c: TestClient) -> None:
+            self._c = c
+
+        def post(self, url: str, *, data=None, **kwargs):
+            if "/login" not in url and "/api/" not in url and "json" not in kwargs:
+                cookie = self._c.cookies.get("tc_session")
+                if cookie:
+                    uname = sessions.read(cookie, CID)
+                    if uname:
+                        data = dict(data or {})
+                        data.setdefault("csrf_token", sessions.csrf_token(cookie, CID, uname))
+            return self._c.post(url, data=data, **kwargs)
+
+        def __getattr__(self, name: str):
+            return getattr(self._c, name)
+
     service = DashboardService(config, repo, clock, get_settings().session_secret)
-    yield client, repo, service
+    yield _CsrfClient(raw_client), repo, service
     repo.close()
 
 

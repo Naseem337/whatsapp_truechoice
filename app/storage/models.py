@@ -292,6 +292,7 @@ class Rating:
     forward_type: str = ""  # converted | office_visit | follow_up
     accepted_by: str | None = None
     accepted_at: datetime | None = None
+    lead_key: str = ""
 
 
 SALES_STAGES: tuple[str, ...] = (

@@ -30,7 +30,7 @@
     <div class="side-user">
       <span class="avatar" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
       <div class="who"><div class="n">{{ user.name }}</div><div class="r">{{ user.display_role }}{% if user.showroom and not is_admin %} · {{ user.showroom }}{% endif %}</div></div>
-      <form method="post" action="{{ base }}/logout"><button class="out" type="submit" aria-label="Sign out" title="Sign out">{{ icon("log-out") }}</button></form>
+      <form method="post" action="{{ base }}/logout">{{ csrf_field() }}<button class="out" type="submit" aria-label="Sign out" title="Sign out">{{ icon("log-out") }}</button></form>
     </div>
   </aside>
 
@@ -46,7 +46,7 @@
             <span class="avatar lg" style="--h: {{ user.name | hue }}">{{ user.name | initials }}</span>
             <div><div class="n">{{ user.name }}</div><div class="r">{{ user.display_role }}{% if user.showroom %} · {{ user.showroom }}{% endif %}</div></div>
           </div>
-          <form method="post" action="{{ base }}/logout"><button class="menu-item" type="submit" role="menuitem">{{ icon("log-out") }}Sign out</button></form>
+          <form method="post" action="{{ base }}/logout">{{ csrf_field() }}<button class="menu-item" type="submit" role="menuitem">{{ icon("log-out") }}Sign out</button></form>
         </div>
       </div>
     </header>

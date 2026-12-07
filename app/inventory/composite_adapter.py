@@ -1,0 +1,123 @@
+"""Composite inventory adapter merging the configured source with branch yard_cars."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from app.inventory.aliases import ModelAliases
+from app.inventory.base import BodyType, Car, CarQuery, CarStatus, Fuel, InventoryAdapter, Transmission, apply_query
+
+if TYPE_CHECKING:
+    from app.storage.models import YardCar
+    from app.storage.repository import Repository
+
+_FUEL_MAP: dict[str, Fuel] = {
+    "petrol": "petrol",
+    "diesel": "diesel",
+    "cng": "cng",
+    "ev": "electric",
+    "electric": "electric",
+    "hybrid": "hybrid",
+}
+
+_BODY_MAP: dict[str, BodyType] = {
+    "hatch": "hatchback",
+    "hatchback": "hatchback",
+    "sedan": "sedan",
+    "suv": "suv",
+    "muv": "muv",
+    "pickup": "pickup",
+}
+
+_STATUS_MAP: dict[str, CarStatus] = {
+    "available": "available",
+    "reserved": "booked",
+    "sold": "sold",
+}
+
+
+def yard_car_to_car(yc: YardCar) -> Car:
+    """Map a SQLite YardCar row into the canonical Car model used by bot & alerts."""
+    fuel: Fuel = _FUEL_MAP.get((yc.fuel or "").strip().lower(), "petrol")
+    trans_raw = (yc.transmission or "").strip().lower()
+    transmission: Transmission | None = trans_raw if trans_raw in ("manual", "automatic") else None
+    body_type: BodyType = _BODY_MAP.get((yc.body_type or "").strip().lower(), "other")
+    status: CarStatus = _STATUS_MAP.get((yc.status or "").strip().lower(), "available")
+    return Car(
+        id=f"yard:{yc.car_id}",
+        source_id=yc.car_id,
+        make=yc.make,
+        model=yc.model,
+        variant=yc.variant,
+        year=yc.year,
+        price=yc.price,
+        km=yc.km_driven,
+        fuel=fuel,
+        transmission=transmission,
+        owners=yc.owners,
+        color=yc.color,
+        body_type=body_type,
+        location=yc.branch,
+        status=status,
+        listed_on=yc.added_at.date(),
+    )
+
+
+def _attr_key(car: Car) -> tuple[str, str, int, int, int]:
+    return (
+        car.make.strip().lower(),
+        car.model.strip().lower(),
+        car.year,
+        car.km,
+        car.price,
+    )
+
+
+class CompositeInventoryAdapter(InventoryAdapter):
+    """Combines the configured external/mock inventory with available branch yard_cars."""
+
+    def __init__(
+        self,
+        base: InventoryAdapter,
+        repo: Repository,
+        client_id: str,
+        aliases: ModelAliases | None = None,
+    ) -> None:
+        self._base = base
+        self._repo = repo
+        self._client_id = client_id
+        self._aliases = aliases
+
+    def search_cars(self, query: CarQuery) -> list[Car]:
+        return apply_query(self.list_all_cars(), query, self._aliases)
+
+    def list_all_cars(self) -> list[Car]:
+        base_cars = self._base.list_all_cars()
+        list_yard = getattr(self._repo, "list_yard_cars", None)
+        if not list_yard:
+            return base_cars
+        seen_regs = {c.registration.strip().upper() for c in base_cars if c.registration.strip()}
+        seen_attrs = {_attr_key(c) for c in base_cars}
+        merged = list(base_cars)
+        for yc in list_yard(self._client_id):
+            if (yc.status or "").strip().lower() != "available":
+                continue
+            car = yard_car_to_car(yc)
+            reg = car.registration.strip().upper()
+            attr = _attr_key(car)
+            if (reg and reg in seen_regs) or attr in seen_attrs:
+                continue
+            if reg:
+                seen_regs.add(reg)
+            seen_attrs.add(attr)
+            merged.append(car)
+        return merged
+
+    def get_car(self, car_id: str) -> Car | None:
+        if car_id.startswith("yard:"):
+            get_yard = getattr(self._repo, "get_yard_car", None)
+            if not get_yard:
+                return None
+            yc = get_yard(self._client_id, car_id.removeprefix("yard:"))
+            return yard_car_to_car(yc) if yc else None
+        return self._base.get_car(car_id)

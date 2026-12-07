@@ -24,7 +24,7 @@
   <td class="c-room" data-label="Showroom">{% if c.showroom %}{{ icon("map-pin", "sm") }}{{ c.showroom }}{% else %}—{% endif %}</td>
   <td class="c-due" data-label="Follow-up">{% if c.follow_up_at %}<span class="due{% if c.overdue %} late{% endif %} num">{{ icon("clock", "sm") }}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}</span>{% elif c.last_call_at %}<span class="due num">{{ icon("phone", "sm") }}Called {{ ago(c.last_call_at) }}</span>{% else %}<span class="muted-d">Not called</span>{% endif %}</td>
   <td class="c-act">
-    <form method="post" action="{{ base }}/lead/{{ c.key }}/call"><button class="icon-btn" type="submit" title="Call now" aria-label="Call {{ c.name }}">{{ icon("phone") }}</button></form>
+    <form method="post" action="{{ base }}/lead/{{ c.key }}/call">{{ csrf_field() }}<button class="icon-btn" type="submit" title="Call now" aria-label="Call {{ c.name }}">{{ icon("phone") }}</button></form>
     <a class="icon-btn" href="{{ base }}/lead/{{ c.key }}" title="Open" aria-label="Open {{ c.name }}">{{ icon("eye") }}</a>
   </td>
 </tr>

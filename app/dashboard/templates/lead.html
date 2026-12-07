@@ -5,7 +5,7 @@
 {% set stage_names = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked", "sold": "Sold", "lost": "Lost"} %}
 {% block title %}{{ c.name }}{% endblock %}
 {% block crumbs %}<a href="{{ base }}/leads?tab={{ tab }}">Leads</a>{{ icon("chevron-right", "sm") }}<h1>{{ c.name }}</h1>{{ status(c) }}{% endblock %}
-{% macro call_button() %}{% if d.can_call %}<form method="post" action="{{ base }}/lead/{{ c.key }}/call"><button class="btn primary" type="submit">{{ icon("phone") }}Call now</button></form>{% endif %}{% endmacro %}
+{% macro call_button() %}{% if d.can_call %}<form method="post" action="{{ base }}/lead/{{ c.key }}/call">{{ csrf_field() }}<button class="btn primary" type="submit">{{ icon("phone") }}Call now</button></form>{% endif %}{% endmacro %}
 {% block actions %}<a class="btn" href="{{ base }}/inbox/{{ c.key }}">{{ icon("message-circle") }}Open chat</a>{{ call_button() }}{% endblock %}
 {% block page %}
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
@@ -24,6 +24,7 @@
     <section class="panel chatpanel">
       <header class="panel-h"><h2>Conversation</h2>
         <form class="ai-bar{% if c.paused %} paused{% endif %}" method="post" action="{{ base }}/lead/{{ c.key }}/ai">
+          {{ csrf_field() }}
           <span class="ai-dot"></span>
           <span class="ai-t">{% if c.paused %}<b>AI is paused</b>{% else %}<b>AI is replying</b>{% endif %}</span>
           <input type="hidden" name="paused" value="{{ 0 if c.paused else 1 }}">
@@ -76,6 +77,7 @@
       <div class="form pad">
         {% if user.is_admin or user.department == "marketing" %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/forward" class="form" style="gap:8px;">
+          {{ csrf_field() }}
           <label class="field"><span class="lbl">Call outcome for Sales Manager</span>
             <select name="forward_type">
               <option value="office_visit"{% if c.forward_type == "office_visit" %} selected{% endif %}>Office visit (coming to yard/office)</option>
@@ -103,10 +105,12 @@
         {% if user.is_admin or user.has_capability("assign") %}
         {% if not c.accepted_by %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/accept" class="form" style="gap:8px;">
+          {{ csrf_field() }}
           <button class="btn sm" type="submit">Accept ownership</button>
         </form>
         {% endif %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" class="form" style="gap:8px;{% if user.is_admin or user.department == 'marketing' %}border-top:1px solid var(--border);padding-top:12px;{% endif %}">
+          {{ csrf_field() }}
           <label class="field"><span class="lbl">Assign to sales executive</span>
             <select name="assigned_to">
               <option value="">Unassigned</option>
@@ -125,6 +129,7 @@
     <section class="panel">
       <header class="panel-h"><h2>After the call</h2></header>
       <form method="post" action="{{ base }}/lead/{{ c.key }}/update" class="form pad">
+        {{ csrf_field() }}
         {% if user.role != "sales_executive" %}
         <fieldset>
           <legend>How interested are they?</legend>

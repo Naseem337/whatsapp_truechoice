@@ -9,10 +9,12 @@ import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.dashboard import routes as dashboard_routes
+from app.dashboard.routes import CsrfError
 from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
@@ -33,6 +35,18 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     app = FastAPI(title="Dealer WhatsApp Agent", lifespan=lifespan)
     app.state.runtime = runtime
+
+    @app.exception_handler(CsrfError)
+    async def _csrf_error_handler(_: Request, exc: CsrfError) -> HTMLResponse:
+        html = (
+            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
+            "<title>Session expired</title></head><body style='font-family:sans-serif;padding:40px;'>"
+            "<h1>Session expired, please reload the page</h1>"
+            "<p>Your security token expired or was missing. Please go back, reload the page, and try again.</p>"
+            f"<p><a href='/d/{exc.client_id}/'>Reload dashboard</a></p>"
+            "</body></html>"
+        )
+        return HTMLResponse(html, status_code=403)
     app.include_router(webhook.router)
     app.include_router(dashboard_routes.router)
     app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
