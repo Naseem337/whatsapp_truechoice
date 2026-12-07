@@ -5,6 +5,8 @@
 {% block title %}{{ labels[tab] }} leads{% endblock %}
 {% block crumbs %}<h1>Leads</h1>{% endblock %}
 {% block actions %}
+<a class="btn sm" href="{{ base }}/leads/export?format=csv&tab={{ tab }}&showroom={{ f_room | urlencode }}&assigned={{ f_assigned | urlencode }}&ftype={{ f_type | urlencode }}&q={{ f_q | urlencode }}">CSV</a>
+<a class="btn sm" href="{{ base }}/leads/export?format=xlsx&tab={{ tab }}&showroom={{ f_room | urlencode }}&assigned={{ f_assigned | urlencode }}&ftype={{ f_type | urlencode }}&q={{ f_q | urlencode }}">Excel</a>
 <div class="seg" style="display:inline-flex;width:auto;">
   <a class="btn sm primary" href="{{ base }}/leads?tab={{ tab }}">List</a>
   <a class="btn sm" href="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">Board</a>

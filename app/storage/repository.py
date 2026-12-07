@@ -180,6 +180,21 @@ class Repository(Protocol):
 
     def list_sold_registrations(self, client_id: str) -> set[str]: ...
 
+    def log_export(
+        self,
+        client_id: str,
+        *,
+        username: str,
+        role: str,
+        what: str,
+        fmt: str,
+        filters: str,
+        row_count: int,
+        at: datetime,
+    ) -> None: ...
+
+    def list_export_audit_logs(self, client_id: str, limit: int = 100) -> list[dict[str, Any]]: ...
+
     def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]: ...
 
     def record_login_failure(

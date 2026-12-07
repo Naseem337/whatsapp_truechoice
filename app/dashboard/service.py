@@ -898,7 +898,7 @@ class DashboardService:
                 ch = self.config.leads.call_hours
                 retry_at = next_call_window(
                     now + timedelta(hours=self.config.leads.retry_delay_hours),
-                    ch.start, ch.end, ch.timezone, ch.weekday_nums(),
+                    ch.start, ch.end, ch.timezone, ch.weekday_nums(), ch.holidays,
                 )
                 r.next_retry_at = retry_at
                 manual_fu = self._follow_up(follow_up) if follow_up else None
@@ -1559,6 +1559,322 @@ class DashboardService:
         if should_trigger:
             matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
         return car, matched, should_trigger
+
+    @staticmethod
+    def can_view_reports(user: StaffUser) -> bool:
+        return user.role in ("admin", "boss", "sales_manager", "marketing_manager")
+
+    def record_export_audit(
+        self, user: StaffUser, *, what: str, fmt: str, filters: str, row_count: int
+    ) -> None:
+        log_fn = getattr(self.repo, "log_export", None)
+        if log_fn is not None:
+            log_fn(
+                self.cid,
+                username=user.username,
+                role=user.role,
+                what=what,
+                fmt=fmt,
+                filters=filters,
+                row_count=row_count,
+                at=self.clock.now(),
+            )
+
+    def iter_leads_export(
+        self,
+        user: StaffUser,
+        *,
+        tab: str = "hot",
+        showroom: str = "",
+        assigned_to: str = "",
+        forward_type: str = "",
+        q: str = "",
+    ):
+        from app.dashboard.exports import export_phone
+
+        sc = self._sql_scope(user)
+        eff_tab = tab if tab in TABS else "hot"
+        eff_assigned = user.username if assigned_to == "me" else assigned_to
+        eff_ftype = forward_type if forward_type in FORWARD_TYPES else ""
+        page_fn = getattr(self.repo, "list_ratings_page", None)
+        staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
+        if page_fn is not None:
+            offset, batch = 0, 200
+            while True:
+                rows, total, _ = page_fn(
+                    self.cid,
+                    tab=eff_tab,
+                    showroom=showroom,
+                    assigned_to=eff_assigned,
+                    forward_type=eff_ftype,
+                    q=q,
+                    limit=batch,
+                    offset=offset,
+                    tomorrow_start_utc_iso=sc["tomorrow_start_utc_iso"],
+                    manager_usernames=sc["manager_usernames"],
+                    visible_assigned=sc["visible_assigned"],
+                    visible_branches=sc["visible_branches"],
+                    visible_user=sc["visible_user"],
+                    now_iso=self.clock.now().isoformat(),
+                )
+                if not rows:
+                    break
+                customers = self.repo.list_customers_by_phones(self.cid, [r.phone for r in rows])
+                for r in rows:
+                    cust = customers.get(r.phone)
+                    yield [
+                        cust.name if cust and cust.name else "Customer",
+                        export_phone(r.phone, user),
+                        r.temp,
+                        STAGE_LABELS.get(r.stage, r.stage),
+                        r.reason,
+                        r.showroom or "",
+                        staff_names.get(r.assigned_to, r.assigned_to or ""),
+                        r.call_attempts,
+                        to_ist(r.follow_up_at).strftime("%Y-%m-%d %H:%M") if r.follow_up_at else "",
+                        to_ist(r.created_at).strftime("%Y-%m-%d %H:%M"),
+                    ]
+                offset += len(rows)
+                if offset >= total:
+                    break
+        else:
+            groups, _, _ = self._groups(user)
+            for r in groups.get(eff_tab, groups["hot"]):
+                if showroom and r.showroom != showroom:
+                    continue
+                cust = self.repo.get_customer(self.cid, r.phone)
+                yield [
+                    cust.name if cust and cust.name else "Customer",
+                    export_phone(r.phone, user),
+                    r.temp,
+                    STAGE_LABELS.get(r.stage, r.stage),
+                    r.reason,
+                    r.showroom or "",
+                    staff_names.get(r.assigned_to, r.assigned_to or ""),
+                    r.call_attempts,
+                    to_ist(r.follow_up_at).strftime("%Y-%m-%d %H:%M") if r.follow_up_at else "",
+                    to_ist(r.created_at).strftime("%Y-%m-%d %H:%M"),
+                ]
+
+    def iter_pipeline_export(self, user: StaffUser, *, showroom: str = ""):
+        from app.dashboard.exports import export_phone
+
+        now = self.clock.now()
+        staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
+        visible = [
+            r for r in self.repo.list_ratings(self.cid)
+            if self._visible(user, r) and _in_sales_pipeline(r) and (not showroom or r.showroom == showroom)
+        ]
+        customers = self.repo.list_customers_by_phones(self.cid, [r.phone for r in visible])
+        for r in visible:
+            cust = customers.get(r.phone)
+            days = max(0, (now - (r.updated_at or r.created_at)).days)
+            yield [
+                cust.name if cust and cust.name else "Customer",
+                export_phone(r.phone, user),
+                PIPELINE_STAGE_MAP.get(r.stage, "assigned"),
+                STAGE_LABELS.get(r.stage, r.stage),
+                r.temp,
+                r.reason,
+                r.showroom or "",
+                staff_names.get(r.assigned_to, r.assigned_to or ""),
+                days,
+            ]
+
+    def iter_waiting_stock_export(
+        self, user: StaffUser, *, model: str = "", budget_max: int | None = None, showroom: str = ""
+    ):
+        from app.dashboard.exports import export_phone
+
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can export Waiting Stock.")
+        now = self.clock.now()
+        offset, batch = 0, 200
+        while True:
+            rows, total = self.repo.list_requirements_page(
+                self.cid, status="active", model=model, budget_max=budget_max, showroom=showroom,
+                limit=batch, offset=offset,
+            )
+            if not rows:
+                break
+            for item in rows:
+                req = item["req"]
+                yield [
+                    item["customer_name"],
+                    export_phone(req.phone, user),
+                    req.model or "Any",
+                    req.min_year or "Any",
+                    req.budget_max or "Any",
+                    req.fuel or "Any",
+                    item["showroom"] or "",
+                    max(0, (now.date() - req.created_at.date()).days),
+                    req.expires_at.strftime("%Y-%m-%d"),
+                ]
+            offset += len(rows)
+            if offset >= total:
+                break
+
+    def iter_auto_match_log_export(
+        self, user: StaffUser, *, date_str: str = "", status: str = "", showroom: str = ""
+    ):
+        from app.dashboard.exports import export_phone
+
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can export Auto-Match Log.")
+        offset, batch = 0, 200
+        while True:
+            rows, total = self.repo.list_alerts_page(
+                self.cid, date_str=date_str, status=status, showroom=showroom,
+                limit=batch, offset=offset,
+            )
+            if not rows:
+                break
+            for item in rows:
+                al = item["alert"]
+                yield [
+                    item["customer_name"],
+                    export_phone(al.phone, user),
+                    al.car_id,
+                    item["showroom"] or "",
+                    to_ist(al.created_at).strftime("%Y-%m-%d %H:%M"),
+                    al.status,
+                    item["delivered"],
+                    item["read"],
+                    item["replied"],
+                    item["reopened_hot"],
+                    item["opted_out"],
+                    item.get("car_sold", False),
+                ]
+            offset += len(rows)
+            if offset >= total:
+                break
+
+    def reports_data(self, user: StaffUser, *, date_from: str = "", date_to: str = "") -> dict[str, Any]:
+        if not self.can_view_reports(user):
+            raise DashboardError("You do not have permission to view reports.")
+        now = self.clock.now()
+        today_ist = to_ist(now).date()
+        try:
+            d_to = datetime.strptime(date_to.strip(), "%Y-%m-%d").date() if date_to.strip() else today_ist
+        except ValueError:
+            d_to = today_ist
+        try:
+            d_from = datetime.strptime(date_from.strip(), "%Y-%m-%d").date() if date_from.strip() else (d_to - timedelta(days=30))
+        except ValueError:
+            d_from = d_to - timedelta(days=30)
+        start_utc = datetime(d_from.year, d_from.month, d_from.day, 0, 0, tzinfo=IST).astimezone(timezone.utc)
+        end_utc = datetime(d_to.year, d_to.month, d_to.day, 23, 59, 59, tzinfo=IST).astimezone(timezone.utc)
+
+        all_ratings = [r for r in self.repo.list_ratings(self.cid) if start_utc <= r.created_at <= end_utc]
+        staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
+
+        # 1. Leads by source and score
+        src_score: dict[tuple[str, str], int] = {}
+        for r in all_ratings:
+            key = (r.source or "auto", r.temp or "cold")
+            src_score[key] = src_score.get(key, 0) + 1
+        leads_source_score = [
+            [src, score, cnt]
+            for (src, score), cnt in sorted(src_score.items(), key=lambda kv: (-kv[1], kv[0]))
+        ]
+
+        # 2. Marketing calls (made, connect rate, avg time to first call in minutes)
+        calls_made = 0
+        connected = 0
+        first_call_mins: list[float] = []
+        for r in all_ratings:
+            acts = self.repo.list_activity(self.cid, r.phone, limit=50)
+            call_acts = [a for a in acts if a.kind == "call" and start_utc <= a.created_at <= end_utc]
+            calls_made += len(call_acts)
+            for a in call_acts:
+                txt = (a.text or "").lower()
+                if "connected" in txt or ("no answer" not in txt and "busy" not in txt and "switched off" not in txt):
+                    connected += 1
+            if r.last_call_at and r.last_call_at >= r.created_at:
+                first_call_mins.append(round((r.last_call_at - r.created_at).total_seconds() / 60.0, 1))
+        connect_rate = round((connected / calls_made) * 100.0, 1) if calls_made else 0.0
+        avg_first_call = round(sum(first_call_mins) / len(first_call_mins), 1) if first_call_mins else 0.0
+        marketing_calls = [[calls_made, connected, connect_rate, avg_first_call]]
+
+        # 3. Conversion funnel
+        called_cnt = sum(1 for r in all_ratings if r.last_call_at is not None or r.call_attempts > 0)
+        converted_cnt = sum(1 for r in all_ratings if _in_sales_pipeline(r))
+        sold_cnt = sum(1 for r in all_ratings if r.stage == "sold")
+        conversion_funnel = [
+            ["Enquiry", len(all_ratings)],
+            ["Called", called_cnt],
+            ["Converted to Sales", converted_cnt],
+            ["Sold", sold_cnt],
+        ]
+
+        # 4. Sales by branch / executive / model
+        sold_ratings = [r for r in all_ratings if r.stage == "sold"]
+        yard_by_id = {yc.car_id: yc for yc in self.repo.list_yard_cars(self.cid)}
+        sales_agg: dict[tuple[str, str, str], list[int]] = {}
+        for r in sold_ratings:
+            yc = yard_by_id.get(r.sold_car_id) if r.sold_car_id else None
+            branch = (yc.branch if yc else r.showroom) or "Unassigned"
+            exec_name = staff_names.get(r.assigned_to, r.assigned_to or "Unassigned")
+            model = f"{yc.make} {yc.model}".strip() if yc else (r.reason or "Other")
+            price = yc.sold_price or yc.price if yc else 0
+            k = (branch, exec_name, model)
+            if k not in sales_agg:
+                sales_agg[k] = [0, 0]
+            sales_agg[k][0] += 1
+            sales_agg[k][1] += int(price or 0)
+        sales_breakdown = [
+            [b, ex, mod, vals[0], vals[1]]
+            for (b, ex, mod), vals in sorted(sales_agg.items(), key=lambda kv: (-kv[1][0], kv[0]))
+        ]
+
+        # 5. Lost reasons
+        lost_counts: dict[str, int] = {}
+        for r in all_ratings:
+            if r.stage == "lost":
+                acts = self.repo.list_activity(self.cid, r.phone, limit=20)
+                reason_txt = next((a.text.split("—", 1)[1].strip() for a in acts if "—" in a.text and "Lost" in a.text), "")
+                label = reason_txt or r.reason or "Unspecified"
+                lost_counts[label] = lost_counts.get(label, 0) + 1
+        lost_reasons = [[k, v] for k, v in sorted(lost_counts.items(), key=lambda kv: -kv[1])]
+
+        # 6. Stock aging
+        stock_aging = []
+        for yc in self.repo.list_yard_cars(self.cid):
+            if yc.status in ("available", "reserved"):
+                days_stock = max(0, (now - yc.added_at).days)
+                stock_aging.append([yc.car_id, yc.branch, f"{yc.year} {yc.make} {yc.model}", yc.status, yc.price, days_stock])
+        stock_aging.sort(key=lambda row: -row[5])
+
+        # 7. Auto-match sent -> replied -> sold
+        alerts = [a for a in self.repo.list_alerts(self.cid, limit=1000) if start_utc <= a.created_at <= end_utc and a.status == "sent"]
+        custs = self.repo.list_customers_by_phones(self.cid, list({a.phone for a in alerts}))
+        rat_by_phone = {r.phone: r for r in self.repo.list_ratings(self.cid)}
+        am_replied = sum(1 for a in alerts if (custs.get(a.phone) and custs[a.phone].last_inbound_at and custs[a.phone].last_inbound_at >= a.created_at))
+        am_sold = sum(1 for a in alerts if (rat_by_phone.get(a.phone) and rat_by_phone[a.phone].stage == "sold"))
+        auto_match_funnel = [
+            ["Sent", len(alerts)],
+            ["Replied", am_replied],
+            ["Sold", am_sold],
+        ]
+
+        audit_logs = []
+        if user.role in ("admin", "boss"):
+            list_fn = getattr(self.repo, "list_export_audit_logs", None)
+            if list_fn is not None:
+                audit_logs = list_fn(self.cid, limit=50)
+
+        return {
+            "date_from": d_from.isoformat(),
+            "date_to": d_to.isoformat(),
+            "leads_source_score": leads_source_score,
+            "marketing_calls": marketing_calls,
+            "conversion_funnel": conversion_funnel,
+            "sales_breakdown": sales_breakdown,
+            "lost_reasons": lost_reasons,
+            "stock_aging": stock_aging,
+            "auto_match_funnel": auto_match_funnel,
+            "audit_logs": audit_logs,
+        }
 
     @staticmethod
     def _follow_up(value: str) -> datetime | None:

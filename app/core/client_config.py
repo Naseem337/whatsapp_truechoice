@@ -218,6 +218,7 @@ class CallHoursConfig(BaseModel):
     end: str = "19:00"
     timezone: str = "Asia/Kolkata"
     days: list[str | int] = ["mon", "tue", "wed", "thu", "fri", "sat"]
+    holidays: list[str] = []
 
     def weekday_nums(self) -> tuple[int, ...]:
         out: list[int] = []

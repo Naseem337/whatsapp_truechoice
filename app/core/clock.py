@@ -67,28 +67,32 @@ def tz_for(name: str) -> timezone:
 
 
 def in_call_hours(dt: datetime, start: str, end: str, tz_name: str = "Asia/Kolkata",
-                  days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5)) -> bool:
+                  days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5),
+                  holidays: tuple[str, ...] | list[str] = ()) -> bool:
     local = dt.astimezone(tz_for(tz_name))
-    if local.weekday() not in days:
+    if local.weekday() not in days or local.date().isoformat() in holidays:
         return False
     return parse_hhmm(start) <= local.time() < parse_hhmm(end)
 
 
 def next_call_window(dt: datetime, start: str, end: str, tz_name: str = "Asia/Kolkata",
-                     days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5)) -> datetime:
+                     days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5),
+                     holidays: tuple[str, ...] | list[str] = ()) -> datetime:
     """Return dt if inside call_hours; otherwise advance to the next opening time (UTC)."""
     tz = tz_for(tz_name)
     local = dt.astimezone(tz)
     s_time = parse_hhmm(start)
     e_time = parse_hhmm(end)
-    if local.weekday() in days and s_time <= local.time() < e_time:
-        return dt.astimezone(timezone.utc)
-    if local.weekday() in days and local.time() < s_time:
-        candidate = datetime.combine(local.date(), s_time, tzinfo=tz)
-        return candidate.astimezone(timezone.utc)
-    for offset in range(1, 8):
+    hol_set = set(holidays)
+    if local.weekday() in days and local.date().isoformat() not in hol_set:
+        if s_time <= local.time() < e_time:
+            return dt.astimezone(timezone.utc)
+        if local.time() < s_time:
+            candidate = datetime.combine(local.date(), s_time, tzinfo=tz)
+            return candidate.astimezone(timezone.utc)
+    for offset in range(1, 31):
         next_date = local.date() + timedelta(days=offset)
-        if next_date.weekday() in days:
+        if next_date.weekday() in days and next_date.isoformat() not in hol_set:
             candidate = datetime.combine(next_date, s_time, tzinfo=tz)
             return candidate.astimezone(timezone.utc)
     return dt.astimezone(timezone.utc)

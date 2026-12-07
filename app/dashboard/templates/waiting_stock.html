@@ -5,6 +5,8 @@
   <span class="pill-count num">{{ total }}</span>
 {% endblock %}
 {% block actions %}
+  <a class="btn sm" href="{{ base }}/waiting-stock/export?format=csv&model={{ f_model | urlencode }}&budget={{ f_budget | urlencode }}&showroom={{ f_room | urlencode }}">CSV</a>
+  <a class="btn sm" href="{{ base }}/waiting-stock/export?format=xlsx&model={{ f_model | urlencode }}&budget={{ f_budget | urlencode }}&showroom={{ f_room | urlencode }}">Excel</a>
   <a class="btn" href="{{ base }}/auto-match-log">Auto-Match Log</a>
 {% endblock %}
 {% block page %}

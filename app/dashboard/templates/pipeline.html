@@ -4,6 +4,8 @@
 {% block title %}Pipeline Board{% endblock %}
 {% block crumbs %}<h1>Pipeline</h1>{% endblock %}
 {% block actions %}
+<a class="btn sm" href="{{ base }}/pipeline/export?format=csv&showroom={{ f_room | urlencode }}">CSV</a>
+<a class="btn sm" href="{{ base }}/pipeline/export?format=xlsx&showroom={{ f_room | urlencode }}">Excel</a>
 <div class="seg" style="display:inline-flex;width:auto;">
   <a class="btn sm" href="{{ base }}/leads?tab=hot{% if f_room %}&showroom={{ f_room }}{% endif %}">List</a>
   <a class="btn sm primary" href="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">Board</a>

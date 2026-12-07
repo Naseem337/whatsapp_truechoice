@@ -283,7 +283,7 @@ class AlertEngine:
         """Send one tc_tried_calling template (or 24h session text) on the first no-answer within call_hours."""
         cid, now = self.config.client_id, self.clock.now()
         ch = self.config.leads.call_hours
-        if not in_call_hours(now, ch.start, ch.end, ch.timezone, ch.weekday_nums()):
+        if not in_call_hours(now, ch.start, ch.end, ch.timezone, ch.weekday_nums(), ch.holidays):
             return 0
         sent_count = 0
         template = self.config.whatsapp.templates.get("tried_calling", "tc_tried_calling")

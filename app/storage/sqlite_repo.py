@@ -201,6 +201,18 @@ CREATE TABLE IF NOT EXISTS sold_registrations (
     sold_at TEXT NOT NULL,
     PRIMARY KEY (client_id, registration)
 );
+CREATE TABLE IF NOT EXISTS export_audit_logs (
+    client_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    what TEXT NOT NULL,
+    fmt TEXT NOT NULL,
+    filters TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, id)
+);
 CREATE TABLE IF NOT EXISTS alerts (
     client_id TEXT NOT NULL,
     phone TEXT NOT NULL,
@@ -272,6 +284,18 @@ CREATE TABLE IF NOT EXISTS sold_registrations (
     sold_to_lead_key TEXT NOT NULL DEFAULT '',
     sold_at TEXT NOT NULL,
     PRIMARY KEY (client_id, registration)
+);
+CREATE TABLE IF NOT EXISTS export_audit_logs (
+    client_id TEXT NOT NULL,
+    id TEXT NOT NULL,
+    username TEXT NOT NULL,
+    role TEXT NOT NULL,
+    what TEXT NOT NULL,
+    fmt TEXT NOT NULL,
+    filters TEXT NOT NULL,
+    row_count INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, id)
 );
 CREATE TABLE IF NOT EXISTS login_attempts (
     username TEXT NOT NULL,
@@ -2353,6 +2377,43 @@ class SQLiteRepository:
                 (client_id,),
             ).fetchall()
         return {r[0] for r in rows}
+
+    def log_export(
+        self,
+        client_id: str,
+        *,
+        username: str,
+        role: str,
+        what: str,
+        fmt: str,
+        filters: str,
+        row_count: int,
+        at: datetime,
+    ) -> None:
+        self._execute(
+            "INSERT INTO export_audit_logs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (client_id, new_id(), username, role, what, fmt, filters, row_count, _dt(at)),
+        )
+
+    def list_export_audit_logs(self, client_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT * FROM export_audit_logs WHERE client_id=? ORDER BY created_at DESC LIMIT ?",
+                (client_id, limit),
+            ).fetchall()
+        return [
+            {
+                "id": r["id"],
+                "username": r["username"],
+                "role": r["role"],
+                "what": r["what"],
+                "fmt": r["fmt"],
+                "filters": r["filters"],
+                "row_count": int(r["row_count"]),
+                "created_at": _read_dt(r["created_at"]),
+            }
+            for r in rows
+        ]
 
     def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]:
         row = self._one(

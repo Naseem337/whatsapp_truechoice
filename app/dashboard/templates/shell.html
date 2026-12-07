@@ -29,6 +29,9 @@
         <a class="nav{% if active == 'waiting_stock' %} on{% endif %}" href="{{ base }}/waiting-stock">{{ icon("clock") }}<span>Waiting Stock</span></a>
         <a class="nav{% if active == 'auto_match_log' %} on{% endif %}" href="{{ base }}/auto-match-log">{{ icon("bell") }}<span>Auto-Match Log</span></a>
       {% endif %}
+      {% if user.role in ("admin", "boss", "sales_manager", "marketing_manager") %}
+        <a class="nav{% if active == 'reports' %} on{% endif %}" href="{{ base }}/reports">{{ icon("file-text") }}<span>Reports</span></a>
+      {% endif %}
       {% if user.has_section("new_lead") %}<a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>{% endif %}
       {% if is_admin and user.has_section("team") %}<a class="nav{% if active == 'team' %} on{% endif %}" href="{{ base }}/team">{{ icon("users") }}<span>Team</span></a>{% endif %}
     </nav>

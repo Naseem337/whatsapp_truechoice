@@ -3,6 +3,10 @@
 {% from "_cards.html" import pager with context %}
 {% block title %}Stock{% endblock %}
 {% block crumbs %}<h1>Stock</h1><span class="count-chip num">{{ total }}</span>{% endblock %}
+{% block actions %}
+<a class="btn sm" href="{{ base }}/stock/export?format=csv&showroom={{ f_room | urlencode }}&q={{ q | urlencode }}">CSV</a>
+<a class="btn sm" href="{{ base }}/stock/export?format=xlsx&showroom={{ f_room | urlencode }}&q={{ q | urlencode }}">Excel</a>
+{% endblock %}
 {% block page %}
 <p class="muted-d lede">Cars available right now. This is the same list the WhatsApp bot answers from.</p>
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}

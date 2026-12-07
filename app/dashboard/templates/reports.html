@@ -1,0 +1,103 @@
+{% extends "shell.html" %}
+{% block title %}Reports · {{ shop }}{% endblock %}
+{% block crumbs %}<h1>Reports</h1>{% endblock %}
+{% block page %}
+{% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+
+<form method="get" action="{{ base }}/reports" class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:14px;">
+  <label class="field">
+    <span class="small muted-d">From</span>
+    <input type="date" name="date_from" value="{{ data.date_from }}" class="num">
+  </label>
+  <label class="field">
+    <span class="small muted-d">To</span>
+    <input type="date" name="date_to" value="{{ data.date_to }}" class="num">
+  </label>
+  <button type="submit" class="btn btn-primary">Apply</button>
+</form>
+
+{% macro export_bar(tbl, title) %}
+<header class="panel-h" style="display:flex;justify-content:space-between;align-items:center;">
+  <h2>{{ title }}</h2>
+  <div style="display:flex;gap:6px;">
+    <a class="btn sm" href="{{ base }}/reports/export?table={{ tbl }}&format=csv&date_from={{ data.date_from }}&date_to={{ data.date_to }}">CSV</a>
+    <a class="btn sm" href="{{ base }}/reports/export?table={{ tbl }}&format=xlsx&date_from={{ data.date_from }}&date_to={{ data.date_to }}">Excel</a>
+  </div>
+</header>
+{% endmacro %}
+
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px;">
+  <section class="panel">
+    {{ export_bar("leads_source_score", "Leads by source & score") }}
+    <table class="tbl"><thead><tr><th>Source</th><th>Score</th><th>Count</th></tr></thead><tbody>
+      {% for row in data.leads_source_score %}<tr><td>{{ row[0] }}</td><td>{{ row[1] }}</td><td class="num">{{ row[2] }}</td></tr>{% else %}<tr><td colspan="3" class="muted-d">No data</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  <section class="panel">
+    {{ export_bar("marketing_calls", "Marketing calls") }}
+    <table class="tbl"><thead><tr><th>Calls made</th><th>Connected</th><th>Connect rate %</th><th>Avg first call (min)</th></tr></thead><tbody>
+      {% for row in data.marketing_calls %}<tr><td class="num">{{ row[0] }}</td><td class="num">{{ row[1] }}</td><td class="num">{{ row[2] }}%</td><td class="num">{{ row[3] }}</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  <section class="panel">
+    {{ export_bar("conversion_funnel", "Conversion funnel") }}
+    <table class="tbl"><thead><tr><th>Stage</th><th>Count</th></tr></thead><tbody>
+      {% for row in data.conversion_funnel %}<tr><td>{{ row[0] }}</td><td class="num">{{ row[1] }}</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  <section class="panel">
+    {{ export_bar("auto_match_funnel", "Auto-match funnel") }}
+    <table class="tbl"><thead><tr><th>Step</th><th>Count</th></tr></thead><tbody>
+      {% for row in data.auto_match_funnel %}<tr><td>{{ row[0] }}</td><td class="num">{{ row[1] }}</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  <section class="panel">
+    {{ export_bar("sales_breakdown", "Sales by branch / executive / model") }}
+    <table class="tbl"><thead><tr><th>Branch</th><th>Executive</th><th>Model</th><th>Sold</th><th>Revenue</th></tr></thead><tbody>
+      {% for row in data.sales_breakdown %}<tr><td>{{ row[0] }}</td><td>{{ row[1] }}</td><td>{{ row[2] }}</td><td class="num">{{ row[3] }}</td><td class="num">₹{{ "{:,}".format(row[4]) }}</td></tr>{% else %}<tr><td colspan="5" class="muted-d">No sales</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+
+  <section class="panel">
+    {{ export_bar("lost_reasons", "Lost reasons") }}
+    <table class="tbl"><thead><tr><th>Reason</th><th>Count</th></tr></thead><tbody>
+      {% for row in data.lost_reasons %}<tr><td>{{ row[0] }}</td><td class="num">{{ row[1] }}</td></tr>{% else %}<tr><td colspan="2" class="muted-d">No lost leads</td></tr>{% endfor %}
+    </tbody></table>
+  </section>
+</div>
+
+<section class="panel" style="margin-top:14px;">
+  {{ export_bar("stock_aging", "Stock aging") }}
+  <table class="tbl"><thead><tr><th>Car ID</th><th>Branch</th><th>Car</th><th>Status</th><th>Price</th><th>Days in stock</th></tr></thead><tbody>
+    {% for row in data.stock_aging %}<tr><td class="num">{{ row[0] }}</td><td>{{ row[1] }}</td><td>{{ row[2] }}</td><td>{{ row[3] }}</td><td class="num">₹{{ "{:,}".format(row[4]) }}</td><td class="num">{{ row[5] }}d</td></tr>{% else %}<tr><td colspan="6" class="muted-d">No active yard stock</td></tr>{% endfor %}
+  </tbody></table>
+</section>
+
+{% if user.is_admin %}
+<section class="panel" style="margin-top:14px;">
+  <header class="panel-h"><h2>Export Audit Log</h2></header>
+  <table class="tbl">
+    <thead><tr><th>When</th><th>User</th><th>Role</th><th>Export</th><th>Format</th><th>Filters</th><th>Rows</th></tr></thead>
+    <tbody>
+      {% for a in data.audit_logs %}
+      <tr>
+        <td class="num">{{ a.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td>{{ a.username }}</td>
+        <td>{{ a.role }}</td>
+        <td>{{ a.what }}</td>
+        <td>{{ a.fmt }}</td>
+        <td class="small muted-d">{{ a.filters or "—" }}</td>
+        <td class="num">{{ a.row_count }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted-d">No exports recorded yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}

@@ -177,6 +177,7 @@ leads:
     end: "19:00"
     timezone: Asia/Kolkata
     days: [mon, tue, wed, thu, fri, sat]
+    holidays: []
 
 dashboard:
   password_secret: truechoice/dashboard_password
