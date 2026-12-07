@@ -201,3 +201,93 @@ def test_sidebar_counts_matches_python_groups_for_mixed_dataset(tmp_path: Path):
             assert actual == expected, f"Mismatch for {actor.role}: {actual} != {expected}"
     finally:
         repo.close()
+
+
+def test_save_rating_with_empty_lead_key_computes_automatically(tmp_path: Path):
+    import hashlib
+    import hmac
+
+    secret = "repo-ctor-secret"
+    repo = SQLiteRepository(tmp_path / "auto.sqlite3", lead_key_secret=secret)
+    try:
+        phone = "+919822233344"
+        repo.save_rating(Rating(CID, phone, NOW, temp="warm"))
+        saved = repo.get_rating(CID, phone)
+        expected = hmac.new(secret.encode(), phone.encode(), hashlib.sha256).hexdigest()[:16]
+        assert saved is not None and saved.lead_key == expected
+        by_key = repo.get_rating_by_key(CID, expected)
+        assert by_key is not None and by_key.phone == phone
+    finally:
+        repo.close()
+
+
+def test_webhook_lead_without_dashboard_service_has_lead_key_and_opens(tmp_path: Path, monkeypatch):
+    import hashlib
+    import hmac
+    import json
+    import httpx
+    import respx
+    from app.providers.llm import LLMResponse, ToolCall
+
+    secret = "wh-key-secret"
+    phone_id = "1414805245056988"
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", phone_id)
+    monkeypatch.setenv("SESSION_SECRET", secret)
+    monkeypatch.setenv("APP_SECRET", "meta-app-secret")
+    get_settings.cache_clear()
+
+    class _WhSecrets(_Secrets):
+        def get(self, name: str) -> str:
+            if "app_secret" in name:
+                return "meta-app-secret"
+            if "whatsapp" in name:
+                return "wa-token"
+            return super().get(name)
+
+    class _MockLLM:
+        def complete(self, *args, **kwargs):
+            return LLMResponse(text="Hello! Looking for Swift?", tool_calls=[])
+
+    repo = SQLiteRepository(tmp_path / "wh.sqlite3", lead_key_secret=secret)
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        rt = Runtime({CID: cfg}, repo, _WhSecrets(), FixedClock(NOW), llm=_MockLLM())
+        envelope = {
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "id": "waba-1",
+                "changes": [{
+                    "field": "messages",
+                    "value": {
+                        "metadata": {"phone_number_id": phone_id},
+                        "contacts": [{"wa_id": "919833344455", "profile": {"name": "Zara"}}],
+                        "messages": [{
+                            "from": "919833344455", "id": "wamid.wh.1",
+                            "timestamp": str(int(NOW.timestamp())),
+                            "type": "text", "text": {"body": "Swift undo?"},
+                        }],
+                    },
+                }],
+            }],
+        }
+        raw = json.dumps(envelope).encode()
+        sig = "sha256=" + hmac.new(b"meta-app-secret", raw, hashlib.sha256).hexdigest()
+
+        with respx.mock(assert_all_called=False) as graph:
+            graph.post(f"https://graph.facebook.com/v25.0/{phone_id}/messages").mock(
+                return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.wh"}]})
+            )
+            with TestClient(create_app(rt), follow_redirects=False) as client:
+                wh_res = client.post(f"/webhook/{CID}", content=raw, headers={"X-Hub-Signature-256": sig})
+                assert wh_res.status_code == 200
+
+                # Rating saved by webhook WITHOUT DashboardService ever being constructed
+                saved = repo.get_rating(CID, "+919833344455")
+                assert saved is not None and saved.lead_key != ""
+
+                # Opening /lead/{key} succeeds (200 OK)
+                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+                lead_page = client.get(f"/d/{CID}/lead/{saved.lead_key}")
+                assert lead_page.status_code == 200
+    finally:
+        repo.close()

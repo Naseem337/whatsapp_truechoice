@@ -42,7 +42,7 @@ def build_repository(settings: Settings) -> Repository:
         from app.storage.sqlite_repo import SQLiteRepository
 
         settings.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
-        return SQLiteRepository(settings.sqlite_path)
+        return SQLiteRepository(settings.sqlite_path, lead_key_secret=settings.session_secret)
     raise NotImplementedError("DynamoDB storage arrives in step 11")
 
 

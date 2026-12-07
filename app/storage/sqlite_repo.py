@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import re
@@ -272,11 +274,25 @@ def _read_dt(value: str | None) -> datetime | None:
 class SQLiteRepository:
     """Tenant-scoped SQLite storage with atomic alert, counter and dedupe writes."""
 
-    def __init__(self, database: str | Path, *, on_event: EventCallback | None = None) -> None:
+    def __init__(
+        self,
+        database: str | Path,
+        *,
+        on_event: EventCallback | None = None,
+        lead_key_secret: str | None = None,
+        lead_key_fn: Callable[[str], str] | None = None,
+    ) -> None:
         self._database = str(database)
         self._lock = RLock()
         self._on_event: EventCallback | None = on_event
-        self._lead_key_fn: Callable[[str], str] | None = None
+        if lead_key_fn is not None:
+            self._lead_key_fn: Callable[[str], str] | None = lead_key_fn
+        elif lead_key_secret is not None:
+            self._lead_key_fn = lambda phone: hmac.new(
+                lead_key_secret.encode(), phone.encode(), hashlib.sha256
+            ).hexdigest()[:16]
+        else:
+            self._lead_key_fn = None
         self._connection = sqlite3.connect(self._database, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA busy_timeout = 5000")
@@ -1621,8 +1637,16 @@ class SQLiteRepository:
         return updated
 
     def save_rating(self, rating: Rating) -> None:
-        if not rating.lead_key and self._lead_key_fn is not None:
-            rating.lead_key = self._lead_key_fn(rating.phone)
+        if not rating.lead_key:
+            if self._lead_key_fn is not None:
+                rating.lead_key = self._lead_key_fn(rating.phone)
+            else:
+                from app.settings import get_settings
+
+                secret = get_settings().session_secret
+                rating.lead_key = hmac.new(
+                    secret.encode(), rating.phone.encode(), hashlib.sha256
+                ).hexdigest()[:16]
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
