@@ -1,7 +1,7 @@
 {% extends "shell.html" %}
 {% from "_icons.html" import icon %}
 {% from "_cards.html" import status with context %}
-{% set is_admin = user.role == "admin" %}
+{% set is_admin = user.is_admin %}
 {% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
 {% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}
 {% block actions %}<a class="btn" href="{{ base }}/leads?tab=hot">{{ icon("list") }}All leads</a><a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}New lead</a>{% if is_admin %}<a class="btn" href="{{ base }}/team">{{ icon("users") }}Team</a>{% endif %}{% endblock %}
@@ -63,27 +63,50 @@
             {% if c.forward_type %}<span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span>{% endif %}
           </b>
           <small>{{ c.interest or c.reason or "New lead" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</small>
-          <small>{% if c.forwarded_by_name %}Forwarded by {{ c.forwarded_by_name }}{% elif c.assigned_name %}Assigned to {{ c.assigned_name }}{% endif %}{% if c.forward_note %} · Remark: {{ c.forward_note }}{% endif %}</small>
+          <small>{% if c.forwarded_by_name %}Forwarded by {{ c.forwarded_by_name }}{% elif c.assigned_name %}Assigned to {{ c.assigned_name }}{% endif %}{% if c.accepted_by_name %} · Accepted by {{ c.accepted_by_name }}{% endif %}{% if c.forward_note %} · Remark: {{ c.forward_note }}{% endif %}</small>
         </span>
       </a>
-      {% if data.assignees %}
-      <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" style="display:flex;align-items:center;gap:8px;">
-        <input type="hidden" name="back" value="{{ base }}/">
-        <select name="assigned_to" required aria-label="Assign {{ c.name }} to sales executive" style="width:auto;min-width:170px;">
-          <option value="">Assign to executive…</option>
-          {% for u in data.assignees %}
-          <option value="{{ u.username }}"{% if c.assigned_to == u.username %} selected{% endif %}>{{ u.name }}{% if u.showroom %} ({{ u.showroom }}){% endif %}</option>
-          {% endfor %}
-        </select>
-        <button class="btn primary sm" type="submit">Assign</button>
-      </form>
-      {% endif %}
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        {% if not c.accepted_by %}
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/accept" style="display:inline;">
+          <input type="hidden" name="back" value="{{ base }}/">
+          <button class="btn sm" type="submit">Accept ownership</button>
+        </form>
+        {% endif %}
+        {% if data.assignees %}
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" style="display:flex;align-items:center;gap:8px;">
+          <input type="hidden" name="back" value="{{ base }}/">
+          <select name="assigned_to" required aria-label="Assign {{ c.name }} to sales executive" style="width:auto;min-width:170px;">
+            <option value="">Assign to executive…</option>
+            {% for u in data.assignees %}
+            <option value="{{ u.username }}"{% if c.assigned_to == u.username %} selected{% endif %}>{{ u.name }}{% if u.showroom %} ({{ u.showroom }}){% endif %}</option>
+            {% endfor %}
+          </select>
+          <button class="btn primary sm" type="submit">Assign</button>
+        </form>
+        {% endif %}
+      </div>
     </li>
     {% endfor %}
   </ul>
   {% else %}
   <div class="empty slim"><div class="t">No pending forwarded leads</div><div class="s">Leads forwarded by Marketing or CRM managers will appear here for you to assign to Sales Executives.</div></div>
   {% endif %}
+</section>
+{% endif %}
+
+{% if data.sla_alerts %}
+<section class="panel" style="margin-bottom: 16px;">
+  <header class="panel-h"><h2>SLA Alerts</h2><span class="tag warn">{{ data.sla_count }} overdue</span></header>
+  <ul class="rows">
+    {% for c in data.sla_alerts %}
+    <li><a class="row" href="{{ base }}/lead/{{ c.key }}">
+      <span class="avatar" style="--h: {{ c.name | hue }}">{{ c.name | initials }}</span>
+      <span class="row-t"><b>{{ c.name }}</b><small>{{ c.interest or c.reason or "New lead" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</small></span>
+      <span class="row-r"><span class="tag warn">{{ c.sla_breach }}</span>{{ status(c) }}</span>
+    </a></li>
+    {% endfor %}
+  </ul>
 </section>
 {% endif %}
 

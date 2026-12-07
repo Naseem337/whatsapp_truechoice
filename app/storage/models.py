@@ -290,9 +290,14 @@ class Rating:
     forwarded_by: str | None = None
     forward_note: str = ""
     forward_type: str = ""  # converted | office_visit | follow_up
+    accepted_by: str | None = None
+    accepted_at: datetime | None = None
 
 
-SALES_STAGES: tuple[str, ...] = ("new", "contacted", "follow_up", "visit_booked", "sold", "lost")
+SALES_STAGES: tuple[str, ...] = (
+    "new", "contacted", "follow_up", "waiting_for_stock", "converted",
+    "assigned", "test_drive", "negotiation", "visit_booked", "sold", "lost", "nurture",
+)
 CLOSED_STAGES: frozenset[str] = frozenset({"sold", "lost"})
 
 
@@ -424,6 +429,30 @@ class AlertLog:
     batch_id: str | None = None  # all cars sent in one template share a batch id
     wa_message_id: str | None = None
     reason: str | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass
+class YardCar:
+    """A used car added or updated directly by branch executives in yard stock."""
+
+    client_id: str
+    car_id: str
+    branch: str
+    make: str
+    model: str
+    year: int
+    fuel: str
+    price: int
+    added_by: str
+    added_at: datetime
+    variant: str = ""
+    transmission: str = ""
+    km_driven: int = 0
+    color: str = ""
+    owners: int = 1
+    body_type: str = ""
+    status: str = "available"  # available | reserved | sold
     updated_at: datetime | None = None
 
 

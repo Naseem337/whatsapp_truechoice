@@ -61,6 +61,7 @@
         <div><dt>AI</dt><dd>{% if c.paused %}<span class="tag warn">Paused</span>{% else %}On{% endif %}</dd></div>
         <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
         <div><dt>Assigned to</dt><dd>{{ c.assigned_name or "Unassigned" }}</dd></div>
+        {% if c.accepted_by %}<div><dt>Ownership</dt><dd>{{ c.accepted_by_name or c.accepted_by }}{% if c.accepted_at %} · {{ c.accepted_at | day }}{% endif %}</dd></div>{% endif %}
         {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by_name or c.forwarded_by }}</dd></div>{% endif %}
         {% if c.forward_type %}<div><dt>Forward status</dt><dd><span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span></dd></div>{% endif %}
         {% if c.forward_note %}<div><dt>Marketing remark</dt><dd>{{ c.forward_note }}</dd></div>{% endif %}
@@ -69,10 +70,11 @@
       </dl>
     </section>
 
+    {% if user.is_admin or user.department == "marketing" or user.has_capability("assign") %}
     <section class="panel">
       <header class="panel-h"><h2>{% if user.is_admin or user.has_capability("assign") %}Forward &amp; Assign{% else %}Report to Sales Manager{% endif %}</h2><span class="tag">{{ "Auto-assign ON" if auto_assign else "Manual" }}</span></header>
       <div class="form pad">
-        {% if user.is_admin or user.department == "marketing" or not user.has_capability("assign") %}
+        {% if user.is_admin or user.department == "marketing" %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/forward" class="form" style="gap:8px;">
           <label class="field"><span class="lbl">Call outcome for Sales Manager</span>
             <select name="forward_type">
@@ -99,6 +101,11 @@
         </form>
         {% endif %}
         {% if user.is_admin or user.has_capability("assign") %}
+        {% if not c.accepted_by %}
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/accept" class="form" style="gap:8px;">
+          <button class="btn sm" type="submit">Accept ownership</button>
+        </form>
+        {% endif %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" class="form" style="gap:8px;{% if user.is_admin or user.department == 'marketing' %}border-top:1px solid var(--border);padding-top:12px;{% endif %}">
           <label class="field"><span class="lbl">Assign to sales executive</span>
             <select name="assigned_to">
@@ -113,10 +120,12 @@
         {% endif %}
       </div>
     </section>
+    {% endif %}
 
     <section class="panel">
       <header class="panel-h"><h2>After the call</h2></header>
       <form method="post" action="{{ base }}/lead/{{ c.key }}/update" class="form pad">
+        {% if user.role != "sales_executive" %}
         <fieldset>
           <legend>How interested are they?</legend>
           <div class="seg">
@@ -125,6 +134,7 @@
             {% endfor %}
           </div>
         </fieldset>
+        {% endif %}
         <label class="field"><span class="lbl">Stage</span>
           <select name="stage">{% for s in stages %}<option value="{{ s }}"{% if s == c.stage %} selected{% endif %}>{{ stage_labels[s] }}</option>{% endfor %}</select>
         </label>

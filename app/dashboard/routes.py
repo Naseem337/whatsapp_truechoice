@@ -225,8 +225,9 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
         return _page(request, "login.html", client_id, error="Wrong name or PIN.")
     _throttle.ok(key)
     response = RedirectResponse(f"/d/{client_id}/", status_code=303)
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(COOKIE, sessions.make(client_id, username), max_age=30 * 86400, httponly=True,
-                        samesite="lax", secure=request.url.scheme == "https", path=f"/d/{client_id}")
+                        samesite="lax", secure=secure, path=f"/d/{client_id}")
     return response
 
 
@@ -465,6 +466,23 @@ def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""
     return _back(client_id, key, "Forwarded to Sales Manager for manual assignment.")
 
 
+@router.post("/lead/{key}/accept")
+def lead_accept(request: Request, client_id: str, key: str, back: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        service.accept_ownership(user, key)
+    except DashboardError as exc:
+        if back.startswith(f"/d/{client_id}/"):
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(str(exc))}", status_code=303)
+        return _back(client_id, key, str(exc))
+    note = f"Ownership accepted by {user.name}."
+    if back.startswith(f"/d/{client_id}/"):
+        return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(note)}", status_code=303)
+    return _back(client_id, key, note)
+
+
 @router.post("/lead/{key}/assign")
 def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form(""), back: str = Form("")):
     service, user = _current(request, client_id)
@@ -574,7 +592,7 @@ def new_lead(request: Request, client_id: str, name: str = Form(""), phone: str 
 
 
 @router.get("/stock", response_class=HTMLResponse)
-def stock(request: Request, client_id: str, showroom: str = "", q: str = "", page: int = 1):
+def stock(request: Request, client_id: str, showroom: str = "", q: str = "", page: int = 1, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
@@ -585,17 +603,74 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
         error = None
     except Exception:  # the stock source is down: say so instead of a blank page
         cars, error = [], "The stock list is not available right now. Please try again in a minute."
-    rooms = sorted({c.location for c in cars if c.location})
+    yard_cars = service.list_yard_cars_for_user(user)
+    if showroom:
+        yard_cars = [yc for yc in yard_cars if yc.branch == showroom]
+    needle = q.strip().lower()
+    if needle:
+        yard_cars = [
+            yc for yc in yard_cars
+            if needle in f"{yc.year} {yc.make} {yc.model} {yc.variant} {yc.color} {yc.fuel} {yc.branch}".lower()
+        ]
+    yard_rows = [
+        (yc, service.count_matching_requirements(yc.make, yc.model, yc.year, yc.fuel, yc.price))
+        for yc in yard_cars
+    ]
+    rooms = sorted({c.location for c in cars if c.location} | {yc.branch for yc in yard_cars if yc.branch})
     if showroom:
         cars = [c for c in cars if c.location == showroom]
-    needle = q.strip().lower()
     if needle:
         cars = [c for c in cars if needle in f"{c.title} {c.color} {c.fuel} {c.location}".lower()]
     cars.sort(key=lambda c: (c.listed_on is None, c.listed_on), reverse=True)
     pages = max(1, -(-len(cars) // PAGE_SIZE))
     page = min(max(page, 1), pages)
-    return _page(request, "stock.html", client_id, user=user, active="stock", cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
-                 total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error)
+    return _page(
+        request, "stock.html", client_id, user=user, active="stock",
+        cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
+        yard_rows=yard_rows, can_manage_stock=service.can_manage_stock(user),
+        all_rooms=service.filters(user), msg=msg,
+        total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error,
+    )
+
+
+@router.post("/stock/add")
+def stock_add(
+    request: Request, client_id: str,
+    branch: str = Form(""), make: str = Form(""), model: str = Form(""), variant: str = Form(""),
+    year: int = Form(2020), fuel: str = Form("petrol"), transmission: str = Form(""),
+    km_driven: int = Form(0), color: str = Form(""), owners: int = Form(1),
+    price: int = Form(0), body_type: str = Form(""),
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        car, matched = service.add_yard_car(
+            user, branch=branch, make=make, model=model, variant=variant,
+            year=year, fuel=fuel, transmission=transmission, km_driven=km_driven,
+            color=color, owners=owners, price=price, body_type=body_type,
+        )
+    except DashboardError as exc:
+        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
+    note = f"Added {car.year} {car.make} {car.model} ({car.branch})."
+    if matched:
+        note += f" {matched} waiting customer{'s' if matched != 1 else ''} match this car."
+    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
+
+
+@router.post("/stock/{car_id}/update")
+def stock_update(request: Request, client_id: str, car_id: str, price: int = Form(0), status: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        car, matched = service.update_yard_car(user, car_id, price=price or None, status=status)
+    except DashboardError as exc:
+        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
+    note = f"Updated {car.make} {car.model} ({car.status})."
+    if matched:
+        note += f" {matched} waiting customer{'s' if matched != 1 else ''} match this car."
+    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
 
 
 # --------------------------------------------------------------------------- WhatsApp Coexistence Inbox
@@ -732,7 +807,9 @@ def api_list_templates(request: Request, client_id: str, refresh: int = 0):
 
 @router.post("/api/conversations/{key}/templates")
 async def api_send_template(request: Request, client_id: str, key: str):
-    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    inbox, user, _, _ = _api_auth(
+        request, client_id, require_csrf=True, sections=("inbox", "whatsapp"), capability="whatsapp_reply",
+    )
     payload = await _json_body(request)
     params = payload.get("body_params") or []
     if not isinstance(params, list):
@@ -761,7 +838,9 @@ async def api_upload_attachment(
     caption: str = Form(""),
     voice: str = Form("0"),
 ):
-    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    inbox, user, _, _ = _api_auth(
+        request, client_id, require_csrf=True, sections=("inbox", "whatsapp"), capability="whatsapp_reply",
+    )
     data = await file.read()
     try:
         sent = inbox.send_attachment(
@@ -781,7 +860,9 @@ async def api_upload_attachment(
 
 @router.post("/api/conversations/{key}/retry/{message_id}")
 def api_retry_message(request: Request, client_id: str, key: str, message_id: str):
-    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=True)
+    inbox, user, _, _ = _api_auth(
+        request, client_id, require_csrf=True, sections=("inbox", "whatsapp"), capability="whatsapp_reply",
+    )
     try:
         sent = inbox.retry_message(user, key, message_id)
     except WindowClosedError as exc:

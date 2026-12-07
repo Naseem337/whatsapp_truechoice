@@ -21,14 +21,26 @@ from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
 from app.leads.rating import auto_assign_rating
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
-                                TEMPERATURES, LeadActivity, Message, Rating, StaffUser)
+                                TEMPERATURES, LeadActivity, Message, Rating, StaffUser, YardCar, new_id)
 from app.storage.repository import Repository
 
 TABS = ("hot", "warm", "cold", "forwarded", "followups", "closed")
 FORWARD_TYPES = ("converted", "office_visit", "follow_up")
 FORWARD_LABELS = {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}
-STAGE_LABELS = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked",
-                "sold": "Sold", "lost": "Lost"}
+STAGE_LABELS = {
+    "new": "New",
+    "contacted": "Contacted",
+    "follow_up": "Follow-up",
+    "waiting_for_stock": "Waiting for Stock",
+    "converted": "Converted to Sales",
+    "assigned": "Assigned to Executive",
+    "test_drive": "Test Drive",
+    "negotiation": "Negotiation",
+    "visit_booked": "Visit booked",
+    "sold": "Sold",
+    "lost": "Lost",
+    "nurture": "Nurture",
+}
 CONVERSATION_MESSAGES = 30
 
 
@@ -56,6 +68,10 @@ class Card:
     forwarded_by_name: str = ""
     forward_note: str = ""
     forward_type: str = ""
+    accepted_by: str | None = None
+    accepted_by_name: str = ""
+    accepted_at: datetime | None = None
+    sla_breach: str = ""
 
 
 @dataclass
@@ -102,7 +118,31 @@ class DashboardService:
 
     @staticmethod
     def _visible(user: StaffUser, r: Rating) -> bool:
-        return True  # shared leads
+        if user.role == "sales_executive":
+            return r.assigned_to == user.username
+        if user.role == "branch_manager":
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            return not r.showroom or r.showroom in branches or r.assigned_to == user.username
+        return True  # admin, marketing_manager, crm, sales_manager, legacy salesman
+
+    @staticmethod
+    def _sla_breach(r: Rating, now: datetime) -> str:
+        if r.stage in CLOSED_STAGES:
+            return ""
+        if r.forwarded_at and not r.assigned_to and now - r.forwarded_at > timedelta(hours=4):
+            return "Unassigned > 4h"
+        if not r.last_call_at:
+            age = now - r.created_at
+            if r.temp == "hot":
+                if age > timedelta(hours=1):
+                    return "HOT > 1h (Boss alert)"
+                if age > timedelta(minutes=15):
+                    return "HOT > 15m"
+            elif r.temp == "warm" and age > timedelta(hours=2):
+                return "WARM > 2h"
+            elif r.temp == "cold" and age > timedelta(hours=24):
+                return "COLD > 24h"
+        return ""
 
     # ------------------------------------------------------------------ lists
 
@@ -149,6 +189,8 @@ class DashboardService:
             staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
         assigned_name = staff_names.get(r.assigned_to, r.assigned_to or "") if r.assigned_to else ""
         forwarded_by_name = staff_names.get(r.forwarded_by, r.forwarded_by or "") if r.forwarded_by else ""
+        accepted_by_name = staff_names.get(r.accepted_by, r.accepted_by or "") if r.accepted_by else ""
+        sla_breach = self._sla_breach(r, self.clock.now())
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
@@ -156,7 +198,9 @@ class DashboardService:
                     assigned_to=r.assigned_to, assigned_name=assigned_name,
                     forwarded_at=r.forwarded_at, forwarded_by=r.forwarded_by,
                     forwarded_by_name=forwarded_by_name, forward_note=r.forward_note,
-                    forward_type=r.forward_type)
+                    forward_type=r.forward_type, accepted_by=r.accepted_by,
+                    accepted_by_name=accepted_by_name, accepted_at=r.accepted_at,
+                    sla_breach=sla_breach)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
         if not ratings:
@@ -291,10 +335,14 @@ class DashboardService:
             if r not in urgent:
                 urgent.append(r)
         can_assign = user.is_admin or user.has_capability("assign")
+        now = self.clock.now()
+        sla_ratings = [r for r in open_ if self._sla_breach(r, now)]
         data: dict = {
             "counts": counts,
             "attention": self._cards_bulk(user, urgent[:6], today),
             "forwarded": self._cards_bulk(user, groups["forwarded"][:25], today),
+            "sla_alerts": self._cards_bulk(user, sla_ratings[:10], today),
+            "sla_count": len(sla_ratings),
             "can_assign": can_assign,
             "assignees": self.assignable_staff() if can_assign else [],
         }
@@ -509,6 +557,8 @@ class DashboardService:
         return staff.name if staff else username
 
     def _owned(self, user: StaffUser, key: str) -> Rating:
+        if not (user.has_section("leads") or user.has_section("calls")):
+            raise DashboardError("You do not have permission to access leads.")
         r = self._rating_for(key)
         if not r:
             raise DashboardError("Lead not found.")
@@ -541,6 +591,8 @@ class DashboardService:
         r = self._owned(user, key)
         now, notes = self.clock.now(), []
         if temp and temp != r.temp:
+            if user.role == "sales_executive":
+                raise DashboardError("Sales Executives cannot change lead temperature.")
             if temp not in TEMPERATURES:
                 raise DashboardError("Unknown rating.")
             notes.append(("rating", f"{r.temp.title()} → {temp.title()}"))
@@ -583,6 +635,21 @@ class DashboardService:
         staff.sort(key=lambda u: (0 if u.role in ("sales_executive", "salesman") else 1, u.name))
         return staff
 
+    def accept_ownership(self, user: StaffUser, key: str) -> None:
+        if not user.is_admin and not user.has_capability("assign"):
+            raise DashboardError("Only Sales Manager or Branch Manager can accept ownership.")
+        r = self._owned(user, key)
+        now = self.clock.now()
+        r.accepted_by = user.username
+        r.accepted_at = now
+        if r.stage in ("new", "contacted", "visit_booked"):
+            old_stage = r.stage
+            r.stage = "converted"
+            self._log(r, user, "stage", f"{STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS['converted']}")
+        r.updated_at = now
+        self.repo.save_rating(r)
+        self._log(r, user, "assign", f"Ownership accepted by {user.name}")
+
     def assign_lead(self, user: StaffUser, key: str, target_username: str | None) -> StaffUser | None:
         if not user.is_admin and not user.has_capability("assign"):
             raise DashboardError("Only Sales Manager or Admin can assign leads to executives.")
@@ -599,6 +666,13 @@ class DashboardService:
         if not target or not target.active:
             raise DashboardError("Selected staff member was not found or is inactive.")
         r.assigned_to = target.username
+        if not r.accepted_by:
+            r.accepted_by = user.username
+            r.accepted_at = now
+        if target.role in ("sales_executive", "salesman") and r.stage in ("new", "contacted", "converted", "visit_booked"):
+            old_stage = r.stage
+            r.stage = "assigned"
+            self._log(r, user, "stage", f"{STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS['assigned']}")
         r.updated_at = now
         self.repo.save_rating(r)
         self._log(r, user, "assign", f"Assigned to {target.name} by {user.name}")
@@ -648,6 +722,113 @@ class DashboardService:
         r.updated_at = now
         self.repo.save_rating(r)
         return None
+
+    @staticmethod
+    def can_manage_stock(user: StaffUser) -> bool:
+        return user.is_admin or user.role in ("sales_executive", "branch_manager", "sales_manager", "salesman")
+
+    def count_matching_requirements(self, make: str, model: str, year: int, fuel: str, price: int) -> int:
+        reqs = self.repo.list_requirements(self.cid, "active")
+        mk, md, fl = make.strip().lower(), model.strip().lower(), fuel.strip().lower()
+        hits = 0
+        for req in reqs:
+            if req.budget_max and price > int(req.budget_max * 1.1):
+                continue
+            if req.min_year and year < req.min_year:
+                continue
+            if req.fuel and fl and req.fuel.strip().lower() != fl:
+                continue
+            if req.make and mk and req.make.strip().lower() not in mk and mk not in req.make.strip().lower():
+                continue
+            if req.model and md and req.model.strip().lower() not in md and md not in req.model.strip().lower():
+                continue
+            hits += 1
+        return hits
+
+    def list_yard_cars_for_user(self, user: StaffUser) -> list[YardCar]:
+        fn = getattr(self.repo, "list_yard_cars", None)
+        if not fn:
+            return []
+        branch = None
+        if user.role in ("sales_executive", "branch_manager") and user.showroom:
+            branch = user.showroom
+        return fn(self.cid, branch=branch)
+
+    def add_yard_car(
+        self,
+        user: StaffUser,
+        *,
+        branch: str,
+        make: str,
+        model: str,
+        variant: str = "",
+        year: int,
+        fuel: str,
+        transmission: str = "",
+        km_driven: int = 0,
+        color: str = "",
+        owners: int = 1,
+        price: int,
+        body_type: str = "",
+    ) -> tuple[YardCar, int]:
+        if not self.can_manage_stock(user):
+            raise DashboardError("You do not have permission to add yard cars.")
+        save_fn = getattr(self.repo, "save_yard_car", None)
+        if not save_fn:
+            raise DashboardError("Yard stock storage is not configured.")
+        clean_branch = branch.strip() or (user.showroom or "")
+        clean_make, clean_model = make.strip(), model.strip()
+        if not clean_branch or not clean_make or not clean_model or price <= 0 or year < 1990:
+            raise DashboardError("Please fill branch, make, model, valid year, and price.")
+        now = self.clock.now()
+        car = YardCar(
+            client_id=self.cid,
+            car_id=f"YD-{new_id()[:6].upper()}",
+            branch=clean_branch,
+            make=clean_make,
+            model=clean_model,
+            variant=variant.strip(),
+            year=year,
+            fuel=fuel.strip() or "petrol",
+            transmission=transmission.strip(),
+            km_driven=max(0, km_driven),
+            color=color.strip(),
+            owners=max(1, owners),
+            price=price,
+            body_type=body_type.strip(),
+            status="available",
+            added_by=user.username,
+            added_at=now,
+            updated_at=now,
+        )
+        save_fn(car)
+        matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
+        return car, matched
+
+    def update_yard_car(self, user: StaffUser, car_id: str, *, price: int | None = None,
+                        status: str = "") -> tuple[YardCar, int]:
+        if not self.can_manage_stock(user):
+            raise DashboardError("You do not have permission to update yard cars.")
+        get_fn = getattr(self.repo, "get_yard_car", None)
+        save_fn = getattr(self.repo, "save_yard_car", None)
+        if not get_fn or not save_fn:
+            raise DashboardError("Yard stock storage is not configured.")
+        car = get_fn(self.cid, car_id)
+        if not car:
+            raise DashboardError("Car not found.")
+        price_dropped = False
+        if price is not None and price > 0 and price != car.price:
+            price_dropped = price < car.price
+            car.price = price
+        clean_status = status.strip().lower()
+        if clean_status in ("available", "reserved", "sold"):
+            car.status = clean_status
+        car.updated_at = self.clock.now()
+        save_fn(car)
+        matched = 0
+        if car.status == "available" and (price_dropped or clean_status == "available"):
+            matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
+        return car, matched
 
     @staticmethod
     def _follow_up(value: str) -> datetime | None:

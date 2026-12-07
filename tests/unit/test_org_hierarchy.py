@@ -319,3 +319,73 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             assert "Anil (Branch Manager)" in team_page
     finally:
         repo.close()
+
+
+def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkeypatch):
+    from datetime import timedelta
+    from app.storage.models import Requirement
+
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "crm-spec-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "spec.sqlite3")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "crm-spec-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+
+        # Create Sales Manager and two Sales Executives
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "se1", "Anil", "2222", "Cochin", role="sales_executive")
+        svc.add_salesman(boss, "se2", "Binu", "3333", "Pattambi", role="sales_executive")
+
+        # Two leads: p1 assigned to se1, p2 unassigned & uncalled for >2h (SLA breach)
+        p1, p2 = "+919800011111", "+919800022222"
+        repo.save_rating(Rating(CID, p1, NOW - timedelta(minutes=30), temp="hot", reason="Creta SX", showroom="Cochin", assigned_to="se1"))
+        repo.save_rating(Rating(CID, p2, NOW - timedelta(hours=2), temp="hot", reason="Seltos HTX", showroom="Pattambi"))
+        repo.create_requirement(Requirement(
+            CID, p2, NOW, NOW + timedelta(days=90),
+            budget_max=1200000, min_year=2020, make="Hyundai", model="Creta", fuel="diesel",
+        ))
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            # 1. Sales Executive se1 sees ONLY p1 (not p2) and cannot change temperature
+            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+            se_hot = client.get(f"/d/{CID}/leads?tab=hot").text
+            assert "Creta SX" in se_hot
+            assert "Seltos HTX" not in se_hot
+
+            k1 = svc.key(p1)
+            se_lead_html = client.get(f"/d/{CID}/lead/{k1}").text
+            assert 'name="temp"' not in se_lead_html
+            client.post(f"/d/{CID}/lead/{k1}/update", data={"temp": "cold", "stage": "test_drive", "comment": "Test drive booked"})
+            assert repo.get_rating(CID, p1).temp == "hot"  # unchanged
+
+            # 2. Sales Executive adds yard car & drops price -> matches active requirement for Creta
+            add_car = client.post(f"/d/{CID}/stock/add", data={
+                "branch": "Cochin", "make": "Hyundai", "model": "Creta", "variant": "SX",
+                "year": 2021, "fuel": "diesel", "transmission": "manual", "price": 1150000,
+            })
+            assert add_car.status_code == 303
+            assert "1+waiting+customer" in add_car.headers["location"] or "1%20waiting%20customer" in add_car.headers["location"]
+
+            cars = repo.list_yard_cars(CID, branch="Cochin")
+            assert len(cars) == 1
+            upd = client.post(f"/d/{CID}/stock/{cars[0].car_id}/update", data={"price": 1100000, "status": "available"})
+            assert upd.status_code == 303
+            assert repo.get_yard_car(CID, cars[0].car_id).price == 1100000
+
+            # 3. Sales Manager accepts ownership on p2 and sees SLA alerts on My Day
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            sm_home = client.get(f"/d/{CID}/").text
+            assert "SLA Alerts" in sm_home
+            assert "Boss alert" in sm_home
+
+            k2 = svc.key(p2)
+            assert client.post(f"/d/{CID}/lead/{k2}/accept", data={"back": f"/d/{CID}/"}).status_code == 303
+            r2 = repo.get_rating(CID, p2)
+            assert r2.accepted_by == "sm1" and r2.accepted_at is not None
+    finally:
+        repo.close()

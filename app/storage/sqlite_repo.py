@@ -33,6 +33,7 @@ from app.storage.models import (
     Requirement,
     RequirementStatus,
     StaffUser,
+    YardCar,
 )
 from app.storage.repository import NotFound
 
@@ -232,6 +233,27 @@ CREATE TABLE IF NOT EXISTS client_settings (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (client_id, key)
 );
+CREATE TABLE IF NOT EXISTS yard_cars (
+    client_id TEXT NOT NULL,
+    car_id TEXT NOT NULL,
+    branch TEXT NOT NULL,
+    make TEXT NOT NULL,
+    model TEXT NOT NULL,
+    variant TEXT NOT NULL DEFAULT '',
+    year INTEGER NOT NULL,
+    fuel TEXT NOT NULL,
+    transmission TEXT NOT NULL DEFAULT '',
+    km_driven INTEGER NOT NULL DEFAULT 0,
+    color TEXT NOT NULL DEFAULT '',
+    owners INTEGER NOT NULL DEFAULT 1,
+    price INTEGER NOT NULL,
+    body_type TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'available',
+    added_by TEXT NOT NULL,
+    added_at TEXT NOT NULL,
+    updated_at TEXT,
+    PRIMARY KEY (client_id, car_id)
+);
 """
 
 
@@ -298,7 +320,8 @@ class SQLiteRepository:
                           ("follow_up_at", "TEXT"), ("last_call_at", "TEXT"),
                           ("forwarded_at", "TEXT"), ("forwarded_by", "TEXT"),
                           ("forward_note", "TEXT NOT NULL DEFAULT ''"),
-                          ("forward_type", "TEXT NOT NULL DEFAULT ''")):
+                          ("forward_type", "TEXT NOT NULL DEFAULT ''"),
+                          ("accepted_by", "TEXT"), ("accepted_at", "TEXT")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
         self._connection.commit()
@@ -1532,6 +1555,8 @@ class SQLiteRepository:
             forwarded_by=row["forwarded_by"] if "forwarded_by" in keys else None,
             forward_note=row["forward_note"] if "forward_note" in keys and row["forward_note"] else "",
             forward_type=row["forward_type"] if "forward_type" in keys and row["forward_type"] else "",
+            accepted_by=row["accepted_by"] if "accepted_by" in keys else None,
+            accepted_at=_read_dt(row["accepted_at"]) if "accepted_at" in keys else None,
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
@@ -1542,20 +1567,65 @@ class SQLiteRepository:
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
-                                    forwarded_at, forwarded_by, forward_note, forward_type)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    forwarded_at, forwarded_by, forward_note, forward_type,
+                                    accepted_by, accepted_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
               assigned_to=excluded.assigned_to, stage=excluded.stage, follow_up_at=excluded.follow_up_at,
               last_call_at=excluded.last_call_at, forwarded_at=excluded.forwarded_at,
               forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note,
-              forward_type=excluded.forward_type""",
+              forward_type=excluded.forward_type, accepted_by=excluded.accepted_by,
+              accepted_at=excluded.accepted_at""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
              rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
-             _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type),
+             _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type,
+             rating.accepted_by, _dt(rating.accepted_at)),
         )
+
+    def save_yard_car(self, car: YardCar) -> None:
+        self._execute(
+            """INSERT INTO yard_cars (
+                client_id, car_id, branch, make, model, variant, year, fuel,
+                transmission, km_driven, color, owners, price, body_type, status,
+                added_by, added_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (client_id, car_id) DO UPDATE SET
+              branch=excluded.branch, make=excluded.make, model=excluded.model,
+              variant=excluded.variant, year=excluded.year, fuel=excluded.fuel,
+              transmission=excluded.transmission, km_driven=excluded.km_driven,
+              color=excluded.color, owners=excluded.owners, price=excluded.price,
+              body_type=excluded.body_type, status=excluded.status, updated_at=excluded.updated_at""",
+            (car.client_id, car.car_id, car.branch, car.make, car.model, car.variant,
+             car.year, car.fuel, car.transmission, car.km_driven, car.color, car.owners,
+             car.price, car.body_type, car.status, car.added_by, _dt(car.added_at), _dt(car.updated_at)),
+        )
+
+    @staticmethod
+    def _yard_car(row: sqlite3.Row) -> YardCar:
+        return YardCar(
+            client_id=row["client_id"], car_id=row["car_id"], branch=row["branch"],
+            make=row["make"], model=row["model"], variant=row["variant"],
+            year=row["year"], fuel=row["fuel"], transmission=row["transmission"],
+            km_driven=row["km_driven"], color=row["color"], owners=row["owners"],
+            price=row["price"], body_type=row["body_type"], status=row["status"],
+            added_by=row["added_by"], added_at=_read_dt(row["added_at"]),
+            updated_at=_read_dt(row["updated_at"]),
+        )
+
+    def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None:
+        row = self._one("SELECT * FROM yard_cars WHERE client_id=? AND car_id=?", (client_id, car_id))
+        return self._yard_car(row) if row else None
+
+    def list_yard_cars(self, client_id: str, branch: str | None = None) -> list[YardCar]:
+        sql, vals = "SELECT * FROM yard_cars WHERE client_id=?", [client_id]
+        if branch:
+            sql, vals = sql + " AND branch=?", vals + [branch]
+        with self._lock:
+            rows = self._connection.execute(sql + " ORDER BY added_at DESC", tuple(vals)).fetchall()
+        return [self._yard_car(r) for r in rows]
 
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
         sql, values = "SELECT * FROM ratings WHERE client_id=?", [client_id]
