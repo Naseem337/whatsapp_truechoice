@@ -12,7 +12,7 @@ from app.dashboard.service import DashboardService
 from app.main import create_app
 from app.runtime import Runtime
 from app.settings import SecretNotFound, get_settings
-from app.storage.models import Rating, StaffUser
+from app.storage.models import Rating, Requirement, StaffUser
 from app.storage.sqlite_repo import SQLiteRepository
 
 NOW = datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc)
@@ -142,5 +142,125 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
             assert repo.get_rating(CID, p_c).stage == "lost"
             acts2 = repo.list_activity(CID, p_c, limit=5)
             assert any("Bought elsewhere" in a.text for a in acts2)
+    finally:
+        repo.close()
+
+
+def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "pipe_unconv.sqlite3", lead_key_secret="pipe-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+
+        for idx, st in enumerate(("new", "contacted", "follow_up", "waiting_for_stock", "nurture")):
+            repo.save_rating(
+                Rating(CID, f"+91980000010{idx}", NOW, temp="warm", reason=f"Mkt_{st}", showroom="Cochin", stage=st)
+            )
+        repo.save_rating(
+            Rating(
+                CID, "+919800000199", NOW, temp="hot", reason="SalesConvertedLead",
+                showroom="Cochin", stage="converted", accepted_by="sm1", accepted_at=NOW,
+            )
+        )
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "pipe-secret")
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            html = client.get(f"/d/{CID}/pipeline").text
+            for st in ("new", "contacted", "follow_up", "waiting_for_stock", "nurture"):
+                assert f"Mkt_{st}" not in html
+            assert "SalesConvertedLead" in html
+    finally:
+        repo.close()
+
+
+def test_direct_post_stage_sold_returns_400(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "pipe_sold.sqlite3", lead_key_secret="pipe-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+
+        phone = "+919800000201"
+        repo.save_rating(
+            Rating(
+                CID, phone, NOW, temp="hot", reason="DirectSoldGuard",
+                showroom="Cochin", stage="negotiation", accepted_by="sm1", accepted_at=NOW,
+            )
+        )
+        key = svc.key(phone)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "pipe-secret")
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+
+            resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": "sold"})
+            assert resp.status_code == 400
+            assert repo.get_rating(CID, phone).stage == "negotiation"
+
+            for mkt_stage in ("new", "follow_up", "waiting_for_stock", "nurture"):
+                back_resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": mkt_stage})
+                assert back_resp.status_code == 400
+                assert repo.get_rating(CID, phone).stage == "negotiation"
+    finally:
+        repo.close()
+
+
+def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "pipe_wfs.sqlite3", lead_key_secret="pipe-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+
+        phone = "+919800000301"
+        repo.save_rating(
+            Rating(
+                CID, phone, NOW, temp="hot", reason="WaitingCretaLead",
+                showroom="Cochin", stage="waiting_for_stock", accepted_by="sm1", accepted_at=NOW,
+            )
+        )
+        repo.create_requirement(
+            Requirement(
+                client_id=CID, phone=phone, created_at=NOW,
+                expires_at=NOW + timedelta(days=30), model="Creta", status="active",
+            )
+        )
+        key = svc.key(phone)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "pipe-secret")
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+
+            html = client.get(f"/d/{CID}/pipeline").text
+            assert "Creta" in html
+            assert "Waiting for Stock" in html
+            assert "Stock requirement active (read-only)" in html
+
+            assert repo.get_rating(CID, phone).stage == "waiting_for_stock"
+            reqs = repo.list_requirements(CID, status="active")
+            assert any(req.phone == phone and req.model == "Creta" for req in reqs)
+
+            move_resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": "negotiation"})
+            assert move_resp.status_code == 400
+            assert repo.get_rating(CID, phone).stage == "waiting_for_stock"
+            reqs_after = repo.list_requirements(CID, status="active")
+            assert any(req.phone == phone and req.model == "Creta" for req in reqs_after)
     finally:
         repo.close()

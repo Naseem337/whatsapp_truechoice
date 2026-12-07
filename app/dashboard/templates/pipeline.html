@@ -33,17 +33,26 @@
     </header>
     <div class="kanban-cards" style="padding:10px;display:flex;flex-direction:column;gap:10px;flex:1;">
       {% for c in cols[col_key] %}
-      <article class="panel kanban-card" draggable="true" data-key="{{ c.key }}"
+      {% set locked_stock = (c.stage == "waiting_for_stock") %}
+      <article class="panel kanban-card" draggable="{{ 'false' if locked_stock else 'true' }}" data-key="{{ c.key }}"
                style="padding:10px;border:1px solid {{ '#EF4444' if c.stale else 'var(--border)' }};background:{{ '#FEF2F2' if c.stale else 'var(--bg-card,#fff)' }};">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
           <a href="{{ base }}/lead/{{ c.key }}" style="font-weight:600;color:inherit;text-decoration:none;">{{ c.name }}</a>
           {{ status(c) }}
         </div>
+        {% if c.stage in ("waiting_for_stock", "nurture") %}
+        <div style="margin-bottom:6px;">
+          <span class="tag" style="background:#EFF6FF;color:#1D4ED8;border:1px solid #BFDBFE;font-size:11px;">{{ "Waiting for Stock" if c.stage == "waiting_for_stock" else "Nurture" }}</span>
+        </div>
+        {% endif %}
         <div class="small" style="margin-bottom:4px;">{{ c.interest or c.reason or "New enquiry" }}</div>
         <div class="small muted-d" style="display:flex;justify-content:space-between;gap:6px;margin-bottom:8px;">
           <span>{{ c.assigned_name or "Unassigned" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</span>
           <span class="num{% if c.stale %} late{% endif %}">{{ c.days_in_stage }}d{% if c.stale %} (stale){% endif %}</span>
         </div>
+        {% if locked_stock %}
+        <div class="small muted-d">Stock requirement active (read-only)</div>
+        {% else %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/stage" class="move-form" style="display:flex;gap:6px;">
           {{ csrf_field() }}
           <input type="hidden" name="back" value="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">
@@ -55,6 +64,7 @@
             {% endfor %}
           </select>
         </form>
+        {% endif %}
       </article>
       {% else %}
       <div class="muted-d small" style="padding:12px;text-align:center;">No leads</div>

@@ -565,7 +565,7 @@ def lead_stage(request: Request, client_id: str, key: str, stage: str = Form("")
             raise HTTPException(404, err) from exc
         if back.startswith(f"/d/{client_id}/"):
             return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(err)}", status_code=303)
-        return _back(client_id, key, err)
+        raise HTTPException(status, err) from exc
     if wants_json:
         return JSONResponse({"ok": True, "stage": stage})
     note = f"Moved to {STAGE_LABELS.get(stage, stage)}."

@@ -127,6 +127,22 @@ class DashboardError(Exception):
     """A refused action, with a message safe to show the salesman."""
 
 
+_SALES_PIPELINE_STAGES = frozenset({
+    "converted", "assigned", "test_drive", "negotiation", "finance", "visit_booked", "sold", "lost",
+})
+_MARKETING_ONLY_STAGES = frozenset({"new", "follow_up", "waiting_for_stock", "nurture"})
+
+
+def _in_sales_pipeline(r: Rating) -> bool:
+    """Return True if a lead has been converted/forwarded to sales."""
+    return bool(
+        r.accepted_by
+        or r.assigned_to
+        or r.forwarded_at
+        or r.stage in _SALES_PIPELINE_STAGES
+    )
+
+
 class DashboardService:
     def __init__(self, config: ClientConfig, repo: Repository, clock: Clock, secret: str) -> None:
         self.config, self.repo, self.clock, self._secret = config, repo, clock, secret
@@ -947,9 +963,12 @@ class DashboardService:
         return target
 
     def pipeline_board(self, user: StaffUser, showroom: str = "") -> tuple[dict[str, list[Card]], list[str]]:
-        """Group visible leads into the 7 Kanban pipeline columns, reusing _visible()."""
+        """Group visible sales-pipeline leads into the 7 Kanban columns, reusing _visible()."""
         today = to_ist(self.clock.now()).date()
-        visible = [r for r in self.repo.list_ratings(self.cid) if self._visible(user, r)]
+        visible = [
+            r for r in self.repo.list_ratings(self.cid)
+            if self._visible(user, r) and _in_sales_pipeline(r)
+        ]
         rooms = sorted({r.showroom for r in visible if r.showroom} | set(self.config.organization.branch_names()))
         if showroom:
             visible = [r for r in visible if r.showroom == showroom]
@@ -968,6 +987,12 @@ class DashboardService:
         clean_stage = (stage or "").strip().lower()
         if clean_stage not in SALES_STAGES:
             raise DashboardError("Unknown stage.")
+        if clean_stage == "sold":
+            raise DashboardError("Sold is only allowed through the sale flow.")
+        if clean_stage in _MARKETING_ONLY_STAGES:
+            raise DashboardError("Cannot move a sales lead back into a marketing stage.")
+        if r.stage == "waiting_for_stock":
+            raise DashboardError("Lead is waiting for stock; update via lead detail so auto-match requirements stay intact.")
         clean_reason = (reason or "").strip()[:500]
         if clean_stage == "lost" and not clean_reason:
             raise DashboardError("Please provide a reason before marking a lead as Lost.")
