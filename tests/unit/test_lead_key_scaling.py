@@ -143,6 +143,11 @@ def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch)
             assert search_res.status_code == 200
             assert "UniqueNeedle Creta" in search_res.text
             assert "Page 1 of 1" in search_res.text
+
+            # Searching literal '%' must NOT act as a wildcard returning all 5,000 leads
+            pct_res = client.get(f"/d/{CID}/leads?tab=hot&q=%25")
+            assert pct_res.status_code == 200
+            assert "UniqueNeedle Creta" not in pct_res.text
     finally:
         repo.close()
 

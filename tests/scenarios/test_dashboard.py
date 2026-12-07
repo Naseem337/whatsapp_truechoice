@@ -76,7 +76,9 @@ def sign_in(client: TestClient, username: str = "anil", pin: str = "4821"):
 
 def test_pin_hash_roundtrip() -> None:
     stored = hash_pin("4821")
-    assert verify_pin("4821", stored) and not verify_pin("0000", stored) and "4821" not in stored
+    other = hash_pin("4821")
+    assert stored.startswith("scrypt$") and stored != other
+    assert verify_pin("4821", stored) and verify_pin("4821", other) and not verify_pin("0000", stored)
 
 
 def test_leads_are_not_assigned(env) -> None:

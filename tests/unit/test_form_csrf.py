@@ -26,12 +26,16 @@ class _Secrets:
         raise SecretNotFound(name)
 
 
-def _iter_routes(routes):
+def _iter_routes(routes, prefix: str = ""):
     for r in routes:
-        if hasattr(r, "routes"):
-            yield from _iter_routes(r.routes)
+        if hasattr(r, "original_router"):
+            sub_prefix = prefix + (getattr(getattr(r, "include_context", None), "prefix", "") or "")
+            yield from _iter_routes(r.original_router.routes, sub_prefix)
+        elif hasattr(r, "routes"):
+            sub_prefix = prefix + (getattr(r, "path", "") or "")
+            yield from _iter_routes(r.routes, sub_prefix)
         else:
-            yield r
+            yield r, prefix + (getattr(r, "path", "") or "")
 
 
 def test_all_dashboard_form_post_routes_reject_missing_or_invalid_csrf(tmp_path: Path, monkeypatch):
@@ -44,13 +48,16 @@ def test_all_dashboard_form_post_routes_reject_missing_or_invalid_csrf(tmp_path:
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         app = create_app(rt)
 
-        protected_paths = [
-            path for path, ops in app.openapi()["paths"].items()
-            if "post" in ops
-            and not path.startswith("/webhook")
-            and "/api/" not in path
-            and not path.endswith("/login")
-        ]
+        allowlist = {"/d/{client_id}/login"}
+        protected_paths: list[str] = []
+        for route, full_path in _iter_routes(app.routes):
+            methods = getattr(route, "methods", None) or ()
+            if "POST" not in methods:
+                continue
+            if full_path.startswith("/webhook") or "/api/" in full_path or full_path in allowlist:
+                continue
+            assert full_path.startswith("/d/"), f"Unexpected unprotected POST route outside /d/: {full_path}"
+            protected_paths.append(full_path)
 
         assert len(protected_paths) >= 17
 

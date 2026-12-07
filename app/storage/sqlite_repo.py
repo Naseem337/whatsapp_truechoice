@@ -276,6 +276,7 @@ class SQLiteRepository:
         self._database = str(database)
         self._lock = RLock()
         self._on_event: EventCallback | None = on_event
+        self._lead_key_fn: Callable[[str], str] | None = None
         self._connection = sqlite3.connect(self._database, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA busy_timeout = 5000")
@@ -292,6 +293,9 @@ class SQLiteRepository:
 
     def set_event_listener(self, listener: EventCallback | None) -> None:
         self._on_event = listener
+
+    def set_lead_key_fn(self, key_fn: Callable[[str], str] | None) -> None:
+        self._lead_key_fn = key_fn
 
     def _emit(self, client_id: str, event: str, payload: dict[str, Any]) -> None:
         listener = self._on_event
@@ -1617,6 +1621,8 @@ class SQLiteRepository:
         return updated
 
     def save_rating(self, rating: Rating) -> None:
+        if not rating.lead_key and self._lead_key_fn is not None:
+            rating.lead_key = self._lead_key_fn(rating.phone)
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
@@ -1803,12 +1809,13 @@ class SQLiteRepository:
             vals.append(forward_type)
         needle = q.strip().lower()
         if needle:
-            like = f"%{needle}%"
+            escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
             conds.append(
-                "(LOWER(phone) LIKE ? OR LOWER(reason) LIKE ? OR LOWER(COALESCE(showroom,'')) LIKE ? "
-                "OR LOWER(forward_note) LIKE ? "
-                "OR EXISTS (SELECT 1 FROM customers c WHERE c.client_id=ratings.client_id AND c.phone=ratings.phone AND LOWER(COALESCE(c.name,'')) LIKE ?) "
-                "OR EXISTS (SELECT 1 FROM enquiries e WHERE e.client_id=ratings.client_id AND e.phone=ratings.phone AND (LOWER(COALESCE(e.name,'')) LIKE ? OR LOWER(COALESCE(e.interest,'')) LIKE ?)))"
+                "(LOWER(phone) LIKE ? ESCAPE '\\' OR LOWER(reason) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(showroom,'')) LIKE ? ESCAPE '\\' OR LOWER(forward_note) LIKE ? ESCAPE '\\' "
+                "OR EXISTS (SELECT 1 FROM customers c WHERE c.client_id=ratings.client_id AND c.phone=ratings.phone AND LOWER(COALESCE(c.name,'')) LIKE ? ESCAPE '\\') "
+                "OR EXISTS (SELECT 1 FROM enquiries e WHERE e.client_id=ratings.client_id AND e.phone=ratings.phone AND (LOWER(COALESCE(e.name,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(e.interest,'')) LIKE ? ESCAPE '\\')))"
             )
             vals.extend([like, like, like, like, like, like, like])
         where = " AND ".join(conds) + vis_sql

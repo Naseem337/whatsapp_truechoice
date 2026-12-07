@@ -102,16 +102,26 @@ class DashboardService:
     def __init__(self, config: ClientConfig, repo: Repository, clock: Clock, secret: str) -> None:
         self.config, self.repo, self.clock, self._secret = config, repo, clock, secret
         self.cid = config.client_id
+        set_key_fn = getattr(self.repo, "set_lead_key_fn", None)
+        if set_key_fn is not None:
+            set_key_fn(self.key)
         backfill = getattr(self.repo, "backfill_rating_keys", None)
         if backfill is not None:
-            sig = hashlib.sha256(self._secret.encode()).hexdigest()[:12]
+            sig = hmac.new(self._secret.encode(), b"lead_key_sig", hashlib.sha256).hexdigest()[:16]
+            legacy_sig = hashlib.sha256(self._secret.encode()).hexdigest()[:12]
             get_set = getattr(self.repo, "get_setting", None)
             set_set = getattr(self.repo, "set_setting", None)
             stored_sig = get_set(self.cid, "lead_key_sig") if get_set else None
-            recompute = bool(stored_sig and stored_sig != sig)
-            backfill(self.cid, self.key, recompute=recompute)
-            if set_set and stored_sig != sig:
-                set_set(self.cid, "lead_key_sig", sig, self.clock.now())
+            if stored_sig == sig:
+                backfill(self.cid, self.key, recompute=False)
+            elif stored_sig == legacy_sig:
+                backfill(self.cid, self.key, recompute=False)
+                if set_set:
+                    set_set(self.cid, "lead_key_sig", sig, self.clock.now())
+            else:
+                backfill(self.cid, self.key, recompute=bool(stored_sig))
+                if set_set:
+                    set_set(self.cid, "lead_key_sig", sig, self.clock.now())
 
     # ------------------------------------------------------------------ users
 
@@ -129,14 +139,8 @@ class DashboardService:
     def _rating_for(self, key: str) -> Rating | None:
         by_key = getattr(self.repo, "get_rating_by_key", None)
         if by_key is not None:
-            found = by_key(self.cid, key)
-            if found is not None:
-                return found
-        found = next((r for r in self.repo.list_ratings(self.cid) if self.key(r.phone) == key), None)
-        if found is not None and not found.lead_key:
-            found.lead_key = key
-            self.repo.save_rating(found)
-        return found
+            return by_key(self.cid, key)
+        return next((r for r in self.repo.list_ratings(self.cid) if self.key(r.phone) == key), None)
 
     def _save_rating(self, r: Rating) -> None:
         if not r.lead_key:
