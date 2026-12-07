@@ -258,7 +258,7 @@ class DashboardService:
                 calls.setdefault(a.by, []).append(a.created_at)
         rows = []
         for u in self.repo.list_staff(self.cid, active_only=False):
-            if u.role != "salesman":
+            if u.role == "admin":
                 continue
             mine = calls.get(u.username, [])
             rows.append(TeamRow(u, called_today=len(mine), last_at=max(mine, default=None)))
@@ -416,6 +416,25 @@ class DashboardService:
             target.assigned_branches = tuple(b.strip() for b in assigned_branches if b and b.strip())
         target.allowed_sections = tuple(dict.fromkeys(s.strip() for s in allowed_sections if s and s.strip()))
         target.capabilities = tuple(dict.fromkeys(c.strip() for c in capabilities if c and c.strip()))
+        self.repo.save_staff(target)
+
+    def update_role(self, user: StaffUser, username: str, role: str, showroom: str = "") -> None:
+        self._admin(user)
+        target = self._salesman(username)
+        clean_role = (role or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9_.-]{2,30}", clean_role) or clean_role == ADMIN_USERNAME:
+            raise DashboardError("Please pick a valid role.")
+        role_cfg = self.config.organization.role_config(clean_role)
+        target.role = clean_role
+        if role_cfg:
+            target.role_label = role_cfg.label
+            target.department = role_cfg.department
+            target.reports_to = role_cfg.reports_to or None
+            target.allowed_sections = tuple(role_cfg.sections)
+            target.capabilities = tuple(role_cfg.capabilities)
+        if showroom.strip():
+            target.showroom = showroom.strip()
+            target.assigned_branches = (showroom.strip(),)
         self.repo.save_staff(target)
 
     def _salesman(self, username: str) -> StaffUser:

@@ -385,6 +385,18 @@ def team_access(request: Request, client_id: str, username: str,
     return _team_redirect(client_id, "Section permissions updated.")
 
 
+@router.post("/team/{username}/role")
+def team_role(request: Request, client_id: str, username: str, role: str = Form(""), showroom: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        service.update_role(user, username, role, showroom)
+    except DashboardError as exc:
+        return _team_redirect(client_id, str(exc))
+    return _team_redirect(client_id, "Role updated.")
+
+
 @router.post("/team/{username}/active")
 def team_active(request: Request, client_id: str, username: str, active: str = Form("1")):
     service, user = _current(request, client_id)

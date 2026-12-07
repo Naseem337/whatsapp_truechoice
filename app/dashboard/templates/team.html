@@ -21,6 +21,21 @@
           <small class="num">{{ t.called_today }} call{{ "" if t.called_today == 1 else "s" }} today</small>
         </span>
         <span class="person-actions">
+          <details class="pop"><summary class="btn sm">{{ icon("filter", "sm") }}Role</summary>
+            <form method="post" action="{{ base }}/team/{{ t.user.username }}/role" class="pop-body" style="width:240px;flex-direction:column;gap:8px;">
+              <select name="role" aria-label="Role">
+                {% for r_key, r_label, r_dept in roles %}
+                <option value="{{ r_key }}"{% if t.user.role == r_key %} selected{% endif %}>{{ r_label }}</option>
+                {% endfor %}
+              </select>
+              <select name="showroom" aria-label="Branch">
+                {% for r in rooms %}
+                <option value="{{ r }}"{% if t.user.showroom == r %} selected{% endif %}>{{ r }}</option>
+                {% endfor %}
+              </select>
+              <button class="btn primary sm" type="submit">Update role</button>
+            </form>
+          </details>
           <details class="pop"><summary class="btn sm">{{ icon("key", "sm") }}New PIN</summary>
             <form method="post" action="{{ base }}/team/{{ t.user.username }}/pin" class="pop-body">
               <input name="pin" type="password" minlength="4" required placeholder="New PIN" autocomplete="new-password" aria-label="New PIN">
@@ -67,53 +82,73 @@
   </section>
 </div>
 
-{% if org is defined and org and (org.branches or org.crms or org.purchase_team or org.leadership) %}
+{% if rows or (org is defined and org and (org.branches or org.crms or org.purchase_team or org.leadership)) %}
 <div class="grid-2" style="margin-top: 16px;">
   <section class="panel">
-    <header class="panel-h"><h2>Configured Call Handlers</h2><span class="count-chip num">{{ org.crms | length }}</span></header>
+    <header class="panel-h"><h2>Active Roles &amp; Call Handlers</h2><span class="count-chip num">{{ rows | length }}</span></header>
     <div class="scroll-x">
       <table class="mini">
-        <thead><tr><th>Name</th><th>Phone</th><th>Branch Coverage</th></tr></thead>
+        <thead><tr><th>Name</th><th>Role</th><th>Branch</th><th>Phone</th></tr></thead>
         <tbody>
-          {% for c in org.crms %}
+          {% set db_usernames = rows | map(attribute='user.username') | list %}
+          {% for t in rows %}
           <tr>
-            <td><b>{{ c.name }}</b></td>
-            <td class="num">{{ c.phone }}</td>
-            <td>{{ c.assigned_branches | join(", ") }}</td>
+            <td><b>{{ t.user.name }}</b>{% if not t.user.active %} <span class="tag">Inactive</span>{% endif %}</td>
+            <td><span class="tag">{{ t.user.display_role }}</span></td>
+            <td>{{ t.user.showroom or "All branches" }}</td>
+            <td class="num">{{ t.user.phone or "—" }}</td>
           </tr>
           {% endfor %}
+          {% if org is defined and org %}
+            {% for c in org.crms if c.username not in db_usernames %}
+            <tr>
+              <td><b>{{ c.name }}</b> <span class="tag">Configured</span></td>
+              <td><span class="tag">CRM</span></td>
+              <td>{{ c.assigned_branches | join(", ") }}</td>
+              <td class="num">{{ c.phone }}</td>
+            </tr>
+            {% endfor %}
+          {% endif %}
         </tbody>
       </table>
     </div>
   </section>
 
   <section class="panel">
-    <header class="panel-h"><h2>Branches &amp; Departments</h2><span class="count-chip num">{{ org.branches | length }} branches</span></header>
+    <header class="panel-h"><h2>Branches &amp; Team Coverage</h2><span class="count-chip num">{{ (org.branches | length) if org is defined and org else (rooms | length) }} branches</span></header>
     <div class="scroll-x">
       <table class="mini">
-        <thead><tr><th>Entity</th><th>Type / Dept</th><th>Coverage / Channels</th></tr></thead>
+        <thead><tr><th>Branch</th><th>Type</th><th>Assigned Team</th></tr></thead>
         <tbody>
-          {% for b in org.branches %}
-          <tr>
-            <td><b>{{ b.name }}</b></td>
-            <td>{% if b.is_main %}<span class="pill cold">Main Branch</span>{% else %}<span class="tag">Branch</span>{% endif %}</td>
-            <td>{{ b.crm_handlers | join(", ") if b.crm_handlers else "—" }}</td>
-          </tr>
-          {% endfor %}
-          {% for p in org.purchase_team %}
-          <tr>
-            <td><b>{{ p.name }}</b></td>
-            <td><span class="pill warm">{{ p.department | title }}</span></td>
-            <td>{% if p.handles_calls %}Calls{% endif %}{% if p.handles_calls and p.handles_whatsapp %} + {% endif %}{% if p.handles_whatsapp %}WhatsApp{% endif %}</td>
-          </tr>
-          {% endfor %}
-          {% for l in org.leadership %}
-          <tr>
-            <td><b>{{ l.name }}</b></td>
-            <td><span class="tag">{{ l.department | title }}</span></td>
-            <td>{{ l.role.replace("_", " ") | title }}</td>
-          </tr>
-          {% endfor %}
+          {% if org is defined and org and org.branches %}
+            {% for b in org.branches %}
+            <tr>
+              <td><b>{{ b.name }}</b></td>
+              <td>{% if b.is_main %}<span class="pill cold">Main Branch</span>{% else %}<span class="tag">Branch</span>{% endif %}</td>
+              <td>
+                {% set ns = namespace(names=[]) %}
+                {% for t in rows if t.user.active and (t.user.showroom == b.name or b.name in t.user.assigned_branches) %}
+                  {% set _ = ns.names.append(t.user.name ~ " (" ~ t.user.display_role ~ ")") %}
+                {% endfor %}
+                {% if ns.names %}{{ ns.names | join(", ") }}{% elif b.crm_handlers %}{{ b.crm_handlers | join(", ") }}{% else %}—{% endif %}
+              </td>
+            </tr>
+            {% endfor %}
+          {% else %}
+            {% for r in rooms %}
+            <tr>
+              <td><b>{{ r }}</b></td>
+              <td><span class="tag">Branch</span></td>
+              <td>
+                {% set ns = namespace(names=[]) %}
+                {% for t in rows if t.user.active and t.user.showroom == r %}
+                  {% set _ = ns.names.append(t.user.name ~ " (" ~ t.user.display_role ~ ")") %}
+                {% endfor %}
+                {{ ns.names | join(", ") if ns.names else "—" }}
+              </td>
+            </tr>
+            {% endfor %}
+          {% endif %}
         </tbody>
       </table>
     </div>

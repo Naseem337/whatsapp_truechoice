@@ -292,5 +292,16 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             se_leads = client.get(f"/d/{CID}/leads?tab=hot&assigned=me")
             assert se_leads.status_code == 200
             assert "Wants Baleno automatic, visiting Cochin yard" in se_leads.text
+
+            # Team page reflects added roles and allows updating an existing member's role
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            assert client.post(
+                f"/d/{CID}/team/se1/role",
+                data={"role": "branch_manager", "showroom": "Pattambi"},
+            ).status_code == 303
+            updated_se = repo.get_staff(CID, "se1")
+            assert updated_se is not None and updated_se.role == "branch_manager" and updated_se.has_capability("assign")
+            team_page = client.get(f"/d/{CID}/team").text
+            assert "Anil (Branch Manager)" in team_page
     finally:
         repo.close()
