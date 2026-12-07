@@ -41,6 +41,12 @@ python -m uvicorn app.main:app --reload --port 8000
 ```
 Then open http://127.0.0.1:8000/health. It should return `{"status":"ok", "clients":["truechoice"], ...}`.
 
+## Persistent Data & Backups (Production)
+
+- Set `DATA_DIR` to a persistent mounted volume (e.g. `/app/data`). SQLite is stored at `$DATA_DIR/app.sqlite3` and daily online backups at `$DATA_DIR/backups/app-YYYY-MM-DD.sqlite3` (14-day retention).
+- With `ENV=production`, the app refuses to start if `DATA_DIR` is not writable or still points to the default `./data` inside the app folder.
+- Run a manual backup anytime: `python -m app.tools.backup`
+
 ## Layout
 
 - `app/core/`: pure helpers: config loader, phone normalisation, IST clock, money parsing/speaking, language and opt-out detection

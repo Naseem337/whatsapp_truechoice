@@ -9,6 +9,7 @@ below. Implementations must make them atomic, not read-then-write.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime
 from typing import Any, Literal, Protocol
 
@@ -30,6 +31,7 @@ from app.storage.models import (
     Requirement,
     RequirementStatus,
     StaffUser,
+    YardCar,
 )
 
 
@@ -63,6 +65,79 @@ class Repository(Protocol):
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
         """Most recently changed first; optionally only one temperature and/or showroom."""
         ...
+
+    def get_rating_by_key(self, client_id: str, lead_key: str) -> Rating | None: ...
+
+    def backfill_rating_keys(
+        self,
+        client_id: str,
+        key_fn: Callable[[str], str],
+        *,
+        recompute: bool = False,
+        batch_size: int = 500,
+    ) -> int: ...
+
+    def rating_board_counts(
+        self,
+        client_id: str,
+        *,
+        today_start_utc_iso: str,
+        tomorrow_start_utc_iso: str,
+        manager_usernames: tuple[str, ...] = (),
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> dict[str, int]: ...
+
+    def list_ratings_page(
+        self,
+        client_id: str,
+        *,
+        tab: str,
+        showroom: str = "",
+        assigned_to: str = "",
+        forward_type: str = "",
+        q: str = "",
+        limit: int = 12,
+        offset: int = 0,
+        tomorrow_start_utc_iso: str = "",
+        manager_usernames: tuple[str, ...] = (),
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> tuple[list[Rating], int, list[str]]: ...
+
+    def list_rating_showrooms(self, client_id: str) -> list[str]: ...
+
+    def rating_overview_stats(
+        self,
+        client_id: str,
+        *,
+        today_start_utc_iso: str,
+        month_start_utc_iso: str,
+        hot_15m_iso: str,
+        warm_2h_iso: str,
+        cold_24h_iso: str,
+        fwd_4h_iso: str,
+        visible_assigned: str | None = None,
+        visible_branches: tuple[str, ...] | None = None,
+        visible_user: str | None = None,
+    ) -> dict[str, Any]: ...
+
+    # ------------------------------------------------------------------ yard inventory & login throttling
+    def save_yard_car(self, car: YardCar) -> None: ...
+
+    def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None: ...
+
+    def list_yard_cars(self, client_id: str, branch: str | None = None) -> list[YardCar]: ...
+
+    def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]: ...
+
+    def record_login_failure(
+        self, username: str, ip: str, now_ts: float, max_failures: int, lock_seconds: int
+    ) -> None: ...
+
+    def clear_login_attempts(self, username: str, ip: str) -> None: ...
 
     # ------------------------------------------------------------------ dashboard logins and lead history
     def get_staff(self, client_id: str, username: str) -> StaffUser | None: ...

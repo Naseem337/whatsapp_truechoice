@@ -41,6 +41,8 @@ def build_repository(settings: Settings) -> Repository:
     if settings.storage_backend == "sqlite":
         from app.storage.sqlite_repo import SQLiteRepository
 
+        settings.validate_data_dir()
+        assert settings.sqlite_path is not None
         settings.sqlite_path.parent.mkdir(parents=True, exist_ok=True)
         return SQLiteRepository(settings.sqlite_path, lead_key_secret=settings.session_secret)
     raise NotImplementedError("DynamoDB storage arrives in step 11")

@@ -14,6 +14,8 @@ import threading
 from collections.abc import Callable
 
 from app.runtime import Runtime
+from app.settings import get_settings
+from app.storage.backup import run_daily_backup
 
 log = logging.getLogger(__name__)
 
@@ -33,6 +35,14 @@ def run_jobs_once(runtime: Runtime) -> None:
                 log.info("Auto-resumed %d paused chat(s) for %s", resumed, client_id)
         except Exception:
             log.exception("Auto-resume sweep for %s crashed", client_id)
+    try:
+        settings = get_settings()
+        if settings.storage_backend == "sqlite" and settings.sqlite_path and settings.sqlite_path.exists():
+            backed_up = run_daily_backup(settings.sqlite_path, settings.data_dir, keep_days=14)
+            if backed_up is not None:
+                log.info("Daily SQLite backup created at %s", backed_up)
+    except Exception:
+        log.exception("Daily SQLite backup failed")
 
 
 def start_background_jobs(runtime: Runtime, every_minutes: int) -> Callable[[], None]:

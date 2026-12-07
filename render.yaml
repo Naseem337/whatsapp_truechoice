@@ -12,11 +12,13 @@ services:
     autoDeploy: true
     disk:
       name: data
-      mountPath: /data
+      mountPath: /app/data
       sizeGB: 1
     envVars:
-      - key: SQLITE_PATH
-        value: /data/app.sqlite3
+      - key: ENV
+        value: production
+      - key: DATA_DIR
+        value: /app/data
       - key: ALERTS_EVERY_MINUTES
         value: "60"
       - key: SESSION_SECRET

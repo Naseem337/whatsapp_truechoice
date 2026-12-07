@@ -6,15 +6,20 @@ This module only holds things that are the same for every client in one deployme
 
 from __future__ import annotations
 
+import logging
 import os
 import re
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Protocol
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+log = logging.getLogger(__name__)
 
 
 class Settings(BaseSettings):
@@ -22,15 +27,48 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
 
-    app_env: Literal["local", "test", "aws", "railway"] = "local"
+    app_env: Literal["local", "test", "production", "aws", "railway"] = "local"
+    env: str = ""
     log_level: str = "INFO"
     clients_dir: Path = PROJECT_ROOT / "clients"
     storage_backend: Literal["sqlite", "dynamodb"] = "sqlite"
-    sqlite_path: Path = PROJECT_ROOT / "data" / "app.sqlite3"
+    data_dir: Path = DEFAULT_DATA_DIR
+    sqlite_path: Path | None = None
     session_secret: str = "change-me"
     # Alert runs + auto-resume sweep inside the web process (Railway). 0 = off (local: run by hand).
     alerts_every_minutes: int = 0
     aws_region: str = "ap-south-1"
+
+    @property
+    def is_production(self) -> bool:
+        return self.env.strip().lower() == "production" or self.app_env == "production"
+
+    @model_validator(mode="after")
+    def _resolve_sqlite_path(self) -> "Settings":
+        if self.sqlite_path is None:
+            self.sqlite_path = self.data_dir / "app.sqlite3"
+        return self
+
+    def validate_data_dir(self) -> None:
+        """In production with SQLite, require an explicit writable DATA_DIR outside PROJECT_ROOT."""
+        if not self.is_production or self.storage_backend != "sqlite":
+            return
+        if self.data_dir.resolve() == DEFAULT_DATA_DIR.resolve():
+            msg = (
+                f"Refusing to start in production with default DATA_DIR inside app folder "
+                f"({self.data_dir}). Mount a persistent volume (e.g. /app/data) and set DATA_DIR."
+            )
+            log.error(msg)
+            raise RuntimeError(msg)
+        try:
+            self.data_dir.mkdir(parents=True, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".write_check_", dir=str(self.data_dir))
+            os.close(fd)
+            Path(tmp).unlink(missing_ok=True)
+        except OSError as exc:
+            msg = f"Refusing to start in production: DATA_DIR '{self.data_dir}' is not writable ({exc})."
+            log.error(msg)
+            raise RuntimeError(msg) from exc
 
 
 @lru_cache(maxsize=1)

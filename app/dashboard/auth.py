@@ -74,20 +74,42 @@ class Sessions:
 class LoginThrottle:
     """5 wrong PINs in a row lock that username (from that address) for 10 minutes."""
 
-    def __init__(self) -> None:
+    def __init__(self, repo=None, *, now_fn=None) -> None:
+        self._repo = repo
+        self._now = now_fn or time.time
         self._failures: dict[tuple[str, str], tuple[int, float]] = {}
 
     def locked(self, key: tuple[str, str]) -> bool:
-        count, since = self._failures.get(key, (0, 0.0))
-        if count >= MAX_FAILURES and time.monotonic() - since < LOCK_SECONDS:
+        ip, username = key
+        now = float(self._now())
+        if self._repo is not None and hasattr(self._repo, "get_login_attempt"):
+            count, locked_until = self._repo.get_login_attempt(username, ip)
+            if count >= MAX_FAILURES and locked_until > now:
+                return True
+            if count >= MAX_FAILURES and locked_until <= now:
+                self._repo.clear_login_attempts(username, ip)
+            return False
+        count, locked_until = self._failures.get(key, (0, 0.0))
+        if count >= MAX_FAILURES and locked_until > now:
             return True
         if count >= MAX_FAILURES:
             del self._failures[key]
         return False
 
     def failed(self, key: tuple[str, str]) -> None:
+        ip, username = key
+        now = float(self._now())
+        if self._repo is not None and hasattr(self._repo, "record_login_failure"):
+            self._repo.record_login_failure(username, ip, now, MAX_FAILURES, LOCK_SECONDS)
+            return
         count, _ = self._failures.get(key, (0, 0.0))
-        self._failures[key] = (count + 1, time.monotonic())
+        new_count = count + 1
+        locked_until = (now + LOCK_SECONDS) if new_count >= MAX_FAILURES else 0.0
+        self._failures[key] = (new_count, locked_until)
 
     def ok(self, key: tuple[str, str]) -> None:
+        ip, username = key
+        if self._repo is not None and hasattr(self._repo, "clear_login_attempts"):
+            self._repo.clear_login_attempts(username, ip)
+            return
         self._failures.pop(key, None)

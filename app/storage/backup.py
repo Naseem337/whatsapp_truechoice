@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sqlite3
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 from app.storage.sqlite_repo import SQLiteRepository
@@ -129,6 +131,37 @@ def restore_database(backup: str | Path, target: str | Path) -> dict[str, int]:
     if restored_counts != expected_counts:
         raise RuntimeError(f"Restored row count mismatch: {restored_counts} != {expected_counts}")
     return restored_counts
+
+
+def run_daily_backup(
+    source: str | Path,
+    data_dir: str | Path,
+    *,
+    keep_days: int = 14,
+    now: datetime | None = None,
+    force: bool = False,
+) -> Path | None:
+    """Create DATA_DIR/backups/app-YYYY-MM-DD.sqlite3 (if not already present today) and prune older files."""
+    today = (now or datetime.now(timezone.utc)).date()
+    backups_dir = Path(data_dir) / "backups"
+    backups_dir.mkdir(parents=True, exist_ok=True)
+    dest = backups_dir / f"app-{today.isoformat()}.sqlite3"
+    created: Path | None = None
+    if force or not dest.exists():
+        created, _ = backup_database(source, dest)
+
+    pat = re.compile(r"^app-(\d{4}-\d{2}-\d{2})\.sqlite3$")
+    for p in backups_dir.iterdir():
+        m = pat.match(p.name)
+        if not m:
+            continue
+        try:
+            file_date = datetime.strptime(m.group(1), "%Y-%m-%d").date()
+        except ValueError:
+            continue
+        if (today - file_date).days >= keep_days:
+            p.unlink(missing_ok=True)
+    return created
 
 
 def main(argv: list[str] | None = None) -> int:

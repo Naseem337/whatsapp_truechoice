@@ -15,7 +15,7 @@ COPY clients ./clients
 
 ENV PYTHONUNBUFFERED=1 \
     APP_ENV=railway \
-    SQLITE_PATH=/data/app.sqlite3 \
+    DATA_DIR=/app/data \
     ALERTS_EVERY_MINUTES=60
 
 CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers"]

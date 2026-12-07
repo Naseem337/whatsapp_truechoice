@@ -256,6 +256,13 @@ CREATE TABLE IF NOT EXISTS yard_cars (
     updated_at TEXT,
     PRIMARY KEY (client_id, car_id)
 );
+CREATE TABLE IF NOT EXISTS login_attempts (
+    username TEXT NOT NULL,
+    ip TEXT NOT NULL,
+    failed_count INTEGER NOT NULL DEFAULT 0,
+    locked_until REAL NOT NULL DEFAULT 0,
+    PRIMARY KEY (username, ip)
+);
 """
 
 
@@ -1899,6 +1906,40 @@ class SQLiteRepository:
         with self._lock:
             rows = self._connection.execute(sql + " ORDER BY added_at DESC", tuple(vals)).fetchall()
         return [self._yard_car(r) for r in rows]
+
+    def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]:
+        row = self._one(
+            "SELECT failed_count, locked_until FROM login_attempts WHERE username=? AND ip=?",
+            (username, ip),
+        )
+        return (int(row["failed_count"]), float(row["locked_until"])) if row else (0, 0.0)
+
+    def record_login_failure(
+        self, username: str, ip: str, now_ts: float, max_failures: int, lock_seconds: int
+    ) -> None:
+        with self._lock:
+            row = self._connection.execute(
+                "SELECT failed_count, locked_until FROM login_attempts WHERE username=? AND ip=?",
+                (username, ip),
+            ).fetchone()
+            prev_count = int(row["failed_count"]) if row else 0
+            prev_lock = float(row["locked_until"]) if row else 0.0
+            if prev_count >= max_failures and prev_lock <= now_ts:
+                prev_count = 0
+            new_count = prev_count + 1
+            locked_until = (now_ts + lock_seconds) if new_count >= max_failures else 0.0
+            self._connection.execute(
+                """INSERT INTO login_attempts (username, ip, failed_count, locked_until)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (username, ip) DO UPDATE SET
+                  failed_count=excluded.failed_count,
+                  locked_until=excluded.locked_until""",
+                (username, ip, new_count, locked_until),
+            )
+            self._connection.commit()
+
+    def clear_login_attempts(self, username: str, ip: str) -> None:
+        self._execute("DELETE FROM login_attempts WHERE username=? AND ip=?", (username, ip))
 
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
         sql, values = "SELECT * FROM ratings WHERE client_id=?", [client_id]

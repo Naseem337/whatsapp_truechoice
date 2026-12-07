@@ -246,7 +246,8 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
     service, sessions = _service(request, client_id)
     username = username.strip().lower()
     key = (request.client.host if request.client else "?", username)
-    if _throttle.locked(key):
+    throttle = LoginThrottle(repo=runtime.repo)
+    if throttle.locked(key):
         return _page(request, "login.html", client_id, error="Too many wrong tries. Please wait 10 minutes.")
     good = False
     if username == ADMIN_USERNAME:
@@ -258,9 +259,9 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
         staff = service.user(username)
         good = bool(staff and verify_pin(pin, staff.pin_hash))
     if not good:
-        _throttle.failed(key)
+        throttle.failed(key)
         return _page(request, "login.html", client_id, error="Wrong name or PIN.")
-    _throttle.ok(key)
+    throttle.ok(key)
     response = RedirectResponse(f"/d/{client_id}/", status_code=303)
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(COOKIE, sessions.make(client_id, username), max_age=30 * 86400, httponly=True,
