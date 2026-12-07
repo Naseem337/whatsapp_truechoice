@@ -314,6 +314,14 @@ class Repository(Protocol):
         """ATOMIC. Webhook dedupe: True the first time an event id is seen, False after."""
         ...
 
+    def get_setting(self, client_id: str, key: str) -> str | None:
+        """Read a per-client configuration toggle/value."""
+        ...
+
+    def set_setting(self, client_id: str, key: str, value: str, at: datetime) -> None:
+        """Persist a per-client configuration toggle/value."""
+        ...
+
     # ------------------------------------------------------------------ privacy / retention
     def delete_customer_data(self, client_id: str, phone: str) -> DeletionReport:
         """Erase everything we hold about one customer (right-to-erasure request).

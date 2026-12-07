@@ -51,6 +51,7 @@ def test_truechoice_org_config_has_5_branches_4_crms_leadership_and_purchase():
     assert crms["Shoukkya"].phone == "+919645846430"
     for crm in org.crms:
         assert "Makkaraparamba" in crm.assigned_branches
+        assert crm.reports_to == "marketing_manager"
         assert crm.handles_calls is True
 
     assert len(org.purchase_team) == 2
@@ -91,10 +92,10 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
         svc = DashboardService(cfg, repo, FixedClock(NOW), "org-test-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
 
-        # 1. Admin creates a Calls-only CRM login (cannot reply on WhatsApp)
+        # 1. Admin creates a Calls-only CRM login (reports to marketing_manager, cannot reply on WhatsApp)
         svc.add_salesman(
             boss, "vijisha", "Vijisha", "4821", "Makkaraparamba",
-            role="crm", role_label="CRM", department="crm", reports_to="sales_manager",
+            role="crm", role_label="CRM", department="marketing", reports_to="marketing_manager",
             phone="96458 46463", assigned_branches=("Makkaraparamba", "Panangangara"),
             allowed_sections=("leads", "calls"), capabilities=("view", "call"),
         )
@@ -115,7 +116,7 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
         assert vij is not None and vij.phone == "+919645846463"
         svc.start_call(vij, svc.key(cust_phone))
         acts = repo.list_activity(CID, cust_phone, limit=5)
-        assert any("Vijisha (CRM · crm)" in a.text for a in acts)
+        assert any("Vijisha (CRM · marketing)" in a.text for a in acts)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with respx.mock(assert_all_called=False) as graph:
@@ -154,5 +155,36 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 assert client.post(f"/d/{CID}/login", data={"username": "vijisha", "pin": "4821"}).status_code == 303
                 assert client.get(f"/d/{CID}/leads?tab=hot").status_code == 200
                 assert client.get(f"/d/{CID}/api/conversations").status_code == 403
+
+                # Add two sales executives for Makkaraparamba & Cochin to test Auto-assign ON/OFF + Manual assign
+                svc.add_salesman(boss, "anil", "Anil", "1111", "Makkaraparamba", role="salesman", department="sales")
+                svc.add_salesman(boss, "ben", "Ben", "2222", "Cochin", role="salesman", department="sales")
+
+                # 1. Auto-assign OFF (default): CRM forwards lead -> stays unassigned; manager manually assigns
+                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+                assert svc.auto_assign_enabled() is False
+                fwd_off = client.post(f"/d/{CID}/lead/{key}/forward", data={"note": "Ready for visit"})
+                assert fwd_off.status_code == 303
+                assert repo.get_rating(CID, cust_phone).assigned_to is None
+
+                assign_res = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "anil"})
+                assert assign_res.status_code == 303
+                assert repo.get_rating(CID, cust_phone).assigned_to == "anil"
+
+                # 2. Toggle Auto-assign ON -> forwarding an unassigned Cochin lead auto-assigns to Ben
+                toggle_on = client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "1"})
+                assert toggle_on.status_code == 303 and svc.auto_assign_enabled() is True
+                p2 = "+919800099999"
+                repo.save_rating(Rating(CID, p2, NOW, temp="warm", reason="Ertiga", showroom="Cochin"))
+                k2 = svc.key(p2)
+                fwd_on = client.post(f"/d/{CID}/lead/{k2}/forward", data={"note": "Warm follow-up"})
+                assert fwd_on.status_code == 303
+                assert repo.get_rating(CID, p2).assigned_to == "ben"
+
+                # 3. Toggle Auto-assign back OFF -> manager can unassign/reassign manually
+                assert client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "0"}).status_code == 303
+                assert svc.auto_assign_enabled() is False
+                assert client.post(f"/d/{CID}/lead/{k2}/assign", data={"assigned_to": ""}).status_code == 303
+                assert repo.get_rating(CID, p2).assigned_to is None
     finally:
         repo.close()

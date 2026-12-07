@@ -4,7 +4,18 @@
 {% set labels = {"hot": "Hot", "warm": "Warm", "cold": "Cold", "followups": "Follow-ups", "closed": "Closed"} %}
 {% block title %}{{ labels[tab] }} leads{% endblock %}
 {% block crumbs %}<h1>Leads</h1>{% endblock %}
-{% block actions %}<a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>{% endblock %}
+{% block actions %}
+{% if user.is_admin %}
+<form method="post" action="{{ base }}/leads/auto-assign" style="display:inline;">
+  <input type="hidden" name="enabled" value="{{ 0 if auto_assign else 1 }}">
+  <input type="hidden" name="back" value="{{ base }}/leads?tab={{ tab }}">
+  <button class="btn{% if auto_assign %} primary{% endif %}" type="submit" title="Toggle automatic lead assignment">
+    Auto-assign: {{ "ON" if auto_assign else "OFF" }}
+  </button>
+</form>
+{% endif %}
+<a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>
+{% endblock %}
 {% block page %}
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 <nav class="views" aria-label="Lead views">
@@ -45,6 +56,14 @@
     <button class="btn sm" type="submit" name="temp" value="warm">Mark warm</button>
     <button class="btn sm" type="submit" name="temp" value="cold">Mark cold</button>
     <button class="btn sm" type="submit" name="stage" value="contacted">Mark contacted</button>
+    {% if assignees %}
+    <select name="assign_to" aria-label="Assign selected leads" style="width:auto;height:28px;background:#27272A;border-color:#3F3F46;color:#FFFFFF;font-size:12.5px;padding:0 8px;">
+      <option value="">Assign to…</option>
+      {% for u in assignees %}<option value="{{ u.username }}">{{ u.name }}{% if u.showroom %} ({{ u.showroom }}){% endif %}</option>{% endfor %}
+      <option value="__unassign__">Unassign</option>
+    </select>
+    <button class="btn sm" type="submit">Assign</button>
+    {% endif %}
   </form>
   <table class="list" id="board">
     <thead><tr><th class="c-sel"><input class="chk" type="checkbox" data-select-all aria-label="Select all"></th><th>Lead</th><th>Status</th><th>Looking for</th><th>Stage</th><th>Showroom</th><th>Follow-up</th><th></th></tr></thead>

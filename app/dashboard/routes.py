@@ -265,18 +265,37 @@ def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = ""
     return _leads_page(request, client_id, service, user, tab, showroom, page, msg)
 
 
+@router.post("/leads/auto-assign")
+def leads_auto_assign(request: Request, client_id: str, enabled: str = Form("0"), back: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        is_on = service.set_auto_assign(user, enabled == "1")
+    except DashboardError as exc:
+        target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
+        return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(str(exc))}", status_code=303)
+    target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
+    note = "Auto-assign is now ON." if is_on else "Auto-assign is now OFF (manual assignment)."
+    return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(note)}", status_code=303)
+
+
 @router.post("/leads/bulk")
 def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), temp: str = Form(""),
-               stage: str = Form(""), back: str = Form("")):
-    """Set the rating or stage of several leads at once (the checkboxes in the leads table)."""
+               stage: str = Form(""), assign_to: str = Form(""), back: str = Form("")):
+    """Set the rating, stage, or assignee of several leads at once (the checkboxes in the leads table)."""
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     done = 0
     for key in keys[:100]:
         try:
-            service.update(user, key, temp=temp or None, stage=stage or None, comment="", follow_up=None)
-            done += 1
+            if assign_to:
+                service.assign_lead(user, key, None if assign_to == "__unassign__" else assign_to)
+            if temp or stage:
+                service.update(user, key, temp=temp or None, stage=stage or None, comment="", follow_up=None)
+            if assign_to or temp or stage:
+                done += 1
         except DashboardError:
             continue
     target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
@@ -295,6 +314,8 @@ def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=No
     return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
                  cards=cards, total=total, page=page, pages=pages,
                  counts=counts, tabs=TABS, rooms=rooms, f_room=showroom,
+                 auto_assign=service.auto_assign_enabled(),
+                 assignees=service.assignable_staff(),
                  ago=lambda v: _ago(v, service.clock.now()))
 
 
@@ -398,6 +419,8 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
     tab = "closed" if detail.card.stage in ("sold", "lost") else detail.card.temp
     return _page(request, "lead.html", client_id, user=user, active="leads", tab=tab, d=detail, msg=msg,
                  stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
+                 auto_assign=service.auto_assign_enabled(),
+                 assignees=service.assignable_staff(),
                  tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
                  in7=quick_follow_up(service.clock, 7),
                  follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
@@ -406,6 +429,32 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
 
 def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
     return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={msg}", status_code=303)
+
+
+@router.post("/lead/{key}/forward")
+def lead_forward(request: Request, client_id: str, key: str, note: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        assigned = service.forward_to_sales(user, key, note)
+    except DashboardError as exc:
+        return _back(client_id, key, str(exc))
+    if assigned is not None:
+        return _back(client_id, key, f"Forwarded and auto-assigned to {assigned.name}.")
+    return _back(client_id, key, "Forwarded to Sales Manager for manual assignment.")
+
+
+@router.post("/lead/{key}/assign")
+def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        target = service.assign_lead(user, key, assigned_to or None)
+    except DashboardError as exc:
+        return _back(client_id, key, str(exc))
+    return _back(client_id, key, f"Assigned to {target.name}." if target else "Lead unassigned.")
 
 
 @router.post("/lead/{key}/ai")

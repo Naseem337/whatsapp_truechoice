@@ -225,6 +225,13 @@ CREATE TABLE IF NOT EXISTS processed_events (
     expires_at TEXT NOT NULL,
     PRIMARY KEY (client_id, event_id)
 );
+CREATE TABLE IF NOT EXISTS client_settings (
+    client_id TEXT NOT NULL,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, key)
+);
 """
 
 
@@ -1669,6 +1676,18 @@ class SQLiteRepository:
             self._emit(client_id, "conversation.updated", {"phone": existing.phone, "activity": existing.kind})
             return True
         return False
+
+    def get_setting(self, client_id: str, key: str) -> str | None:
+        row = self._one("SELECT value FROM client_settings WHERE client_id=? AND key=?", (client_id, key))
+        return str(row["value"]) if row else None
+
+    def set_setting(self, client_id: str, key: str, value: str, at: datetime) -> None:
+        self._execute(
+            """INSERT INTO client_settings (client_id, key, value, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (client_id, key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+            (client_id, key, value, _dt(at)),
+        )
 
     def delete_customer_data(self, client_id: str, phone: str) -> DeletionReport:
         tables = ("messages", "pending_actions", "enquiries", "leads", "requirements", "alerts", "ratings",

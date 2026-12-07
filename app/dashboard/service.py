@@ -19,6 +19,7 @@ from app.core.clock import IST, Clock, to_ist
 from app.core.client_config import ClientConfig
 from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
+from app.leads.rating import auto_assign_rating
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser)
 from app.storage.repository import Repository
@@ -46,6 +47,8 @@ class Card:
     preview: str = ""
     paused: bool = False
     paused_at: datetime | None = None
+    assigned_to: str | None = None
+    assigned_name: str = ""
 
 
 @dataclass
@@ -107,6 +110,7 @@ class DashboardService:
         lead=None,
         reqs=None,
         recent=None,
+        staff_names: dict[str, str] | None = None,
         prefetched: bool = False,
     ) -> Card:
         if not prefetched:
@@ -134,10 +138,14 @@ class DashboardService:
         due = to_ist(r.follow_up_at).date() if r.follow_up_at else None
         shown = r.phone if user.role == "admin" else mask_phone(r.phone)
         preview = " ".join((recent[0].text or "").split())[:90] if recent else ""
+        if staff_names is None:
+            staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
+        assigned_name = staff_names.get(r.assigned_to, r.assigned_to or "") if r.assigned_to else ""
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
-                    paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None)
+                    paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None,
+                    assigned_to=r.assigned_to, assigned_name=assigned_name)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
         if not ratings:
@@ -154,6 +162,7 @@ class DashboardService:
         ]
         reqs_by_phone = self.repo.list_active_requirements_by_phones(self.cid, need_reqs) if need_reqs else {}
         latest_msgs = self.repo.list_latest_messages_by_phones(self.cid, phones)
+        staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
         return [
             self._card(
                 user, r, today,
@@ -162,6 +171,7 @@ class DashboardService:
                 lead=open_leads.get(r.phone),
                 reqs=reqs_by_phone.get(r.phone, []),
                 recent=[latest_msgs[r.phone]] if r.phone in latest_msgs else [],
+                staff_names=staff_names,
                 prefetched=True,
             )
             for r in ratings
@@ -484,6 +494,54 @@ class DashboardService:
         self.repo.save_rating(r)
         for kind, text in notes:
             self._log(r, user, kind, text)
+
+    def auto_assign_enabled(self) -> bool:
+        return self.repo.get_setting(self.cid, "auto_assign_leads") == "1"
+
+    def set_auto_assign(self, user: StaffUser, enabled: bool) -> bool:
+        self._admin(user)
+        self.repo.set_setting(self.cid, "auto_assign_leads", "1" if enabled else "0", self.clock.now())
+        return enabled
+
+    def assignable_staff(self) -> list[StaffUser]:
+        staff = [u for u in self.repo.list_staff(self.cid, active_only=True) if u.has_section("leads")]
+        staff.sort(key=lambda u: (0 if u.department == "sales" or u.role in ("salesman", "sales_executive", "branch_manager") else 1, u.name))
+        return staff
+
+    def assign_lead(self, user: StaffUser, key: str, target_username: str | None) -> StaffUser | None:
+        if not user.is_admin and not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to assign leads.")
+        r = self._owned(user, key)
+        now = self.clock.now()
+        clean = (target_username or "").strip()
+        if not clean:
+            r.assigned_to = None
+            r.updated_at = now
+            self.repo.save_rating(r)
+            self._log(r, user, "assign", f"Unassigned by {user.name}")
+            return None
+        target = self.repo.get_staff(self.cid, clean)
+        if not target or not target.active:
+            raise DashboardError("Selected staff member was not found or is inactive.")
+        r.assigned_to = target.username
+        r.updated_at = now
+        self.repo.save_rating(r)
+        self._log(r, user, "assign", f"Assigned to {target.name} by {user.name}")
+        return target
+
+    def forward_to_sales(self, user: StaffUser, key: str, note: str = "") -> StaffUser | None:
+        if not user.has_capability("edit") and not user.has_capability("call"):
+            raise DashboardError("You do not have permission to forward leads.")
+        r = self._owned(user, key)
+        now = self.clock.now()
+        clean_note = note.strip()[:500]
+        msg = f"Forwarded to Sales by {user.name}" + (f": {clean_note}" if clean_note else "")
+        self._log(r, user, "assign", msg)
+        if self.auto_assign_enabled():
+            return auto_assign_rating(self.repo, self.cid, r, now, by=user.username)
+        r.updated_at = now
+        self.repo.save_rating(r)
+        return None
 
     @staticmethod
     def _follow_up(value: str) -> datetime | None:

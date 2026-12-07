@@ -14,7 +14,7 @@ from __future__ import annotations
 import re
 from datetime import datetime
 
-from app.storage.models import TEMPERATURES, Rating, Temperature
+from app.storage.models import CLOSED_STAGES, TEMPERATURES, LeadActivity, Rating, StaffUser, Temperature
 
 SYSTEM_REASONS = frozenset({"llm_unavailable", "guardrail"})  # same as app.handoff: the bot's fault, not a salesman need
 
@@ -84,3 +84,35 @@ def update_rating(repo, client_id: str, phone: str, now: datetime, text: str, to
 def rate_yard_visitor(repo, client_id: str, phone: str, now: datetime) -> Rating:
     """A yard visitor who didn't find their car and wants an alert: interested, but not now = warm."""
     return update_rating(repo, client_id, phone, now, "", ["save_requirement"], None)
+
+
+def auto_assign_rating(repo, client_id: str, rating: Rating, now: datetime, *, by: str = "system") -> StaffUser | None:
+    """Auto-assign a lead to an active sales executive matching the branch (least open leads first)."""
+    active_staff = repo.list_staff(client_id, active_only=True)
+    sales_staff = [
+        u for u in active_staff
+        if u.role in ("salesman", "sales_executive", "branch_manager") or u.department == "sales"
+    ]
+    pool = sales_staff or [u for u in active_staff if u.has_section("leads")]
+    if not pool:
+        return None
+    if rating.showroom:
+        branch_pool = [
+            u for u in pool
+            if u.showroom == rating.showroom or rating.showroom in u.assigned_branches
+        ]
+        if branch_pool:
+            pool = branch_pool
+    counts: dict[str, int] = {u.username: 0 for u in pool}
+    for r in repo.list_ratings(client_id):
+        if r.stage not in CLOSED_STAGES and r.assigned_to in counts:
+            counts[r.assigned_to] += 1
+    chosen = min(pool, key=lambda u: (counts[u.username], u.username))
+    rating.assigned_to = chosen.username
+    rating.updated_at = now
+    repo.save_rating(rating)
+    room_note = f" ({chosen.showroom})" if chosen.showroom else ""
+    repo.add_activity(LeadActivity(
+        client_id, rating.phone, "assign", by, now, f"Auto-assigned to {chosen.name}{room_note}",
+    ))
+    return chosen

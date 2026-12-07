@@ -189,10 +189,10 @@ organization:
     - {username: marketing_manager, name: Marketing Manager, role: marketing_manager, department: marketing, reports_to: boss}
     - {username: purchase_manager, name: Purchase Manager, role: purchase_manager, department: purchase, reports_to: boss}
   crms:
-    - {username: vijisha, name: Vijisha, role: crm, department: crm, phone: "+919645846463", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Panangangara], reports_to: sales_manager, handles_calls: true}
-    - {username: adhilakshmi, name: Adhilakshmi, role: crm, department: crm, phone: "+919645846491", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Pattambi], reports_to: sales_manager, handles_calls: true}
-    - {username: athira, name: Athira, role: crm, department: crm, phone: "+919645846481", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Cochin], reports_to: sales_manager, handles_calls: true}
-    - {username: shoukkya, name: Shoukkya, role: crm, department: crm, phone: "+919645846430", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Branch 5], reports_to: sales_manager, handles_calls: true}
+    - {username: vijisha, name: Vijisha, role: crm, department: marketing, phone: "+919645846463", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Panangangara], reports_to: marketing_manager, handles_calls: true}
+    - {username: adhilakshmi, name: Adhilakshmi, role: crm, department: marketing, phone: "+919645846491", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Pattambi], reports_to: marketing_manager, handles_calls: true}
+    - {username: athira, name: Athira, role: crm, department: marketing, phone: "+919645846481", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Cochin], reports_to: marketing_manager, handles_calls: true}
+    - {username: shoukkya, name: Shoukkya, role: crm, department: marketing, phone: "+919645846430", showroom: Makkaraparamba, assigned_branches: [Makkaraparamba, Branch 5], reports_to: marketing_manager, handles_calls: true}
   purchase_team:
     - {username: purchase_1, name: Purchase Executive 1, role: purchase_executive, department: purchase, reports_to: purchase_manager, handles_calls: true, handles_whatsapp: true}
     - {username: purchase_2, name: Purchase Executive 2, role: purchase_executive, department: purchase, reports_to: purchase_manager, handles_calls: true, handles_whatsapp: true}
