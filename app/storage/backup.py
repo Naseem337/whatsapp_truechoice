@@ -8,14 +8,18 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import re
 import sqlite3
 import tempfile
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
 from app.storage.sqlite_repo import SQLiteRepository
+
+log = logging.getLogger(__name__)
 
 
 def _table_row_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -141,26 +145,51 @@ def run_daily_backup(
     now: datetime | None = None,
     force: bool = False,
 ) -> Path | None:
-    """Create DATA_DIR/backups/app-YYYY-MM-DD.sqlite3 (if not already present today) and prune older files."""
+    """Create DATA_DIR/backups/app-YYYY-MM-DD.sqlite3 once per day (multi-worker safe) and prune old files."""
     today = (now or datetime.now(timezone.utc)).date()
     backups_dir = Path(data_dir) / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
     dest = backups_dir / f"app-{today.isoformat()}.sqlite3"
-    created: Path | None = None
-    if force or not dest.exists():
-        created, _ = backup_database(source, dest)
+    if not force and dest.exists():
+        return None
 
-    pat = re.compile(r"^app-(\d{4}-\d{2}-\d{2})\.sqlite3$")
-    for p in backups_dir.iterdir():
-        m = pat.match(p.name)
-        if not m:
-            continue
-        try:
-            file_date = datetime.strptime(m.group(1), "%Y-%m-%d").date()
-        except ValueError:
-            continue
-        if (today - file_date).days >= keep_days:
-            p.unlink(missing_ok=True)
+    lock_path = backups_dir / f".backup-{today.isoformat()}.lock"
+    # Clean up stale lock (>10 minutes old) from a crashed worker
+    try:
+        if lock_path.exists() and (time.time() - lock_path.stat().st_mtime) > 600:
+            lock_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError:
+        log.info("Daily backup already in progress in another worker (%s)", lock_path.name)
+        return None
+
+    created: Path | None = None
+    try:
+        if force or not dest.exists():
+            created, counts = backup_database(source, dest)
+            log.info("Daily SQLite backup verified at %s (%d total rows)", created, sum(counts.values()))
+
+        pat = re.compile(r"^app-(\d{4}-\d{2}-\d{2})\.sqlite3$")
+        for p in backups_dir.iterdir():
+            m = pat.match(p.name)
+            if not m:
+                continue
+            try:
+                file_date = datetime.strptime(m.group(1), "%Y-%m-%d").date()
+            except ValueError:
+                continue
+            if (today - file_date).days >= keep_days:
+                p.unlink(missing_ok=True)
+    except Exception:
+        log.exception("Daily SQLite backup failed for %s", dest)
+        raise
+    finally:
+        lock_path.unlink(missing_ok=True)
     return created
 
 

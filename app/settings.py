@@ -50,13 +50,13 @@ class Settings(BaseSettings):
         return self
 
     def validate_data_dir(self) -> None:
-        """In production with SQLite, require an explicit writable DATA_DIR outside PROJECT_ROOT."""
+        """In production with SQLite, require DATA_DIR to be explicitly set and writable."""
         if not self.is_production or self.storage_backend != "sqlite":
             return
-        if self.data_dir.resolve() == DEFAULT_DATA_DIR.resolve():
+        if "data_dir" not in self.model_fields_set and "DATA_DIR" not in os.environ:
             msg = (
-                f"Refusing to start in production with default DATA_DIR inside app folder "
-                f"({self.data_dir}). Mount a persistent volume (e.g. /app/data) and set DATA_DIR."
+                f"Refusing to start in production without explicit DATA_DIR "
+                f"(currently defaulting to {self.data_dir}). Mount a persistent volume (e.g. /app/data) and set DATA_DIR."
             )
             log.error(msg)
             raise RuntimeError(msg)
