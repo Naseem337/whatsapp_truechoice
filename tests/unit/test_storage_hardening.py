@@ -119,25 +119,41 @@ def test_login_throttle_uses_x_forwarded_for_per_client_ip(tmp_path: Path, monke
         cfg = load_client_config("truechoice", Path(__file__).resolve().parents[2] / "clients")
         rt = Runtime({"truechoice": cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            for _ in range(MAX_FAILURES):
+            # Spoofed leftmost X-Forwarded-For with changing fake IPs still shares the rightmost proxy-appended IP and gets locked
+            for idx in range(MAX_FAILURES):
                 client.post(
                     "/d/truechoice/login",
                     data={"username": "admin", "pin": "0000"},
-                    headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+                    headers={"X-Forwarded-For": f"10.0.0.{idx + 1}, 203.0.113.10"},
                 )
             locked_res = client.post(
                 "/d/truechoice/login",
                 data={"username": "admin", "pin": "boss-pass"},
-                headers={"X-Forwarded-For": "203.0.113.10, 10.0.0.1"},
+                headers={"X-Forwarded-For": "192.168.99.99, 203.0.113.10"},
             )
-            assert locked_res.status_code == 200 and "Too many wrong tries" in locked_res.text
+            assert locked_res.status_code == 200 and "Too many attempts, try later." in locked_res.text
 
-            # Different client IP behind the same proxy is NOT locked out
+            # Different real IP behind the same proxy is NOT per-IP locked out yet
             other_res = client.post(
                 "/d/truechoice/login",
                 data={"username": "admin", "pin": "boss-pass"},
-                headers={"X-Forwarded-For": "203.0.113.20, 10.0.0.1"},
+                headers={"X-Forwarded-For": "10.0.0.1, 203.0.113.20"},
             )
             assert other_res.status_code == 303
+
+            # Same username failing from 5 different real IPs (2 failures each = 10 total) triggers account lockout
+            for ip_idx in range(5):
+                for _ in range(2):
+                    client.post(
+                        "/d/truechoice/login",
+                        data={"username": "fariz", "pin": "0000"},
+                        headers={"X-Forwarded-For": f"198.51.100.{ip_idx + 1}"},
+                    )
+            acct_locked = client.post(
+                "/d/truechoice/login",
+                data={"username": "fariz", "pin": "1111"},
+                headers={"X-Forwarded-For": "198.51.100.99"},
+            )
+            assert acct_locked.status_code == 200 and "Too many attempts, try later." in acct_locked.text
     finally:
         repo.close()

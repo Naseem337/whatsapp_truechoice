@@ -243,9 +243,11 @@ def login_form(request: Request, client_id: str):
 def _client_ip(request: Request) -> str:
     xff = request.headers.get("x-forwarded-for", "").strip()
     if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            hops = max(1, get_settings().trusted_proxy_hops)
+            idx = max(0, len(parts) - hops)
+            return parts[idx]
     return request.client.host if request.client else "?"
 
 
@@ -257,7 +259,7 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
     key = (_client_ip(request), username)
     throttle = LoginThrottle(repo=runtime.repo)
     if throttle.locked(key):
-        return _page(request, "login.html", client_id, error="Too many wrong tries. Please wait 10 minutes.")
+        return _page(request, "login.html", client_id, error="Too many attempts, try later.")
     good = False
     if username == ADMIN_USERNAME:
         try:

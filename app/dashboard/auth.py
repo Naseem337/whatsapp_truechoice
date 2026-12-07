@@ -12,6 +12,9 @@ from itsdangerous import BadSignature, URLSafeTimedSerializer
 SESSION_DAYS = 30
 MAX_FAILURES = 5
 LOCK_SECONDS = 10 * 60
+ACCOUNT_MAX_FAILURES = 10
+ACCOUNT_LOCK_SECONDS = 15 * 60
+_ACCOUNT_SCOPE_IP = "__account__"
 ADMIN_USERNAME = "admin"  # the admin's password is the client's dashboard secret (client.yaml dashboard.password_secret)
 
 
@@ -79,37 +82,53 @@ class LoginThrottle:
         self._now = now_fn or time.time
         self._failures: dict[tuple[str, str], tuple[int, float]] = {}
 
+    def _is_scope_locked(self, ip: str, username: str, max_failures: int, now: float) -> bool:
+        if self._repo is not None and hasattr(self._repo, "get_login_attempt"):
+            count, locked_until = self._repo.get_login_attempt(username, ip)
+            if count >= max_failures and locked_until > now:
+                return True
+            if count >= max_failures and locked_until <= now:
+                self._repo.clear_login_attempts(username, ip)
+            return False
+        count, locked_until = self._failures.get((ip, username), (0, 0.0))
+        if count >= max_failures and locked_until > now:
+            return True
+        if count >= max_failures:
+            del self._failures[(ip, username)]
+        return False
+
+    def _record_scope_failure(self, ip: str, username: str, max_failures: int, lock_seconds: int, now: float) -> None:
+        if self._repo is not None and hasattr(self._repo, "record_login_failure"):
+            self._repo.record_login_failure(username, ip, now, max_failures, lock_seconds)
+            return
+        count, locked_until = self._failures.get((ip, username), (0, 0.0))
+        if count >= max_failures and locked_until <= now:
+            count = 0
+        new_count = count + 1
+        new_lock = (now + lock_seconds) if new_count >= max_failures else 0.0
+        self._failures[(ip, username)] = (new_count, new_lock)
+
+    def _clear_scope(self, ip: str, username: str) -> None:
+        if self._repo is not None and hasattr(self._repo, "clear_login_attempts"):
+            self._repo.clear_login_attempts(username, ip)
+            return
+        self._failures.pop((ip, username), None)
+
     def locked(self, key: tuple[str, str]) -> bool:
         ip, username = key
         now = float(self._now())
-        if self._repo is not None and hasattr(self._repo, "get_login_attempt"):
-            count, locked_until = self._repo.get_login_attempt(username, ip)
-            if count >= MAX_FAILURES and locked_until > now:
-                return True
-            if count >= MAX_FAILURES and locked_until <= now:
-                self._repo.clear_login_attempts(username, ip)
-            return False
-        count, locked_until = self._failures.get(key, (0, 0.0))
-        if count >= MAX_FAILURES and locked_until > now:
-            return True
-        if count >= MAX_FAILURES:
-            del self._failures[key]
-        return False
+        return (
+            self._is_scope_locked(ip, username, MAX_FAILURES, now)
+            or self._is_scope_locked(_ACCOUNT_SCOPE_IP, username, ACCOUNT_MAX_FAILURES, now)
+        )
 
     def failed(self, key: tuple[str, str]) -> None:
         ip, username = key
         now = float(self._now())
-        if self._repo is not None and hasattr(self._repo, "record_login_failure"):
-            self._repo.record_login_failure(username, ip, now, MAX_FAILURES, LOCK_SECONDS)
-            return
-        count, _ = self._failures.get(key, (0, 0.0))
-        new_count = count + 1
-        locked_until = (now + LOCK_SECONDS) if new_count >= MAX_FAILURES else 0.0
-        self._failures[key] = (new_count, locked_until)
+        self._record_scope_failure(ip, username, MAX_FAILURES, LOCK_SECONDS, now)
+        self._record_scope_failure(_ACCOUNT_SCOPE_IP, username, ACCOUNT_MAX_FAILURES, ACCOUNT_LOCK_SECONDS, now)
 
     def ok(self, key: tuple[str, str]) -> None:
         ip, username = key
-        if self._repo is not None and hasattr(self._repo, "clear_login_attempts"):
-            self._repo.clear_login_attempts(username, ip)
-            return
-        self._failures.pop(key, None)
+        self._clear_scope(ip, username)
+        self._clear_scope(_ACCOUNT_SCOPE_IP, username)
