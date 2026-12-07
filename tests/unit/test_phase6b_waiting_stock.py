@@ -48,6 +48,9 @@ class _FakeWhatsApp:
         self.sent_texts.append((to, text))
         return f"wamid.txt.{self._seq}"
 
+    def mark_read(self, message_id: str, *, typing: bool = False) -> None:
+        return None
+
 
 class _FakeInventory:
     def __init__(self, cars: list[Car]) -> None:
@@ -58,6 +61,17 @@ class _FakeInventory:
 
     def get_car(self, car_id: str) -> Car | None:
         return next((c for c in self._cars if c.id == car_id), None)
+
+
+class _FakeAgent:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def handle(self, phone: str, text: str, **kw):
+        from app.agent import AgentReply
+
+        self.calls.append((phone, text))
+        return AgentReply(text="AI reply: how can I help?", language="en")
 
 
 class _FakePhotos:
@@ -260,9 +274,14 @@ def test_yes_reply_extends_profile_and_marks_hot(tmp_path: Path):
             still_looking_sent_at=NOW - timedelta(hours=2),
         )
         repo.create_requirement(req)
+        repo.add_message(Message(
+            CID, phone, "out", "Are you still looking for a Swift?", NOW - timedelta(hours=2),
+            source="template", id="wamid.still.1", wa_id="wamid.still.1", status="sent", sender="system",
+            meta={"template": "tc_still_looking", "requirement_id": req.id, "kind": "still_looking"},
+        ))
 
         fake_wa = _FakeWhatsApp()
-        router = MessageRouter(cfg, repo, lambda: None, fake_wa, FixedClock(NOW))
+        router = MessageRouter(cfg, repo, lambda: _FakeAgent(), fake_wa, FixedClock(NOW))
         outcome = router.handle(InboundMessage(
             id="wamid.in.yes1",
             phone=phone,
@@ -270,6 +289,7 @@ def test_yes_reply_extends_profile_and_marks_hot(tmp_path: Path):
             timestamp=NOW,
             text="YES",
             profile_name="Deepak",
+            context_id="wamid.still.1",
         ))
         assert outcome == "still_looking_extended"
         updated_req = repo.get_requirement(CID, req.id)
@@ -279,6 +299,164 @@ def test_yes_reply_extends_profile_and_marks_hot(tmp_path: Path):
         assert updated_rating.temp == "hot"
         assert len(fake_wa.sent_texts) == 1
         assert "90 days" in fake_wa.sent_texts[0][1]
+    finally:
+        repo.close()
+
+
+def test_yes_in_normal_ai_conversation_is_not_intercepted(tmp_path: Path):
+    repo = SQLiteRepository(tmp_path / "p6b_ai_yes.sqlite3", lead_key_secret="p6b-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        phone = "+919877710005"
+        repo.save_customer(Customer(CID, phone, NOW, name="Arjun", consent=True, consent_source="chat", consent_at=NOW))
+        req = Requirement(
+            client_id=CID, phone=phone, created_at=NOW - timedelta(days=10),
+            expires_at=NOW + timedelta(days=80), model="Creta", status="active",
+        )
+        repo.create_requirement(req)
+
+        fake_wa = _FakeWhatsApp()
+        fake_agent = _FakeAgent()
+        router = MessageRouter(cfg, repo, lambda: fake_agent, fake_wa, FixedClock(NOW))
+        for idx, phrase in enumerate(("yes", "Yes", "YES", "haan", "athe"), 1):
+            outcome = router.handle(InboundMessage(
+                id=f"wamid.in.norm.{idx}",
+                phone=phone,
+                type="text",
+                timestamp=NOW + timedelta(minutes=idx),
+                text=phrase,
+                profile_name="Arjun",
+            ))
+            assert outcome == "replied"
+        assert len(fake_agent.calls) == 5
+    finally:
+        repo.close()
+
+
+def test_yes_after_auto_match_marks_hot(tmp_path: Path):
+    repo = SQLiteRepository(tmp_path / "p6b_am_yes.sqlite3", lead_key_secret="p6b-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        phone = "+919877710006"
+        repo.save_customer(Customer(CID, phone, NOW - timedelta(days=2), name="Kiran", consent=True, consent_source="chat", consent_at=NOW - timedelta(days=2)))
+        repo.save_rating(Rating(CID, phone, NOW - timedelta(days=2), temp="cold", reason="Creta", stage="waiting_for_stock"))
+        repo.add_message(Message(
+            CID, phone, "out", "[Stock alert] Creta available", NOW - timedelta(hours=3),
+            source="template", id="wamid.am.1", wa_id="wamid.am.1", alert_id="batch1",
+            meta={"template": "tc_car_alert_1", "cars": ["TC-1001"]}, status="sent", sender="system",
+        ))
+
+        fake_wa = _FakeWhatsApp()
+        fake_agent = _FakeAgent()
+        router = MessageRouter(cfg, repo, lambda: fake_agent, fake_wa, FixedClock(NOW))
+
+        # First inbound message with variation "haan" after auto-match marks HOT
+        outcome = router.handle(InboundMessage(
+            id="wamid.in.am1",
+            phone=phone,
+            type="text",
+            timestamp=NOW,
+            text="haan",
+            profile_name="Kiran",
+        ))
+        assert outcome == "alert_yes_hot"
+        assert repo.get_rating(CID, phone).temp == "hot"
+        assert fake_agent.calls == []
+
+        # Second inbound message ("yes") is NOT intercepted and goes to AI normally
+        c = repo.get_customer(CID, phone)
+        c.last_inbound_at = NOW
+        repo.save_customer(c)
+        outcome2 = router.handle(InboundMessage(
+            id="wamid.in.am2",
+            phone=phone,
+            type="text",
+            timestamp=NOW + timedelta(minutes=1),
+            text="yes",
+            profile_name="Kiran",
+        ))
+        assert outcome2 == "replied"
+        assert len(fake_agent.calls) == 1
+    finally:
+        repo.close()
+
+
+def test_yes_10_days_after_template_goes_to_ai(tmp_path: Path):
+    repo = SQLiteRepository(tmp_path / "p6b_old_yes.sqlite3", lead_key_secret="p6b-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        phone = "+919877710007"
+        repo.save_customer(Customer(CID, phone, NOW - timedelta(days=20), name="Vikram", consent=True, consent_source="chat", consent_at=NOW - timedelta(days=20)))
+        req = Requirement(
+            client_id=CID, phone=phone, created_at=NOW - timedelta(days=20),
+            expires_at=NOW + timedelta(days=70), model="Nexon", status="active",
+            still_looking_sent_at=NOW - timedelta(days=10),
+        )
+        repo.create_requirement(req)
+        repo.add_message(Message(
+            CID, phone, "out", "Are you still looking for a Nexon?", NOW - timedelta(days=10),
+            source="template", id="wamid.still.old", wa_id="wamid.still.old", status="sent", sender="system",
+            meta={"template": "tc_still_looking", "requirement_id": req.id, "kind": "still_looking"},
+        ))
+
+        fake_wa = _FakeWhatsApp()
+        fake_agent = _FakeAgent()
+        router = MessageRouter(cfg, repo, lambda: fake_agent, fake_wa, FixedClock(NOW))
+        outcome = router.handle(InboundMessage(
+            id="wamid.in.old1",
+            phone=phone,
+            type="text",
+            timestamp=NOW,
+            text="yes",
+            profile_name="Vikram",
+        ))
+        assert outcome == "replied"
+        assert len(fake_agent.calls) == 1
+        assert repo.get_requirement(CID, req.id).expires_at == NOW + timedelta(days=70)
+    finally:
+        repo.close()
+
+
+def test_check_matches_now_respects_cooldown_and_opt_out(tmp_path: Path):
+    repo = SQLiteRepository(tmp_path / "p6b_cool.sqlite3", lead_key_secret="p6b-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        phone1 = "+919877710008"
+        repo.save_customer(Customer(CID, phone1, NOW, name="CoolUser", consent=True, consent_source="chat", consent_at=NOW))
+        req1 = Requirement(
+            client_id=CID, phone=phone1, created_at=NOW - timedelta(days=5),
+            expires_at=NOW + timedelta(days=85), make="Hyundai", model="Creta", status="active",
+        )
+        repo.create_requirement(req1)
+
+        phone2 = "+919877710009"
+        repo.save_customer(Customer(CID, phone2, NOW, name="OptedOutUser", consent=True, opted_out_at=NOW - timedelta(days=1)))
+        req2 = Requirement(
+            client_id=CID, phone=phone2, created_at=NOW - timedelta(days=5),
+            expires_at=NOW + timedelta(days=85), make="Hyundai", model="Creta", status="active",
+        )
+        repo.create_requirement(req2)
+
+        car1 = _sample_car("TC-2001", "Creta", 2022, 850000)
+        car2 = _sample_car("TC-2002", "Creta", 2023, 900000)
+        fake_wa = _FakeWhatsApp()
+        fake_inv = _FakeInventory([car1, car2])
+
+        # First check sends alert for phone1
+        eng1 = AlertEngine(cfg, repo, lambda: fake_inv, fake_wa, FixedClock(NOW), photos=lambda: _FakePhotos())
+        r1 = eng1.run_for_requirement(req1.id)
+        assert r1.sent == 1
+
+        # Second check 1 day later is blocked by 3-day cooldown
+        eng2 = AlertEngine(cfg, repo, lambda: fake_inv, fake_wa, FixedClock(NOW + timedelta(days=1)), photos=lambda: _FakePhotos())
+        r2 = eng2.run_for_requirement(req1.id)
+        assert r2.sent == 0
+        assert r2.skipped.get("already alerted within 3 days") == 1
+
+        # Opted-out customer is skipped
+        r3 = eng1.run_for_requirement(req2.id)
+        assert r3.sent == 0
+        assert r3.skipped.get("opted out") == 1
     finally:
         repo.close()
 

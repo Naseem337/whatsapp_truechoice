@@ -214,6 +214,8 @@ class LeadsConfig(BaseModel):
     """Yard-visitor leads created with the staff LEAD command."""
 
     expiry_days: int = Field(90, ge=1, le=730)
+    yes_reply_window_days: int = Field(7, ge=1, le=30)
+    yes_phrases: list[str] = ["yes", "ok", "haan", "athe", "👍"]
 
 
 class BranchConfig(BaseModel):

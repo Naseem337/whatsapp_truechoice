@@ -40,8 +40,8 @@ log = logging.getLogger(__name__)
 
 Outcome = Literal[
     "duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "still_looking_extended",
-    "paused", "ignored", "restarted", "unsupported", "voice_problem", "replied", "send_failed",
-    "staff_replied",
+    "alert_yes_hot", "paused", "ignored", "restarted", "unsupported", "voice_problem", "replied",
+    "send_failed", "staff_replied",
 ]
 
 SILENT_TYPES = frozenset({"reaction", "sticker"})  # never answered
@@ -185,6 +185,10 @@ class MessageRouter:
         body_fallback = msg.text or msg.caption or (msg.filename if msg.type == "document" and msg.filename else f"[{msg.type}]")
 
         pending = self.repo.get_pending_action(cid, phone) if msg.is_text else None
+        if msg.is_text and (outcome := self._try_template_yes_intercept(
+            customer, msg.text, msg.id, now, "customer", in_meta, msg.context_id
+        )):
+            return outcome
         if msg.type in SILENT_TYPES or (msg.is_text and is_emoji_only(msg.text) and not pending):
             # A reaction, sticker or lone emoji needs no answer (user, 2026-10-21): keep a record, say nothing.
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
@@ -329,48 +333,123 @@ class MessageRouter:
             customer.language = language
             self._send(phone, self.leads.accept_consent(customer), store=True, source="system")
             return "lead_consent"
-        if classify_confirmation(text) == "yes":
-            now = self.clock.now()
-            awaiting = [
-                req for req in self.repo.list_requirements(cid, "active", phone)
-                if req.still_looking_sent_at is not None and req.expires_at > now
-            ]
-            if awaiting:
-                store_in()
-                ttl_days = self.config.business_rules.alerts.requirement_ttl_days
-                for req in awaiting:
-                    req.expires_at = now + timedelta(days=ttl_days)
-                    req.still_looking_sent_at = None
-                    req.unanswered_alerts = 0
-                    req.updated_at = now
-                    self.repo.save_requirement(req)
-                from app.storage.models import LeadActivity, Rating
-                existing_rating = self.repo.get_rating(cid, phone)
-                if existing_rating is not None:
-                    existing_rating.temp = "hot"
-                    if existing_rating.stage in ("sold", "lost", "nurture"):
-                        existing_rating.stage = "waiting_for_stock"
-                    existing_rating.updated_at = now
-                    self.repo.save_rating(existing_rating)
-                else:
-                    self.repo.save_rating(Rating(
-                        cid, phone, now, temp="hot",
-                        reason=f"Still looking for {awaiting[0].model or 'car'}",
-                        stage="waiting_for_stock",
-                    ))
-                self.repo.add_activity(LeadActivity(
-                    cid, phone, "rating", "customer", now,
-                    f"Replied YES to 'still looking' — extended {ttl_days} days, marked HOT",
-                ))
-                model_label = awaiting[0].model or "car"
-                self._send(
-                    phone,
-                    f"Great! We've extended your search for {model_label} by {ttl_days} days and will WhatsApp you as soon as a match arrives.",
-                    store=True,
-                    source="system",
-                )
-                return "still_looking_extended"
         return None
+
+    def _try_template_yes_intercept(
+        self, customer: Customer, text: str, msg_id: str, now: datetime,
+        source: str, in_meta: dict[str, Any] | None, context_id: str | None,
+    ) -> Outcome | None:
+        if not self._is_yes_variation(text):
+            return None
+        cid, phone = self.config.client_id, customer.phone
+        tpl_kind = self._matching_recent_template(cid, phone, customer, context_id)
+        if tpl_kind is None:
+            return None
+
+        def store_in() -> None:
+            self.repo.add_message(Message(
+                cid, phone, "in", text, now,
+                source="voice" if source == "voice" else "customer",
+                id=msg_id, wa_id=msg_id, meta=dict(in_meta or {}),
+            ))
+
+        if tpl_kind == "still_looking":
+            active = self.repo.list_requirements(cid, "active", phone)
+            awaiting = [r for r in active if r.still_looking_sent_at is not None] or active
+            if not awaiting:
+                return None
+            store_in()
+            ttl_days = self.config.business_rules.alerts.requirement_ttl_days
+            for req in awaiting:
+                req.expires_at = now + timedelta(days=ttl_days)
+                req.still_looking_sent_at = None
+                req.unanswered_alerts = 0
+                req.updated_at = now
+                self.repo.save_requirement(req)
+            self._mark_lead_hot(
+                cid, phone, now,
+                default_reason=f"Still looking for {awaiting[0].model or 'car'}",
+                activity_text=f"Replied YES to 'still looking' — extended {ttl_days} days, marked HOT",
+            )
+            model_label = awaiting[0].model or "car"
+            self._send(
+                phone,
+                f"Great! We've extended your search for {model_label} by {ttl_days} days and will WhatsApp you as soon as a match arrives.",
+                store=True,
+                source="system",
+            )
+            return "still_looking_extended"
+
+        store_in()
+        self._mark_lead_hot(
+            cid, phone, now,
+            default_reason="Auto-match stock alert",
+            activity_text="Replied YES to auto-match alert — marked HOT",
+        )
+        self._send(
+            phone,
+            "Great! Our team will reach out to you shortly with the car details.",
+            store=True,
+            source="system",
+        )
+        return "alert_yes_hot"
+
+    def _is_yes_variation(self, text: str) -> bool:
+        cleaned = (text or "").strip().casefold()
+        if not cleaned:
+            return False
+        phrases = {p.strip().casefold() for p in self.config.leads.yes_phrases if p.strip()}
+        return cleaned.rstrip("!. ") in phrases or classify_confirmation(text) == "yes"
+
+    def _matching_recent_template(
+        self, cid: str, phone: str, customer: Customer, context_id: str | None
+    ) -> Literal["still_looking", "auto_match"] | None:
+        now = self.clock.now()
+        window_since = now - timedelta(days=self.config.leads.yes_reply_window_days)
+        still_tpl = self.config.whatsapp.templates.get("still_looking", "tc_still_looking")
+        alert_tpls = {
+            self.config.whatsapp.templates.get(k)
+            for k in ("car_alert_1", "car_alert_2", "car_alert_3")
+            if self.config.whatsapp.templates.get(k)
+        }
+        recent_tpls: list[tuple[Message, Literal["still_looking", "auto_match"]]] = []
+        for m in self.repo.list_messages(cid, phone, 30):
+            if m.direction != "out" or m.source != "template" or m.ts < window_since:
+                continue
+            tpl_name = (m.meta or {}).get("template")
+            if (m.meta or {}).get("kind") == "still_looking" or tpl_name == still_tpl:
+                recent_tpls.append((m, "still_looking"))
+            elif m.alert_id is not None or "cars" in (m.meta or {}) or tpl_name in alert_tpls:
+                recent_tpls.append((m, "auto_match"))
+        if not recent_tpls:
+            return None
+        if context_id:
+            for m, kind in recent_tpls:
+                if m.wa_id == context_id or m.id == context_id:
+                    return kind
+            return None
+        latest_msg, latest_kind = max(recent_tpls, key=lambda pair: pair[0].ts)
+        if customer.last_inbound_at is None or customer.last_inbound_at < latest_msg.ts:
+            return latest_kind
+        return None
+
+    def _mark_lead_hot(
+        self, cid: str, phone: str, now: datetime, *, default_reason: str, activity_text: str
+    ) -> None:
+        from app.storage.models import LeadActivity, Rating
+
+        existing_rating = self.repo.get_rating(cid, phone)
+        if existing_rating is not None:
+            existing_rating.temp = "hot"
+            if existing_rating.stage in ("sold", "lost", "nurture"):
+                existing_rating.stage = "waiting_for_stock"
+            existing_rating.updated_at = now
+            self.repo.save_rating(existing_rating)
+        else:
+            self.repo.save_rating(Rating(
+                cid, phone, now, temp="hot", reason=default_reason, stage="waiting_for_stock",
+            ))
+        self.repo.add_activity(LeadActivity(cid, phone, "rating", "customer", now, activity_text))
 
     def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,
               source: str = "ai_agent") -> bool:

@@ -178,7 +178,7 @@ class AlertEngine:
         wish = Wish(f"req:{req.id}", req.phone, want, req.created_at)
         report.waiting = 1
         seen_manual = {c.id: max(req.created_at + timedelta(seconds=1), now) for c in available}
-        self._alert_customer(req.phone, [wish], available, seen_manual, inventory, now, report)
+        self._alert_customer(req.phone, [wish], available, seen_manual, inventory, now, report, cooldown_days=3)
         return report
 
     def run_for_car(self, car: Car, *, dry_run: bool = False) -> AlertReport:

@@ -167,6 +167,8 @@ voice:
 # Yard-visitor leads (staff command: LEAD <phone> <what they want>).
 leads:
   expiry_days: 90          # stop alerting after this many days
+  yes_reply_window_days: 7
+  yes_phrases: ["yes", "ok", "haan", "athe", "👍"]
 
 dashboard:
   password_secret: truechoice/dashboard_password
