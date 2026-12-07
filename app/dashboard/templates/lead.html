@@ -73,7 +73,7 @@
 
     {% if user.is_admin or user.department == "marketing" or user.has_capability("assign") %}
     <section class="panel">
-      <header class="panel-h"><h2>{% if user.is_admin or user.has_capability("assign") %}Forward &amp; Assign{% else %}Report to Sales Manager{% endif %}</h2><span class="tag">{{ "Auto-assign ON" if auto_assign else "Manual" }}</span></header>
+      <header class="panel-h"><h2>{% if user.is_admin or user.has_capability("assign") %}Forward &amp; Assign{% else %}Report to Sales Manager{% endif %}</h2></header>
       <div class="form pad">
         {% if user.is_admin or user.department == "marketing" %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/forward" class="form" style="gap:8px;">

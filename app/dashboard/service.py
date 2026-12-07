@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -22,12 +23,13 @@ from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
 from app.inventory.aliases import ModelAliases
 from app.inventory.composite_adapter import yard_car_to_car
-from app.leads.rating import auto_assign_rating
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser, YardCar, new_id)
 from app.storage.repository import Repository
 
+log = logging.getLogger(__name__)
 TABS = ("hot", "warm", "cold", "forwarded", "followups", "closed")
+REMOVED_ROLES: frozenset[str] = frozenset({"purchase_manager", "purchase_executive", "crm", "technical_staff"})
 FORWARD_TYPES = ("converted", "office_visit", "follow_up")
 FORWARD_LABELS = {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}
 STAGE_LABELS = {
@@ -122,6 +124,18 @@ class DashboardService:
                 backfill(self.cid, self.key, recompute=bool(stored_sig))
                 if set_set:
                     set_set(self.cid, "lead_key_sig", sig, self.clock.now())
+        mig_fn = getattr(self.repo, "migrate_removed_roles", None)
+        get_set = getattr(self.repo, "get_setting", None)
+        set_set = getattr(self.repo, "set_setting", None)
+        if mig_fn is not None and get_set is not None and not get_set(self.cid, "role_cleanup_v1"):
+            report = mig_fn(self.cid, REMOVED_ROLES, target_role="marketing_manager")
+            if set_set:
+                set_set(self.cid, "role_cleanup_v1", "1", self.clock.now())
+            if report.get("deactivated_users") or report.get("reassigned_leads"):
+                log.warning(
+                    "Role cleanup migration for %s: reassigned %d CRM lead(s) to %s; deactivated %s",
+                    self.cid, report["reassigned_leads"], report["reassigned_to"], report["deactivated_users"],
+                )
 
     # ------------------------------------------------------------------ users
 
@@ -545,7 +559,7 @@ class DashboardService:
             "sla_alerts": self._cards_bulk(user, sla_ratings[:10], today),
             "sla_count": len(sla_ratings),
             "can_assign": can_assign,
-            "assignees": self.assignable_staff() if can_assign else [],
+            "assignees": self.assignable_staff(user) if can_assign else [],
         }
         if user.is_admin:
             data["team"] = self._team_rows()
@@ -569,7 +583,7 @@ class DashboardService:
         configured = [(r.key, r.label, r.department) for r in self.config.organization.roles]
         seen = {k for k, _, _ in configured}
         for u in self.repo.list_staff(self.cid, active_only=False):
-            if u.role and u.role not in seen and u.role != "admin":
+            if u.role and u.role not in seen and u.role != "admin" and u.role not in REMOVED_ROLES:
                 seen.add(u.role)
                 configured.append((u.role, u.display_role, u.department))
         return configured or [("salesman", "Sales Executive", "sales")]
@@ -761,11 +775,18 @@ class DashboardService:
         staff = self.repo.get_staff(self.cid, username)
         return staff.name if staff else username
 
+    def unlock_account(self, user: StaffUser, username: str) -> None:
+        self._admin(user)
+        target = self._salesman(username)
+        clear_fn = getattr(self.repo, "clear_login_attempts", None)
+        if clear_fn is not None:
+            clear_fn(target.username)
+
     def _owned(self, user: StaffUser, key: str) -> Rating:
         if not (user.has_section("leads") or user.has_section("calls")):
             raise DashboardError("You do not have permission to access leads.")
         r = self._rating_for(key)
-        if not r:
+        if not r or not self._visible(user, r):
             raise DashboardError("Lead not found.")
         return r
 
@@ -832,11 +853,17 @@ class DashboardService:
         self.repo.set_setting(self.cid, "auto_assign_leads", "1" if enabled else "0", self.clock.now())
         return enabled
 
-    def assignable_staff(self) -> list[StaffUser]:
+    def assignable_staff(self, user: StaffUser | None = None) -> list[StaffUser]:
         staff = [
             u for u in self.repo.list_staff(self.cid, active_only=True)
             if u.has_section("leads") and (u.department == "sales" or u.role in ("salesman", "sales_executive", "branch_manager"))
         ]
+        if user is not None and user.role == "branch_manager":
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            staff = [
+                u for u in staff
+                if u.showroom in branches or any(b in branches for b in u.assigned_branches)
+            ]
         staff.sort(key=lambda u: (0 if u.role in ("sales_executive", "salesman") else 1, u.name))
         return staff
 
@@ -870,6 +897,11 @@ class DashboardService:
         target = self.repo.get_staff(self.cid, clean)
         if not target or not target.active:
             raise DashboardError("Selected staff member was not found or is inactive.")
+        if user.role == "branch_manager":
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            target_branches = set(target.assigned_branches) | ({target.showroom} if target.showroom else set())
+            if not (branches & target_branches):
+                raise DashboardError("Branch Managers can only assign leads within their own branch.")
         r.assigned_to = target.username
         if not r.accepted_by:
             r.accepted_by = user.username
@@ -922,8 +954,6 @@ class DashboardService:
         prefix = f"Forwarded ({kind_label}) to Sales Manager" if kind_label else "Forwarded to Sales Manager"
         msg = f"{prefix} by {user.name}" + (f": {clean_note}" if clean_note else "")
         self._log(r, user, "assign", msg)
-        if self.auto_assign_enabled():
-            return auto_assign_rating(self.repo, self.cid, r, now, by=user.username)
         r.updated_at = now
         self._save_rating(r)
         return None

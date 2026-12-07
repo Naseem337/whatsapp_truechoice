@@ -59,7 +59,7 @@ def test_all_dashboard_form_post_routes_reject_missing_or_invalid_csrf(tmp_path:
             assert full_path.startswith("/d/"), f"Unexpected unprotected POST route outside /d/: {full_path}"
             protected_paths.append(full_path)
 
-        assert len(protected_paths) >= 17
+        assert len(protected_paths) >= 16
 
         with TestClient(app, follow_redirects=False) as client:
             assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303

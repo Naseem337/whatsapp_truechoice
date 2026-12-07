@@ -137,7 +137,15 @@ class Repository(Protocol):
         self, username: str, ip: str, now_ts: float, max_failures: int, lock_seconds: int
     ) -> None: ...
 
-    def clear_login_attempts(self, username: str, ip: str) -> None: ...
+    def clear_login_attempts(self, username: str, ip: str | None = None) -> None: ...
+
+    def migrate_removed_roles(
+        self,
+        client_id: str,
+        removed_roles: frozenset[str],
+        *,
+        target_role: str = "marketing_manager",
+    ) -> dict[str, Any]: ...
 
     # ------------------------------------------------------------------ dashboard logins and lead history
     def get_staff(self, client_id: str, username: str) -> StaffUser | None: ...

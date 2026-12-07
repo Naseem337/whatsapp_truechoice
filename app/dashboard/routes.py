@@ -24,7 +24,9 @@ from app.core.money import format_lakh
 from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
-from app.dashboard.service import (STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up)
+from app.dashboard.service import (
+    REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
+)
 from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound, get_settings
 from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
@@ -317,21 +319,6 @@ def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = ""
     return _leads_page(request, client_id, service, user, tab, showroom, page, msg, assigned, ftype, q)
 
 
-@router.post("/leads/auto-assign", dependencies=[Depends(verify_form_csrf)])
-def leads_auto_assign(request: Request, client_id: str, enabled: str = Form("0"), back: str = Form("")):
-    service, user = _current(request, client_id)
-    if not user:
-        return _login_redirect(client_id)
-    try:
-        is_on = service.set_auto_assign(user, enabled == "1")
-    except DashboardError as exc:
-        target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
-        return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(str(exc))}", status_code=303)
-    target = back if back.startswith(f"/d/{client_id}/") else f"/d/{client_id}/leads?tab=hot"
-    note = "Auto-assign is now ON." if is_on else "Auto-assign is now OFF (manual assignment)."
-    return RedirectResponse(f"{target}{'&' if '?' in target else '?'}msg={quote(note)}", status_code=303)
-
-
 @router.post("/leads/bulk", dependencies=[Depends(verify_form_csrf)])
 def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), temp: str = Form(""),
                stage: str = Form(""), assign_to: str = Form(""), back: str = Form("")):
@@ -369,7 +356,7 @@ def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=No
                  cards=cards, total=total, page=page, pages=pages,
                  counts=counts, tabs=TABS, rooms=rooms, f_room=showroom, f_assigned=assigned, f_type=ftype,
                  f_q=q, auto_assign=service.auto_assign_enabled(),
-                 assignees=service.assignable_staff(),
+                 assignees=service.assignable_staff(user),
                  ago=lambda v: _ago(v, service.clock.now()))
 
 
@@ -391,7 +378,7 @@ def team(request: Request, client_id: str, msg: str | None = None):
     return _page(request, "team.html", client_id, user=user, active="team", rows=service.team(user), rooms=rooms,
                  org=service.org_summary(), sections=service.available_sections(),
                  capabilities=service.available_capabilities(), roles=service.available_roles(),
-                 msg=msg, counts={}, ago=lambda v: _ago(v, service.clock.now()))
+                 removed_roles=REMOVED_ROLES, msg=msg, counts={}, ago=lambda v: _ago(v, service.clock.now()))
 
 
 @router.post("/team/add", dependencies=[Depends(verify_form_csrf)])
@@ -448,6 +435,18 @@ def team_role(request: Request, client_id: str, username: str, role: str = Form(
     return _team_redirect(client_id, "Role updated.")
 
 
+@router.post("/team/{username}/unlock", dependencies=[Depends(verify_form_csrf)])
+def team_unlock(request: Request, client_id: str, username: str):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        service.unlock_account(user, username)
+    except DashboardError as exc:
+        return _team_redirect(client_id, str(exc))
+    return _team_redirect(client_id, "Account unlocked.")
+
+
 @router.post("/team/{username}/active", dependencies=[Depends(verify_form_csrf)])
 def team_active(request: Request, client_id: str, username: str, active: str = Form("1")):
     service, user = _current(request, client_id)
@@ -487,7 +486,7 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
                  stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
                  rooms=service.filters(user),
                  auto_assign=service.auto_assign_enabled(),
-                 assignees=service.assignable_staff(),
+                 assignees=service.assignable_staff(user),
                  tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
                  in7=quick_follow_up(service.clock, 7),
                  follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
@@ -505,14 +504,12 @@ def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""
     if not user:
         return _login_redirect(client_id)
     try:
-        assigned = service.forward_to_sales(
+        service.forward_to_sales(
             user, key, note, showroom=showroom, follow_up=follow_up or None, forward_type=forward_type
         )
     except DashboardError as exc:
         return _back(client_id, key, str(exc))
-    if assigned is not None:
-        return _back(client_id, key, f"Forwarded and auto-assigned to {assigned.name}.")
-    return _back(client_id, key, "Forwarded to Sales Manager for manual assignment.")
+    return _back(client_id, key, "Forwarded to Sales Manager for assignment.")
 
 
 @router.post("/lead/{key}/accept", dependencies=[Depends(verify_form_csrf)])
@@ -824,6 +821,8 @@ def api_conversation_messages(
     inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
     try:
         data = inbox.get_messages(user, key, limit=limit, before_seq=before_seq, after_seq=after_seq)
+    except PermissionDeniedError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except DashboardError as exc:
         raise HTTPException(404, str(exc)) from exc
     return JSONResponse(data)

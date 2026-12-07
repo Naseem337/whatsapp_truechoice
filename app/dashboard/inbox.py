@@ -387,6 +387,9 @@ class InboxService:
             auto_resume_cutoff=cutoff,
             manual_reasons=MANUAL_PAUSE_REASONS,
         )
+        if user.role in ("sales_executive", "branch_manager"):
+            matched_rows = [r for r in matched_rows if self._can_access_phone(user, r["phone"])]
+            total_filtered = len(matched_rows)
         self._cache_phones([r["phone"] for r in matched_rows])
 
         items: list[dict[str, Any]] = []
@@ -472,11 +475,29 @@ class InboxService:
 
     # ------------------------------------------------------------------ messages & header
 
-    def _require_phone(self, key: str) -> str:
+    def _can_access_phone(self, user: StaffUser, phone: str) -> bool:
+        if user.role == "sales_executive":
+            r = self.repo.get_rating(self.cid, phone)
+            return bool(r and r.assigned_to == user.username)
+        if user.role == "branch_manager":
+            r = self.repo.get_rating(self.cid, phone)
+            if r is None or not r.showroom:
+                return True
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            return r.showroom in branches or r.assigned_to == user.username
+        return True
+
+    def _require_phone(self, key: str, user: StaffUser | None = None) -> str:
         phone = self.resolve_phone(key)
         if not phone:
             raise DashboardError("Conversation not found.")
+        if user is not None and not self._can_access_phone(user, phone):
+            raise PermissionDeniedError("You do not have permission to access this conversation.")
         return phone
+
+    def _pause_ai_on_reply(self, phone: str, cust: Customer | None, now: datetime) -> None:
+        if cust is None or not cust.bot_paused:
+            self.repo.set_bot_paused(self.cid, phone, True, at=now, reason="dashboard_reply")
 
     def _handoff_and_staff_details(self, phone: str) -> dict[str, str | None]:
         """Extract latest handoff summary, staff notification status, and latest staff sender from real records."""
@@ -570,7 +591,7 @@ class InboxService:
         before_seq: int | None = None,
         after_seq: int | None = None,
     ) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         now = self.clock.now()
         msgs, has_more = self.repo.list_messages_page(
             self.cid, phone, limit=limit, before_seq=before_seq, after_seq=after_seq,
@@ -596,7 +617,7 @@ class InboxService:
     ) -> dict[str, Any]:
         if not (user.has_section("whatsapp") or user.has_section("inbox")) or not user.has_capability("whatsapp_reply"):
             raise PermissionDeniedError("You do not have permission to send WhatsApp replies.")
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         body = (text or "").strip()
         if not body:
             raise DashboardError("Message cannot be empty.")
@@ -615,6 +636,7 @@ class InboxService:
 
         source = "dashboard_admin" if user.is_admin else "dashboard_salesman"
         self.runtime.router.note_human_outbound(phone, now)
+        self._pause_ai_on_reply(phone, cust, now)
         number_id = cust.number_id if cust else None
 
         try:
@@ -680,7 +702,7 @@ class InboxService:
         car_id: str | None = None,
         client_msg_id: str = "",
     ) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         template_name = template_name.strip()
         language = (language or "en").strip()
         if not template_name:
@@ -727,6 +749,7 @@ class InboxService:
         cust = self.repo.get_customer(self.cid, phone)
         number_id = cust.number_id if cust else None
         self.runtime.router.note_human_outbound(phone, now)
+        self._pause_ai_on_reply(phone, cust, now)
 
         rendered = matched.get("body_text") or f"[Template: {template_name}]"
         for idx, val in enumerate(cleaned_params, 1):
@@ -776,7 +799,7 @@ class InboxService:
         caption: str = "",
         is_voice: bool = False,
     ) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         if not data:
             raise DashboardError("Uploaded file is empty.")
         now = self.clock.now()
@@ -848,6 +871,7 @@ class InboxService:
             media_kind = "document"
 
         self.runtime.router.note_human_outbound(phone, now)
+        self._pause_ai_on_reply(phone, cust, now)
         try:
             with self.runtime.whatsapp.use(number_id):
                 media_id = self.runtime.whatsapp.upload_media(upload_bytes, upload_mime, filename)
@@ -896,7 +920,7 @@ class InboxService:
         return self._serialize_message(msg, now)
 
     def retry_message(self, user: StaffUser, key: str, message_id: str) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         msg = self.repo.get_message(self.cid, message_id)
         if msg is None or msg.phone != phone:
             raise DashboardError("Message not found.")
@@ -974,7 +998,7 @@ class InboxService:
     # ------------------------------------------------------------------ AI controls & read state
 
     def set_ai_paused(self, user: StaffUser, key: str, paused: bool) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         now = self.clock.now()
         cust = self.repo.get_or_create_customer(self.cid, phone, now)
         if cust.bot_paused != paused:
@@ -987,14 +1011,14 @@ class InboxService:
         return self.conversation_header(user, phone)
 
     def mark_read(self, user: StaffUser, key: str) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         cleared = self.repo.mark_conversation_read(self.cid, phone, self.clock.now())
         return {"key": key, "cleared": cleared, "unread_count": 0}
 
     # ------------------------------------------------------------------ right panel: profile, notes, activity
 
     def get_profile(self, user: StaffUser, key: str) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         now = self.clock.now()
         cust = self.repo.get_customer(self.cid, phone)
         rating = self.repo.get_rating(self.cid, phone)
@@ -1121,7 +1145,7 @@ class InboxService:
         }
 
     def add_note(self, user: StaffUser, key: str, text: str) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         clean = (text or "").strip()[:1000]
         if not clean:
             raise DashboardError("Note cannot be empty.")
@@ -1140,7 +1164,7 @@ class InboxService:
         }
 
     def edit_note(self, user: StaffUser, key: str, note_id: str, text: str) -> dict[str, Any]:
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         existing = self.repo.get_activity(self.cid, note_id)
         if existing is None or existing.phone != phone or existing.kind != "note" or existing.by == "bot":
             raise DashboardError("Note not found.")
@@ -1168,7 +1192,7 @@ class InboxService:
     def delete_note(self, user: StaffUser, key: str, note_id: str) -> bool:
         if user.role != "admin":
             raise PermissionDeniedError("Only an admin can delete customer notes.")
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         existing = self.repo.get_activity(self.cid, note_id)
         if existing is None or existing.phone != phone or existing.kind != "note" or existing.by == "bot":
             raise DashboardError("Note not found.")
@@ -1176,7 +1200,7 @@ class InboxService:
 
     def get_activity_feed(self, user: StaffUser, key: str, *, limit: int = 80) -> dict[str, Any]:
         """Unified activity timeline without mixing raw customer messages and internal staff notes."""
-        phone = self._require_phone(key)
+        phone = self._require_phone(key, user)
         events: list[tuple[datetime, dict[str, Any]]] = []
 
         # 1. Lead, AI pause/resume, handoff, call & staff events (excluding internal staff notes)

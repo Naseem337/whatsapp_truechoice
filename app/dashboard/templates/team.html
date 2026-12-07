@@ -15,7 +15,9 @@
         <span class="row-t">
           <b>{{ t.user.name }}
             <span class="tag">{{ t.user.display_role }}</span>
-            {% if not t.user.active %} <span class="tag">Inactive</span>{% endif %}
+            {% if not t.user.active %}
+              {% if t.user.role in removed_roles %}<span class="tag warn">Deactivated – role removed</span>{% else %}<span class="tag">Inactive</span>{% endif %}
+            {% endif %}
           </b>
           <small>{{ t.user.showroom or "All branches" }} · <span class="num">{{ t.user.username }}</span>{% if t.user.phone %} · <span class="num">{{ t.user.phone }}</span>{% endif %}</small>
           <small class="num">{{ t.called_today }} call{{ "" if t.called_today == 1 else "s" }} today</small>
@@ -43,6 +45,10 @@
               <input name="pin" type="password" minlength="4" required placeholder="New PIN" autocomplete="new-password" aria-label="New PIN">
               <button class="btn primary sm" type="submit">Save</button>
             </form></details>
+          <form method="post" action="{{ base }}/team/{{ t.user.username }}/unlock">
+            {{ csrf_field() }}
+            <button class="btn sm" type="submit">Unlock account</button>
+          </form>
           <form method="post" action="{{ base }}/team/{{ t.user.username }}/active">
             {{ csrf_field() }}
             <input type="hidden" name="active" value="{{ 0 if t.user.active else 1 }}">

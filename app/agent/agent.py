@@ -16,7 +16,7 @@ from app.agent import prompts
 from app.agent.confirmation import resolve_pending
 from app.agent.prefetch import stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
-from app.leads.rating import auto_assign_rating, update_rating
+from app.leads.rating import update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import TOOL_SPECS, HandoffRequest, ToolContext, run_tool
 from app.core.client_config import ClientConfig
@@ -255,9 +255,6 @@ class Agent:
         reply.saved = list(ctx.saved)
         rating = update_rating(self.repo, cid, phone, now, text, reply.tools_used,
                                reply.handoff.reason if reply.handoff else None, ctx.showroom)
-        if rating.temp in ("hot", "warm") and rating.assigned_to is None \
-                and self.repo.get_setting(cid, "auto_assign_leads") == "1":
-            auto_assign_rating(self.repo, cid, rating, now, by="bot")
         reply.photos = list(ctx.photos) if reply.guardrail in ("ok", "rewritten") else []
         if want_voice and not reply.has_car_details:  # car details go as text only, so no voice is made for them
             spoken = self._spoken(reply, facts, meter)

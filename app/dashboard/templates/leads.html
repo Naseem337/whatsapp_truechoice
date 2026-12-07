@@ -5,16 +5,6 @@
 {% block title %}{{ labels[tab] }} leads{% endblock %}
 {% block crumbs %}<h1>Leads</h1>{% endblock %}
 {% block actions %}
-{% if user.is_admin %}
-<form method="post" action="{{ base }}/leads/auto-assign" style="display:inline;">
-  {{ csrf_field() }}
-  <input type="hidden" name="enabled" value="{{ 0 if auto_assign else 1 }}">
-  <input type="hidden" name="back" value="{{ base }}/leads?tab={{ tab }}">
-  <button class="btn{% if auto_assign %} primary{% endif %}" type="submit" title="Toggle automatic lead assignment">
-    Auto-assign: {{ "ON" if auto_assign else "OFF" }}
-  </button>
-</form>
-{% endif %}
 <a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>
 {% endblock %}
 {% block page %}

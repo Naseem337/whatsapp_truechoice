@@ -55,26 +55,21 @@ def _csrf_client(raw_client: TestClient, secret: str):
     return _Wrapped()
 
 
-def test_truechoice_org_config_has_5_branches_4_crms_leadership_and_purchase():
+def test_truechoice_org_config_has_5_branches_and_5_roles():
     cfg = load_client_config(CID, CLIENTS_DIR)
     org = cfg.organization
     assert len(org.branches) == 5
     assert set(org.branch_names()) == {"Makkaraparamba", "Panangangara", "Pattambi", "Cochin", "Branch 5"}
-    assert [m.role for m in org.leadership] == ["boss", "sales_manager", "marketing_manager", "purchase_manager"]
-
-    crms = {c.name: c for c in org.crms}
-    assert set(crms) == {"Vijisha", "Adhilakshmi", "Athira", "Shoukkya"}
-    assert crms["Vijisha"].phone == "+919645846463"
-    assert crms["Adhilakshmi"].phone == "+919645846491"
-    assert crms["Athira"].phone == "+919645846481"
-    assert crms["Shoukkya"].phone == "+919645846430"
-    for crm in org.crms:
-        assert "Makkaraparamba" in crm.assigned_branches
-        assert crm.reports_to == "marketing_manager"
-        assert crm.handles_calls is True
-
-    assert len(org.purchase_team) == 2
-    assert all(p.role == "purchase_executive" and p.handles_calls and p.handles_whatsapp for p in org.purchase_team)
+    assert [r.key for r in org.roles] == [
+        "boss",
+        "marketing_manager",
+        "sales_manager",
+        "branch_manager",
+        "sales_executive",
+    ]
+    assert [m.role for m in org.leadership] == ["boss", "sales_manager", "marketing_manager"]
+    assert org.purchase_team == []
+    assert org.crms == []
 
 
 def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monkeypatch):
@@ -111,31 +106,19 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
         svc = DashboardService(cfg, repo, FixedClock(NOW), "org-test-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
 
-        # 1. Admin creates a Calls-only CRM login (reports to marketing_manager, cannot reply on WhatsApp)
-        svc.add_salesman(
-            boss, "vijisha", "Vijisha", "4821", "Makkaraparamba",
-            role="crm", role_label="CRM", department="marketing", reports_to="marketing_manager",
-            phone="96458 46463", assigned_branches=("Makkaraparamba", "Panangangara"),
-            allowed_sections=("leads", "calls"), capabilities=("view", "call"),
-        )
-        # 2. Admin creates a WhatsApp-only Purchase login (cannot access Leads/Stock/Team)
-        svc.add_salesman(
-            boss, "purchase_wa", "Purchase Handler", "4822", "Makkaraparamba",
-            role="purchase_executive", role_label="Purchase Handler", department="purchase",
-            reports_to="purchase_manager",
-            allowed_sections=("inbox", "whatsapp"), capabilities=("view", "whatsapp_reply"),
-        )
+        # Create Marketing Manager (read-only inbox, calls/leads) and Sales Executive (WhatsApp reply)
+        svc.add_salesman(boss, "mkt1", "Vijisha", "4821", "Makkaraparamba", role="marketing_manager", phone="96458 46463")
+        svc.add_salesman(boss, "se1", "Anil", "4822", "Cochin", role="sales_executive")
 
         cust_phone = "+919800012345"
-        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Swift", showroom="Makkaraparamba"))
+        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Swift", showroom="Makkaraparamba", assigned_to="se1"))
         repo.add_message(Message(CID, cust_phone, "in", "Selling my car", NOW, id="in-1"))
 
-        # CRM call logging records dynamic actor, role, department
-        vij = repo.get_staff(CID, "vijisha")
-        assert vij is not None and vij.phone == "+919645846463"
-        svc.start_call(vij, svc.key(cust_phone))
+        mkt = repo.get_staff(CID, "mkt1")
+        assert mkt is not None and mkt.phone == "+919645846463"
+        svc.start_call(mkt, svc.key(cust_phone))
         acts = repo.list_activity(CID, cust_phone, limit=5)
-        assert any("Vijisha (CRM · marketing)" in a.text for a in acts)
+        assert any("Vijisha (Marketing Manager · marketing)" in a.text for a in acts)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with respx.mock(assert_all_called=False) as graph:
@@ -144,73 +127,93 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
             )
             with TestClient(create_app(rt), follow_redirects=False) as raw_client:
                 client = _csrf_client(raw_client, "org-test-secret")
-                # Boss can see configured CRMs & branches on /team and update section access
+                # Boss sees only the 5 trimmed roles on /team and no Auto-assign toggle on /leads
                 assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 team_html = client.get(f"/d/{CID}/team").text
-                for expected in (
-                    "Vijisha", "+919645846463", "Adhilakshmi", "Athira", "Shoukkya", "Branch 5",
-                    "Technical Staff", "Sales Manager",
-                    "Marketing Manager", "Sales Executive",
-                ):
+                for expected in ("Boss", "Marketing Manager", "Sales Manager", "Branch Manager", "Sales Executive", "Branch 5"):
                     assert expected in team_html
+                for removed in ("Technical Staff", "Purchase Manager", "Purchase Handler"):
+                    assert removed not in team_html
                 assert "Allowed sections" not in team_html
 
-                # Sign in as Purchase WhatsApp-only login: allowed on /inbox, redirected from /stock
-                assert client.post(f"/d/{CID}/login", data={"username": "purchase_wa", "pin": "4822"}).status_code == 303
+                leads_html = client.get(f"/d/{CID}/leads?tab=hot").text
+                assert "Auto-assign" not in leads_html
+                assert client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "1"}).status_code == 404
+
+                # Sales Executive sends WhatsApp reply -> allowed; metadata stores actor_id, role, department
+                assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "4822"}).status_code == 303
                 inbox_res = client.get(f"/d/{CID}/inbox")
                 assert inbox_res.status_code == 200
-                assert f"/d/{CID}/stock" not in inbox_res.text  # gated out of sidebar nav
-                stock_res = client.get(f"/d/{CID}/stock")
-                assert stock_res.status_code == 303 and stock_res.headers["location"].endswith("/inbox")
-
-                # Purchase handler sends WhatsApp reply -> metadata stores actor_id, role, department, section
                 import re
                 csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
                 key = hmac.new(b"org-test-secret", cust_phone.encode(), hashlib.sha256).hexdigest()[:16]
                 send_res = client.post(
                     f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Purchase team can inspect your car today."},
+                    json={"text": "We have a Swift ready at Cochin."},
                     headers={"X-CSRF-Token": csrf},
                 )
                 assert send_res.status_code == 200
                 out_msg = repo.get_message(CID, "wamid.out.99")
-                assert out_msg is not None and out_msg.meta["department"] == "purchase" and out_msg.meta["section"] == "whatsapp"
+                assert out_msg is not None and out_msg.meta["department"] == "sales"
+                # Staff reply automatically pauses AI on that conversation
+                cust_after = repo.get_customer(CID, cust_phone)
+                assert cust_after is not None and cust_after.bot_paused is True
 
-                # Sign in as Calls-only CRM login: allowed on /leads, blocked (403) on WhatsApp API
-                assert client.post(f"/d/{CID}/login", data={"username": "vijisha", "pin": "4821"}).status_code == 303
+                # Marketing Manager has read-only inbox (blocked 403 on whatsapp_reply), allowed on /leads & /new-lead
+                assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "4821"}).status_code == 303
                 assert client.get(f"/d/{CID}/leads?tab=hot").status_code == 200
-                assert client.get(f"/d/{CID}/api/conversations").status_code == 403
+                assert client.get(f"/d/{CID}/new-lead").status_code == 200
+                mkt_inbox = client.get(f"/d/{CID}/inbox")
+                assert mkt_inbox.status_code == 200
+                mkt_csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', mkt_inbox.text).group(1)
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Blocked"},
+                    headers={"X-CSRF-Token": mkt_csrf},
+                ).status_code == 403
+    finally:
+        repo.close()
 
-                # Add two sales executives for Makkaraparamba & Cochin to test Auto-assign ON/OFF + Manual assign
-                svc.add_salesman(boss, "anil", "Anil", "1111", "Makkaraparamba", role="salesman", department="sales")
-                svc.add_salesman(boss, "ben", "Ben", "2222", "Cochin", role="salesman", department="sales")
 
-                # 1. Auto-assign OFF (default): CRM forwards lead -> stays unassigned; manager manually assigns
-                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-                assert svc.auto_assign_enabled() is False
-                fwd_off = client.post(f"/d/{CID}/lead/{key}/forward", data={"note": "Ready for visit"})
-                assert fwd_off.status_code == 303
-                assert repo.get_rating(CID, cust_phone).assigned_to is None
+def test_removed_roles_migration_deactivates_without_deleting_and_reassigns_crm_leads(tmp_path: Path):
+    from app.dashboard.service import REMOVED_ROLES
 
-                assign_res = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "anil"})
-                assert assign_res.status_code == 303
-                assert repo.get_rating(CID, cust_phone).assigned_to == "anil"
+    repo = SQLiteRepository(tmp_path / "mig_roles.sqlite3", lead_key_secret="mig-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        # Seed legacy removed-role users, an active marketing_manager, and a CRM-assigned lead BEFORE migration
+        repo.save_staff(StaffUser(CID, "mkt_lead", "Meera", NOW, role="marketing_manager", showroom="Makkaraparamba", active=True))
+        repo.save_staff(StaffUser(CID, "crm1", "Vijisha", NOW, role="crm", showroom="Makkaraparamba", active=True))
+        repo.save_staff(StaffUser(CID, "pm1", "Prakash", NOW, role="purchase_manager", showroom="Cochin", active=True))
+        repo.save_staff(StaffUser(CID, "tech1", "Tarun", NOW, role="technical_staff", showroom="Pattambi", active=True))
+        repo.save_rating(Rating(CID, "+919855500001", NOW, temp="hot", reason="Brezza", assigned_to="crm1"))
 
-                # 2. Toggle Auto-assign ON -> forwarding an unassigned Cochin lead auto-assigns to Ben
-                toggle_on = client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "1"})
-                assert toggle_on.status_code == 303 and svc.auto_assign_enabled() is True
-                p2 = "+919800099999"
-                repo.save_rating(Rating(CID, p2, NOW, temp="warm", reason="Ertiga", showroom="Cochin"))
-                k2 = svc.key(p2)
-                fwd_on = client.post(f"/d/{CID}/lead/{k2}/forward", data={"note": "Warm follow-up"})
-                assert fwd_on.status_code == 303
-                assert repo.get_rating(CID, p2).assigned_to == "ben"
+        report = repo.migrate_removed_roles(CID, REMOVED_ROLES, target_role="marketing_manager")
+        assert report["reassigned_leads"] == 1
+        assert report["reassigned_to"] == "mkt_lead"
+        assert {u["username"] for u in report["deactivated_users"]} == {"crm1", "pm1", "tech1"}
 
-                # 3. Toggle Auto-assign back OFF -> manager can unassign/reassign manually
-                assert client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "0"}).status_code == 303
-                assert svc.auto_assign_enabled() is False
-                assert client.post(f"/d/{CID}/lead/{k2}/assign", data={"assigned_to": ""}).status_code == 303
-                assert repo.get_rating(CID, p2).assigned_to is None
+        # Users are NOT deleted — they are deactivated (active=False)
+        for uname in ("crm1", "pm1", "tech1"):
+            u = repo.get_staff(CID, uname)
+            assert u is not None and u.active is False
+
+        # CRM-held lead was reassigned to marketing_manager
+        lead = repo.get_rating(CID, "+919855500001")
+        assert lead is not None and lead.assigned_to == "mkt_lead"
+
+        # DashboardService constructor runs one-time migration safely (idempotent)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "mig-secret")
+        assert repo.get_setting(CID, "role_cleanup_v1") == "1"
+        assert svc.user("crm1") is None  # deactivated users cannot sign in
+        assert svc.user("mkt_lead") is not None
+
+        # Deactivated removed-role users appear on /team with 'Deactivated – role removed'
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            team_html = client.get(f"/d/{CID}/team").text
+            assert "Deactivated – role removed" in team_html
     finally:
         repo.close()
 
@@ -249,7 +252,7 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             se = repo.get_staff(CID, "se1")
             assert mkt is not None and mkt.department == "marketing" and mkt.has_section("leads") and mkt.has_capability("call")
             assert sm is not None and sm.department == "sales" and sm.has_capability("assign")
-            assert se is not None and se.reports_to == "sales_manager" and se.has_section("leads")
+            assert se is not None and se.reports_to == "branch_manager" and se.has_section("leads")
             assert not mkt.has_capability("assign")
             assert [u.username for u in svc.assignable_staff()] == ["se1", "sm1"]
 
@@ -410,5 +413,64 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
             assert client.post(f"/d/{CID}/lead/{k2}/accept", data={"back": f"/d/{CID}/"}).status_code == 303
             r2 = repo.get_rating(CID, p2)
             assert r2.accepted_by == "sm1" and r2.accepted_at is not None
+    finally:
+        repo.close()
+
+
+def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "scope-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "scope.sqlite3", lead_key_secret="scope-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "scope-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+
+        svc.add_salesman(boss, "bm_cochin", "Rajan", "1111", "Cochin", role="branch_manager")
+        svc.add_salesman(boss, "se_cochin", "Anil", "2222", "Cochin", role="sales_executive")
+        svc.add_salesman(boss, "se_pattambi", "Binu", "3333", "Pattambi", role="sales_executive")
+
+        p_cochin = "+919844400001"
+        p_pattambi = "+919844400002"
+        repo.save_rating(Rating(CID, p_cochin, NOW, temp="hot", reason="Cochin Creta", showroom="Cochin", assigned_to="se_cochin"))
+        repo.save_rating(Rating(CID, p_pattambi, NOW, temp="hot", reason="Pattambi Swift", showroom="Pattambi", assigned_to="se_pattambi"))
+        repo.add_message(Message(CID, p_cochin, "in", "Cochin msg", NOW, id="m-c1"))
+        repo.add_message(Message(CID, p_pattambi, "in", "Pattambi msg", NOW, id="m-p1"))
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "scope-secret")
+            k_c = svc.key(p_cochin)
+            k_p = svc.key(p_pattambi)
+
+            # 1. Lock out se_cochin, then Boss unlocks via POST /team/se_cochin/unlock
+            for _ in range(5):
+                client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "0000"})
+            locked = client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"})
+            assert locked.status_code == 200 and "Too many attempts" in locked.text
+
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            assert client.post(f"/d/{CID}/team/se_cochin/unlock").status_code == 303
+            assert client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"}).status_code == 303
+
+            # 2. Sales Executive sees ONLY own lead in leads, overview counts, and inbox
+            assert svc.sidebar_counts(repo.get_staff(CID, "se_cochin"))["hot"] == 1
+            se_leads = client.get(f"/d/{CID}/leads?tab=hot").text
+            assert "Cochin msg" in se_leads and "Pattambi msg" not in se_leads
+            assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404  # blocked by URL
+
+            inbox_list = client.get(f"/d/{CID}/api/conversations").json()
+            assert inbox_list["total"] == 1
+            assert client.get(f"/d/{CID}/api/conversations/{k_p}/messages").status_code == 403
+
+            # 3. Branch Manager sees and assigns ONLY within Cochin branch; blocked on Pattambi lead URL
+            assert client.post(f"/d/{CID}/login", data={"username": "bm_cochin", "pin": "1111"}).status_code == 303
+            bm_leads = client.get(f"/d/{CID}/leads?tab=hot").text
+            assert "Cochin msg" in bm_leads and "Pattambi msg" not in bm_leads
+            assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404
+            bm_assignable = [u.username for u in svc.assignable_staff(repo.get_staff(CID, "bm_cochin"))]
+            assert "se_cochin" in bm_assignable and "se_pattambi" not in bm_assignable
     finally:
         repo.close()

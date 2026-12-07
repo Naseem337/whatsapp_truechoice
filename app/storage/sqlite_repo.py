@@ -1938,8 +1938,59 @@ class SQLiteRepository:
             )
             self._connection.commit()
 
-    def clear_login_attempts(self, username: str, ip: str) -> None:
-        self._execute("DELETE FROM login_attempts WHERE username=? AND ip=?", (username, ip))
+    def clear_login_attempts(self, username: str, ip: str | None = None) -> None:
+        if ip is None:
+            self._execute("DELETE FROM login_attempts WHERE username=?", (username,))
+        else:
+            self._execute("DELETE FROM login_attempts WHERE username=? AND ip=?", (username, ip))
+
+    def migrate_removed_roles(
+        self,
+        client_id: str,
+        removed_roles: frozenset[str],
+        *,
+        target_role: str = "marketing_manager",
+    ) -> dict[str, Any]:
+        """Deactivate staff with removed roles (never delete) and reassign CRM-held leads to marketing_manager."""
+        if not removed_roles:
+            return {"deactivated_users": [], "reassigned_leads": 0, "reassigned_to": target_role}
+        ph = ",".join("?" for _ in removed_roles)
+        with self._lock:
+            removed_rows = self._connection.execute(
+                f"SELECT username, name, role, active FROM staff_users WHERE client_id=? AND role IN ({ph}) ORDER BY name",
+                (client_id, *removed_roles),
+            ).fetchall()
+            target_row = self._connection.execute(
+                "SELECT username FROM staff_users WHERE client_id=? AND role=? AND active=1 ORDER BY created_at ASC LIMIT 1",
+                (client_id, target_role),
+            ).fetchone()
+            target_username = target_row["username"] if target_row else target_role
+
+            crm_usernames = [r["username"] for r in removed_rows if r["role"] == "crm"]
+            reassigned = 0
+            if crm_usernames:
+                cph = ",".join("?" for _ in crm_usernames)
+                cur = self._connection.execute(
+                    f"UPDATE ratings SET assigned_to=? WHERE client_id=? AND assigned_to IN ({cph})",
+                    (target_username, client_id, *crm_usernames),
+                )
+                reassigned = cur.rowcount
+
+            self._connection.execute(
+                f"UPDATE staff_users SET active=0 WHERE client_id=? AND role IN ({ph}) AND active=1",
+                (client_id, *removed_roles),
+            )
+            self._connection.commit()
+
+        deactivated = [
+            {"username": r["username"], "name": r["name"], "role": r["role"]}
+            for r in removed_rows
+        ]
+        return {
+            "deactivated_users": deactivated,
+            "reassigned_leads": reassigned,
+            "reassigned_to": target_username,
+        }
 
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
         sql, values = "SELECT * FROM ratings WHERE client_id=?", [client_id]
