@@ -574,6 +574,33 @@ def lead_stage(request: Request, client_id: str, key: str, stage: str = Form("")
     return _back(client_id, key, note)
 
 
+@router.post("/lead/{key}/car-found", dependencies=[Depends(verify_form_csrf)])
+def lead_car_found(request: Request, client_id: str, key: str, stage: str = Form("test_drive"),
+                   back: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    wants_json = "application/json" in (request.headers.get("accept") or "")
+    try:
+        service.car_found_continue(user, key, stage)
+    except DashboardError as exc:
+        err = str(exc)
+        status = 404 if "not found" in err.lower() else 400
+        if wants_json:
+            return JSONResponse({"error": err}, status_code=status)
+        if status == 404:
+            raise HTTPException(404, err) from exc
+        if back.startswith(f"/d/{client_id}/"):
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(err)}", status_code=303)
+        raise HTTPException(status, err) from exc
+    if wants_json:
+        return JSONResponse({"ok": True, "stage": stage})
+    note = f"Car found — moved to {STAGE_LABELS.get(stage, stage)}."
+    if back.startswith(f"/d/{client_id}/"):
+        return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(note)}", status_code=303)
+    return _back(client_id, key, note)
+
+
 @router.post("/lead/{key}/assign", dependencies=[Depends(verify_form_csrf)])
 def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form(""), back: str = Form("")):
     service, user = _current(request, client_id)

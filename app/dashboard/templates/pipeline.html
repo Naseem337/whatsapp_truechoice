@@ -51,7 +51,18 @@
           <span class="num{% if c.stale %} late{% endif %}">{{ c.days_in_stage }}d{% if c.stale %} (stale){% endif %}</span>
         </div>
         {% if locked_stock %}
-        <div class="small muted-d">Stock requirement active (read-only)</div>
+        <div class="small muted-d" style="margin-bottom:6px;">Stock requirement active (read-only)</div>
+        {% if user.role in ("admin", "boss", "sales_manager", "branch_manager") or (user.role in ("sales_executive", "salesman") and c.assigned_to == user.username) %}
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/car-found" style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;">
+          {{ csrf_field() }}
+          <input type="hidden" name="back" value="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">
+          <select name="stage" aria-label="Continue {{ c.name }} to stage" style="font-size:12px;height:28px;">
+            <option value="test_drive">Test Drive</option>
+            <option value="negotiation">Negotiation</option>
+          </select>
+          <button type="submit" class="btn btn-primary" style="font-size:12px;height:28px;padding:0 8px;">Car found → continue</button>
+        </form>
+        {% endif %}
         {% else %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/stage" class="move-form" style="display:flex;gap:6px;">
           {{ csrf_field() }}

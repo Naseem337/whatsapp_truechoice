@@ -1011,6 +1011,40 @@ class DashboardService:
             )
         return r
 
+    def car_found_continue(self, user: StaffUser, key: str, target_stage: str = "test_drive") -> Rating:
+        """Close active auto-match requirements for a waiting_for_stock lead and move it to test_drive/negotiation."""
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to edit leads.")
+        r = self._owned(user, key)
+        is_manager = user.role in ("admin", "boss", "sales_manager", "branch_manager")
+        is_owner = user.role in ("sales_executive", "salesman") and r.assigned_to == user.username
+        if not (is_manager or is_owner):
+            raise DashboardError("Only the lead owner or a manager can continue from Waiting for Stock.")
+        if r.stage != "waiting_for_stock":
+            raise DashboardError("Lead is not waiting for stock.")
+        clean_stage = (target_stage or "test_drive").strip().lower()
+        if clean_stage not in ("test_drive", "negotiation"):
+            raise DashboardError("Target stage must be Test Drive or Negotiation.")
+        now = self.clock.now()
+        for req in self.repo.list_requirements(self.cid, "active", r.phone):
+            req.status = "fulfilled"
+            req.updated_at = now
+            self.repo.save_requirement(req)
+        self.repo.set_leads_status(
+            self.cid, r.phone, ("pending_consent", "active", "notified"), "expired", now
+        )
+        old_stage = r.stage
+        r.stage = clean_stage
+        r.updated_at = now
+        self._save_rating(r)
+        self._log(
+            r,
+            user,
+            "stage",
+            f"Car found — {STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS.get(clean_stage, clean_stage)} (requirement closed)",
+        )
+        return r
+
     def forward_to_sales(
         self,
         user: StaffUser,

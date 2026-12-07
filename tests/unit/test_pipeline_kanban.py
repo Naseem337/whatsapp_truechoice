@@ -264,3 +264,101 @@ def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Pat
             assert any(req.phone == phone and req.model == "Creta" for req in reqs_after)
     finally:
         repo.close()
+
+
+def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "pipe_car_found.sqlite3", lead_key_secret="pipe-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "bm_c", "Rajan", "2222", "Cochin", role="branch_manager")
+        svc.add_salesman(boss, "se_c", "Anil", "3333", "Cochin", role="sales_executive")
+        svc.add_salesman(boss, "se_p", "Binu", "4444", "Pattambi", role="sales_executive")
+        svc.add_salesman(boss, "mm1", "Maya", "5555", "Cochin", role="marketing_manager")
+
+        phone1 = "+919800000401"
+        repo.save_rating(
+            Rating(
+                CID, phone1, NOW, temp="hot", reason="WaitingSeltos",
+                showroom="Cochin", stage="waiting_for_stock", accepted_by="sm1", accepted_at=NOW, assigned_to="se_c",
+            )
+        )
+        repo.create_requirement(
+            Requirement(
+                client_id=CID, phone=phone1, created_at=NOW,
+                expires_at=NOW + timedelta(days=30), model="Seltos", status="active",
+            )
+        )
+        key1 = svc.key(phone1)
+
+        phone2 = "+919800000402"
+        repo.save_rating(
+            Rating(
+                CID, phone2, NOW, temp="warm", reason="WaitingSwift",
+                showroom="Cochin", stage="waiting_for_stock", accepted_by="sm1", accepted_at=NOW,
+            )
+        )
+        repo.create_requirement(
+            Requirement(
+                client_id=CID, phone=phone2, created_at=NOW,
+                expires_at=NOW + timedelta(days=30), model="Swift", status="active",
+            )
+        )
+        key2 = svc.key(phone2)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "pipe-secret")
+
+            # Another executive cannot access or trigger Car found -> continue
+            assert client.post(f"/d/{CID}/login", data={"username": "se_p", "pin": "4444"}).status_code == 303
+            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code == 404
+
+            # Marketing manager is not owner or sales/branch manager -> rejected (400)
+            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "5555"}).status_code == 303
+            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code == 400
+
+            # Owner (se_c) sees the action on /pipeline
+            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303
+            html = client.get(f"/d/{CID}/pipeline").text
+            assert "Car found → continue" in html
+            assert f"/d/{CID}/lead/{key1}/car-found" in html
+
+            # Missing CSRF token is rejected with 403
+            assert raw_client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "negotiation"}).status_code == 403
+
+            # Invalid target stage (e.g. sold) is rejected with 400
+            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "sold"}).status_code == 400
+
+            # Owner triggers Car found -> continue to negotiation
+            ok1 = client.post(
+                f"/d/{CID}/lead/{key1}/car-found",
+                data={"stage": "negotiation", "back": f"/d/{CID}/pipeline"},
+            )
+            assert ok1.status_code == 303
+            assert repo.get_rating(CID, phone1).stage == "negotiation"
+            assert repo.list_requirements(CID, status="active", phone=phone1) == []
+            fulfilled1 = repo.list_requirements(CID, status="fulfilled", phone=phone1)
+            assert len(fulfilled1) == 1 and fulfilled1[0].model == "Seltos"
+            acts1 = repo.list_activity(CID, phone1, limit=5)
+            assert any("Car found" in a.text and "Negotiation" in a.text and "requirement closed" in a.text for a in acts1)
+
+            # Branch manager (bm_c) can trigger Car found -> continue to test_drive for a branch lead
+            assert client.post(f"/d/{CID}/login", data={"username": "bm_c", "pin": "2222"}).status_code == 303
+            ok2 = client.post(
+                f"/d/{CID}/lead/{key2}/car-found",
+                data={"stage": "test_drive"},
+                headers={"Accept": "application/json"},
+            )
+            assert ok2.status_code == 200
+            assert repo.get_rating(CID, phone2).stage == "test_drive"
+            assert repo.list_requirements(CID, status="active", phone=phone2) == []
+            acts2 = repo.list_activity(CID, phone2, limit=5)
+            assert any("Car found" in a.text and "Test Drive" in a.text for a in acts2)
+    finally:
+        repo.close()
