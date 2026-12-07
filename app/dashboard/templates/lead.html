@@ -66,7 +66,7 @@
         {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by_name or c.forwarded_by }}</dd></div>{% endif %}
         {% if c.forward_type %}<div><dt>Forward status</dt><dd><span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span></dd></div>{% endif %}
         {% if c.forward_note %}<div><dt>Marketing remark</dt><dd>{{ c.forward_note }}</dd></div>{% endif %}
-        <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>
+        <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}{% if c.call_attempts %} · <span class="tag{% if c.retry_overdue %} warn{% endif %}">Attempt {{ c.call_attempts }} of {{ c.retry_max_attempts }}{% if c.retry_overdue %} (Overdue retry){% endif %}</span>{% endif %}</dd></div>
         <div><dt>Follow-up</dt><dd class="num{% if c.overdue %} late{% endif %}">{% if c.follow_up_at %}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}{% else %}—{% endif %}</dd></div>
       </dl>
     </section>
@@ -140,6 +140,15 @@
           </div>
         </fieldset>
         {% endif %}
+        <label class="field"><span class="lbl">Call outcome</span>
+          <select name="call_outcome">
+            <option value="">— Keep as is —</option>
+            <option value="connected">Connected</option>
+            <option value="no_answer">No answer</option>
+            <option value="busy">Busy</option>
+            <option value="switched_off">Switched off</option>
+          </select>
+        </label>
         <label class="field"><span class="lbl">Stage</span>
           <select name="stage">{% for s in stages %}<option value="{{ s }}"{% if s == c.stage %} selected{% endif %}>{{ stage_labels[s] }}</option>{% endfor %}</select>
         </label>

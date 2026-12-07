@@ -276,6 +276,56 @@ class AlertEngine:
             ))
             report.sent += 1
 
+    def process_call_retries(self) -> int:
+        """Send one tc_tried_calling template (or 24h session text) on the first no-answer."""
+        cid, now = self.config.client_id, self.clock.now()
+        sent_count = 0
+        cool_since = now - timedelta(days=3)
+        template = self.config.whatsapp.templates.get("tried_calling", "tc_tried_calling")
+        for r in self.repo.list_ratings(cid):
+            if r.call_attempts != 1 or r.tried_calling_sent_at is not None:
+                continue
+            if r.stage in ("sold", "lost", "nurture"):
+                continue
+            customer = self.repo.get_customer(cid, r.phone)
+            if customer is None or customer.opted_out or not customer.consent:
+                continue
+            in_24h = customer.last_inbound_at is not None and (now - customer.last_inbound_at) < timedelta(hours=24)
+            if not in_24h:
+                if any(
+                    a.status in ("sent", "pending") and a.car_id != f"tried_calling:{r.phone}"
+                    for a in self.repo.list_alerts(cid, phone=r.phone, since=cool_since)
+                ):
+                    continue
+            car_id = f"tried_calling:{r.phone}"
+            if not self.repo.claim_alert(AlertLog(cid, r.phone, car_id, f"retry:{r.phone}", "tried_calling", now, batch_id=new_id())):
+                continue
+            cust_name = (customer.name or "").strip() or "there"
+            car_name = (r.reason or "").strip() or "car"
+            body = f"Hi {cust_name}, we tried calling you about the {car_name} you asked about. When is a good time to call?"
+            try:
+                if in_24h:
+                    wamid = self.whatsapp.send_text(r.phone, body)
+                    src = "system"
+                    meta = {"kind": "tried_calling_session"}
+                else:
+                    lang = self.config.whatsapp.template_languages.get(customer.language, "en")
+                    wamid = self.whatsapp.send_template(r.phone, template, lang, [cust_name, car_name])
+                    src = "template"
+                    meta = {"template": template, "kind": "tried_calling"}
+            except WhatsAppError as exc:
+                self.repo.mark_alert(cid, r.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                continue
+            self.repo.mark_alert(cid, r.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            r.tried_calling_sent_at = now
+            self.repo.save_rating(r)
+            self.repo.add_message(Message(
+                cid, r.phone, "out", body, now,
+                source=src, id=wamid, wa_id=wamid, status="sent", sender="system", meta=meta,
+            ))
+            sent_count += 1
+        return sent_count
+
     # ------------------------------------------------------------------ one customer
 
     def _alert_customer(self, phone: str, wishes: list[Wish], recent: list[Car], seen: dict[str, datetime],

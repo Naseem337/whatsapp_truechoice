@@ -349,7 +349,10 @@ class SQLiteRepository:
                           ("forward_note", "TEXT NOT NULL DEFAULT ''"),
                           ("forward_type", "TEXT NOT NULL DEFAULT ''"),
                           ("accepted_by", "TEXT"), ("accepted_at", "TEXT"),
-                          ("lead_key", "TEXT NOT NULL DEFAULT ''")):
+                          ("lead_key", "TEXT NOT NULL DEFAULT ''"),
+                          ("call_attempts", "INTEGER NOT NULL DEFAULT 0"),
+                          ("next_retry_at", "TEXT"),
+                          ("tried_calling_sent_at", "TEXT")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
         for idx_sql in (
@@ -1725,6 +1728,9 @@ class SQLiteRepository:
             accepted_by=row["accepted_by"] if "accepted_by" in keys else None,
             accepted_at=_read_dt(row["accepted_at"]) if "accepted_at" in keys else None,
             lead_key=row["lead_key"] if "lead_key" in keys and row["lead_key"] else "",
+            call_attempts=int(row["call_attempts"]) if "call_attempts" in keys and row["call_attempts"] is not None else 0,
+            next_retry_at=_read_dt(row["next_retry_at"]) if "next_retry_at" in keys else None,
+            tried_calling_sent_at=_read_dt(row["tried_calling_sent_at"]) if "tried_calling_sent_at" in keys else None,
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
@@ -1789,8 +1795,9 @@ class SQLiteRepository:
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
                                     forwarded_at, forwarded_by, forward_note, forward_type,
-                                    accepted_by, accepted_at, lead_key)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    accepted_by, accepted_at, lead_key,
+                                    call_attempts, next_retry_at, tried_calling_sent_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
@@ -1799,12 +1806,16 @@ class SQLiteRepository:
               forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note,
               forward_type=excluded.forward_type, accepted_by=excluded.accepted_by,
               accepted_at=excluded.accepted_at,
-              lead_key=CASE WHEN excluded.lead_key != '' THEN excluded.lead_key ELSE ratings.lead_key END""",
+              lead_key=CASE WHEN excluded.lead_key != '' THEN excluded.lead_key ELSE ratings.lead_key END,
+              call_attempts=excluded.call_attempts,
+              next_retry_at=excluded.next_retry_at,
+              tried_calling_sent_at=excluded.tried_calling_sent_at""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
              rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
              _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type,
-             rating.accepted_by, _dt(rating.accepted_at), rating.lead_key),
+             rating.accepted_by, _dt(rating.accepted_at), rating.lead_key,
+             rating.call_attempts, _dt(rating.next_retry_at), _dt(rating.tried_calling_sent_at)),
         )
 
     @staticmethod
@@ -1843,12 +1854,12 @@ class SQLiteRepository:
             fwd_vals = []
         sql = f"""
         SELECT
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='hot' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='warm' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND temp='cold' THEN 1 ELSE 0 END),
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND ({fwd_cond}) THEN 1 ELSE 0 END),
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
-          SUM(CASE WHEN stage NOT IN ('sold','lost') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND temp='hot' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND temp='warm' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND temp='cold' THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND ({fwd_cond}) THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
+          SUM(CASE WHEN stage NOT IN ('sold','lost','nurture') AND follow_up_at IS NOT NULL AND follow_up_at < ? THEN 1 ELSE 0 END),
           SUM(CASE WHEN stage IN ('sold','lost') THEN 1 ELSE 0 END)
         FROM ratings WHERE client_id=?{vis_sql}
         """
@@ -1939,6 +1950,7 @@ class SQLiteRepository:
         visible_assigned: str | None = None,
         visible_branches: tuple[str, ...] | None = None,
         visible_user: str | None = None,
+        now_iso: str = "",
     ) -> tuple[list[Rating], int, list[str]]:
         vis_sql, vis_vals = self._visibility_sql(visible_assigned, visible_branches, visible_user)
         conds = ["client_id=?"]
@@ -1946,7 +1958,7 @@ class SQLiteRepository:
         if tab == "closed":
             conds.append("stage IN ('sold','lost')")
         else:
-            conds.append("stage NOT IN ('sold','lost')")
+            conds.append("stage NOT IN ('sold','lost','nurture')")
             if tab in ("hot", "warm", "cold"):
                 conds.append("temp=?")
                 vals.append(tab)
@@ -1982,12 +1994,24 @@ class SQLiteRepository:
             vals.extend([like, like, like, like, like, like, like])
         where = " AND ".join(conds) + vis_sql
         all_vals = tuple([*vals, *vis_vals])
-        order = "follow_up_at ASC" if tab == "followups" else "COALESCE(updated_at, created_at) DESC"
+        order_vals: list[Any] = []
+        if tab == "followups":
+            order = "follow_up_at ASC"
+        elif tab != "closed" and now_iso:
+            order = (
+                "CASE WHEN temp='hot' THEN 0 ELSE 1 END ASC, "
+                "CASE WHEN next_retry_at IS NOT NULL AND next_retry_at <= ? THEN 0 ELSE 1 END ASC, "
+                "CASE WHEN next_retry_at IS NOT NULL AND next_retry_at <= ? THEN next_retry_at END ASC, "
+                "COALESCE(updated_at, created_at) DESC"
+            )
+            order_vals = [now_iso, now_iso]
+        else:
+            order = "COALESCE(updated_at, created_at) DESC"
         with self._lock:
             total = int(self._connection.execute(f"SELECT COUNT(*) FROM ratings WHERE {where}", all_vals).fetchone()[0])
             rows = self._connection.execute(
                 f"SELECT * FROM ratings WHERE {where} ORDER BY {order} LIMIT ? OFFSET ?",
-                (*all_vals, limit, offset),
+                (*all_vals, *order_vals, limit, offset),
             ).fetchall()
             room_rows = self._connection.execute(
                 f"SELECT DISTINCT showroom FROM ratings WHERE client_id=? AND showroom IS NOT NULL AND showroom!=''{vis_sql}",

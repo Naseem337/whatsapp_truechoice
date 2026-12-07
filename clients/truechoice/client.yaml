@@ -34,6 +34,7 @@ whatsapp:
     car_alert_3: tc_car_alert_3
     staff_lead_alert: tc_staff_lead_alert
     still_looking: tc_still_looking
+    tried_calling: tc_tried_calling
   # English only for now (user, 2026-10-21); add ml when Malayalam versions are approved.
   template_languages: {ml: en, en: en, manglish: en}
 
@@ -169,6 +170,8 @@ leads:
   expiry_days: 90          # stop alerting after this many days
   yes_reply_window_days: 7
   yes_phrases: ["yes", "ok", "haan", "athe", "👍"]
+  retry_delay_hours: 2
+  retry_max_attempts: 3
 
 dashboard:
   password_secret: truechoice/dashboard_password

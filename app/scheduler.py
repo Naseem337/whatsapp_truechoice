@@ -35,6 +35,12 @@ def run_jobs_once(runtime: Runtime) -> None:
                 log.info("Auto-resumed %d paused chat(s) for %s", resumed, client_id)
         except Exception:
             log.exception("Auto-resume sweep for %s crashed", client_id)
+        try:
+            retries_sent = client.alerts.process_call_retries()
+            if retries_sent:
+                log.info("Sent %d tried-calling message(s) for %s", retries_sent, client_id)
+        except Exception:
+            log.exception("Call retry sweep for %s crashed", client_id)
     try:
         settings = get_settings()
         if settings.storage_backend == "sqlite" and settings.sqlite_path and settings.sqlite_path.exists():

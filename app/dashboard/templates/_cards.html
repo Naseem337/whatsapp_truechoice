@@ -9,7 +9,7 @@
 
 {#- One lead as a table row. On phones the same markup is drawn as a card. -#}
 {% macro lead_row(c, ago) -%}
-<tr class="lead" data-href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}">
+<tr class="lead{% if c.retry_overdue %} stale{% endif %}" data-href="{{ base }}/lead/{{ c.key }}" data-search="{{ (c.name ~ ' ' ~ c.interest ~ ' ' ~ (c.showroom or '')) | lower }}"{% if c.retry_overdue %} style="background:#FEF2F2;"{% endif %}>
   <td class="c-sel"><input class="chk" type="checkbox" name="keys" value="{{ c.key }}" form="bulk" aria-label="Select {{ c.name }}"></td>
   <td class="c-name">
     <a href="{{ base }}/lead/{{ c.key }}" class="who">
@@ -18,7 +18,7 @@
     </a>
     <span class="when">{{ ago(c.last_at) }}</span>
   </td>
-  <td class="c-status" data-label="Status">{{ status(c) }}{% if c.forward_type %}<span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span>{% endif %}{% if c.sla_breach %}<span class="tag warn">{{ c.sla_breach }}</span>{% endif %}{% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}</td>
+  <td class="c-status" data-label="Status">{{ status(c) }}{% if c.call_attempts %}<span class="tag{% if c.retry_overdue %} warn{% endif %}">Attempt {{ c.call_attempts }} of {{ c.retry_max_attempts }}{% if c.retry_overdue %} · Overdue{% endif %}</span>{% endif %}{% if c.forward_type %}<span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span>{% endif %}{% if c.sla_breach %}<span class="tag warn">{{ c.sla_breach }}</span>{% endif %}{% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}</td>
   <td class="c-want" data-label="Looking for"><span>{{ c.interest or "—" }}</span><small>{% if c.forward_note %}{% if c.forwarded_by_name %}{{ c.forwarded_by_name }}: {% endif %}{{ c.forward_note }}{% else %}{{ c.preview or c.reason }}{% endif %}</small></td>
   <td class="c-stage" data-label="Stage"><span class="stage-t">{{ stage_names[c.stage] }}{% if c.assigned_name %} · → {{ c.assigned_name }}{% elif c.forwarded_at %} · Forwarded{% endif %}</span><span class="bar"><i class="{{ c.stage }}" style="width: {{ stage_pct[c.stage] }}%"></i></span></td>
   <td class="c-room" data-label="Showroom">{% if c.showroom %}{{ icon("map-pin", "sm") }}{{ c.showroom }}{% else %}—{% endif %}</td>

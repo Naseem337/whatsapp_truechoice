@@ -104,6 +104,11 @@ class Card:
     sla_breach: str = ""
     days_in_stage: int = 0
     stale: bool = False
+    call_attempts: int = 0
+    next_retry_at: datetime | None = None
+    retry_due: bool = False
+    retry_overdue: bool = False
+    retry_max_attempts: int = 3
 
 
 @dataclass
@@ -283,6 +288,8 @@ class DashboardService:
         stage_ts = r.updated_at or r.created_at
         days_in_stage = max(0, (now - stage_ts).days)
         stale = days_in_stage >= 3 and r.stage not in CLOSED_STAGES
+        retry_due = bool(r.next_retry_at and r.next_retry_at <= now and r.stage not in CLOSED_STAGES and r.stage != "nurture")
+        retry_overdue = bool(r.next_retry_at and r.next_retry_at < now and r.stage not in CLOSED_STAGES and r.stage != "nurture")
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
@@ -292,7 +299,10 @@ class DashboardService:
                     forwarded_by_name=forwarded_by_name, forward_note=r.forward_note,
                     forward_type=r.forward_type, accepted_by=r.accepted_by,
                     accepted_by_name=accepted_by_name, accepted_at=r.accepted_at,
-                    sla_breach=sla_breach, days_in_stage=days_in_stage, stale=stale)
+                    sla_breach=sla_breach, days_in_stage=days_in_stage, stale=stale,
+                    call_attempts=r.call_attempts, next_retry_at=r.next_retry_at,
+                    retry_due=retry_due, retry_overdue=retry_overdue,
+                    retry_max_attempts=self.config.leads.retry_max_attempts)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
         if not ratings:
@@ -327,7 +337,7 @@ class DashboardService:
     def _groups(self, user: StaffUser):
         today = to_ist(self.clock.now()).date()
         visible = [r for r in self.repo.list_ratings(self.cid) if self._visible(user, r)]
-        open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
+        open_ = [r for r in visible if r.stage not in CLOSED_STAGES and r.stage != "nurture"]
 
         def due(r: Rating) -> bool:
             return bool(r.follow_up_at and to_ist(r.follow_up_at).date() <= today)
@@ -447,6 +457,7 @@ class DashboardService:
                 visible_assigned=sc["visible_assigned"],
                 visible_branches=sc["visible_branches"],
                 visible_user=sc["visible_user"],
+                now_iso=self.clock.now().isoformat(),
             )
             pages = max(1, -(-total // page_size))
             clamped_page = min(req_page, pages)
@@ -465,6 +476,7 @@ class DashboardService:
                     visible_assigned=sc["visible_assigned"],
                     visible_branches=sc["visible_branches"],
                     visible_user=sc["visible_user"],
+                    now_iso=self.clock.now().isoformat(),
                 )
             rooms = sorted(set(db_rooms) | set(self.config.organization.branch_names()))
             return self._cards_bulk(user, page_rows, sc["today"]), total, clamped_page, pages, counts, rooms
@@ -585,7 +597,7 @@ class DashboardService:
 
         groups, visible, today = self._groups(user)
         counts = self._counts(groups, today)
-        open_ = [r for r in visible if r.stage not in CLOSED_STAGES]
+        open_ = [r for r in visible if r.stage not in CLOSED_STAGES and r.stage != "nurture"]
         month = to_ist(self.clock.now()).strftime("%Y-%m")
         counts["new_today"] = sum(1 for r in visible if to_ist(r.created_at).date() == today)
         counts["hot_today"] = sum(1 for r in visible if r.temp == "hot" and to_ist(r.created_at).date() == today)
@@ -858,11 +870,43 @@ class DashboardService:
         return r.phone
 
     def update(self, user: StaffUser, key: str, *, temp: str | None, stage: str | None, comment: str,
-               follow_up: str | None) -> None:
+               follow_up: str | None, call_outcome: str | None = None) -> None:
         if not user.has_capability("edit"):
             raise DashboardError("You do not have permission to edit leads.")
         r = self._owned(user, key)
         now, notes = self.clock.now(), []
+        clean_outcome = (call_outcome or "").strip().lower()
+        no_answer_labels = {
+            "no_answer": "No answer",
+            "busy": "Busy",
+            "switched_off": "Switched off",
+        }
+        if clean_outcome in no_answer_labels:
+            max_attempts = self.config.leads.retry_max_attempts
+            r.call_attempts += 1
+            r.last_call_at = now
+            label = no_answer_labels[clean_outcome]
+            if r.call_attempts >= max_attempts:
+                r.stage = "nurture"
+                r.next_retry_at = None
+                r.follow_up_at = None
+                notes.append((
+                    "call",
+                    f"Call outcome: {label} (Attempt {r.call_attempts} of {max_attempts}) — moved to Nurture (removed from call queue)",
+                ))
+            else:
+                retry_at = now + timedelta(hours=self.config.leads.retry_delay_hours)
+                r.next_retry_at = retry_at
+                r.follow_up_at = retry_at
+                notes.append((
+                    "call",
+                    f"Call outcome: {label} (Attempt {r.call_attempts} of {max_attempts}) — retry scheduled at {to_ist(retry_at).strftime('%d %b %H:%M')}",
+                ))
+        elif clean_outcome:
+            r.call_attempts = 0
+            r.next_retry_at = None
+            r.last_call_at = now
+            notes.append(("call", f"Call outcome: {clean_outcome.replace('_', ' ').title()} — attempt counter reset"))
         if temp and temp != r.temp:
             if user.role == "sales_executive":
                 raise DashboardError("Sales Executives cannot change lead temperature.")
@@ -870,14 +914,16 @@ class DashboardService:
                 raise DashboardError("Unknown rating.")
             notes.append(("rating", f"{r.temp.title()} → {temp.title()}"))
             r.temp, r.source, r.updated_by = temp, "salesman", user.username
-        if stage and stage != r.stage:
+        if stage and stage != r.stage and clean_outcome not in no_answer_labels:
             if stage not in SALES_STAGES:
                 raise DashboardError("Unknown stage.")
             notes.append(("stage", f"{STAGE_LABELS[r.stage]} → {STAGE_LABELS[stage]}"))
             r.stage = stage
-        if r.stage in CLOSED_STAGES:
+        if r.stage in CLOSED_STAGES or r.stage == "nurture":
             r.follow_up_at = None
-        elif follow_up is not None:
+            if r.stage == "nurture":
+                r.next_retry_at = None
+        elif follow_up is not None and clean_outcome not in no_answer_labels:
             when = self._follow_up(follow_up)
             if when != r.follow_up_at:
                 notes.append(("follow_up", "Follow-up " + (to_ist(when).strftime("%d %b") if when else "cleared")))

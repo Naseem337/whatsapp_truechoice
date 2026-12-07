@@ -753,12 +753,15 @@ def call(request: Request, client_id: str, key: str):
 
 @router.post("/lead/{key}/update", dependencies=[Depends(verify_form_csrf)])
 def update(request: Request, client_id: str, key: str, temp: str = Form(""), stage: str = Form(""),
-           comment: str = Form(""), follow_up: str | None = Form(None)):
+           comment: str = Form(""), follow_up: str | None = Form(None), call_outcome: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
-        service.update(user, key, temp=temp or None, stage=stage or None, comment=comment, follow_up=follow_up)
+        service.update(
+            user, key, temp=temp or None, stage=stage or None, comment=comment,
+            follow_up=follow_up, call_outcome=call_outcome or None,
+        )
     except DashboardError as exc:
         return _back(client_id, key, str(exc))
     return _back(client_id, key, "Saved.")

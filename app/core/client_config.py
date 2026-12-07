@@ -216,6 +216,8 @@ class LeadsConfig(BaseModel):
     expiry_days: int = Field(90, ge=1, le=730)
     yes_reply_window_days: int = Field(7, ge=1, le=30)
     yes_phrases: list[str] = ["yes", "ok", "haan", "athe", "👍"]
+    retry_delay_hours: int = Field(2, ge=1, le=72)
+    retry_max_attempts: int = Field(3, ge=1, le=10)
 
 
 class BranchConfig(BaseModel):

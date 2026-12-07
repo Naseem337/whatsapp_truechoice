@@ -33,7 +33,7 @@ HUMAN_OUTBOUND_SOURCES: frozenset[str] = frozenset({"whatsapp_business_app", "da
 ConsentSource = Literal["chat", "voice", "dashboard", "staff_command"]
 EnquiryStatus = Literal["new", "contacted", "closed"]
 RequirementStatus = Literal["active", "fulfilled", "expired", "deleted"]
-AlertKind = Literal["match", "near", "still_looking"]
+AlertKind = Literal["match", "near", "still_looking", "tried_calling"]
 AlertStatus = Literal["pending", "sent", "failed", "dry_run", "skipped"]
 
 ENQUIRY_STATUSES: tuple[EnquiryStatus, ...] = ("new", "contacted", "closed")
@@ -293,6 +293,9 @@ class Rating:
     accepted_by: str | None = None
     accepted_at: datetime | None = None
     lead_key: str = ""
+    call_attempts: int = 0
+    next_retry_at: datetime | None = None
+    tried_calling_sent_at: datetime | None = None
 
 
 SALES_STAGES: tuple[str, ...] = (

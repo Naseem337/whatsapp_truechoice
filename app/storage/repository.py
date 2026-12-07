@@ -105,6 +105,7 @@ class Repository(Protocol):
         visible_assigned: str | None = None,
         visible_branches: tuple[str, ...] | None = None,
         visible_user: str | None = None,
+        now_iso: str = "",
     ) -> tuple[list[Rating], int, list[str]]: ...
 
     def list_rating_showrooms(self, client_id: str) -> list[str]: ...
