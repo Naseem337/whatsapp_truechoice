@@ -241,19 +241,20 @@ def logout(client_id: str):
 
 
 @router.get("/", response_class=HTMLResponse)
-def home(request: Request, client_id: str, tab: str | None = None, showroom: str = "", page: int = 1):
+def home(request: Request, client_id: str, tab: str | None = None, showroom: str = "", page: int = 1,
+         msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     if tab is not None:  # older links: /?tab=hot is the lead list
-        return _leads_page(request, client_id, service, user, tab, showroom, page)
+        return _leads_page(request, client_id, service, user, tab, showroom, page, msg)
     if redir := _require_section(client_id, user, "overview"):
         return redir
     data = service.overview(user)
     hour = to_ist(service.clock.now()).hour
     greeting = "Good morning" if hour < 12 else "Good afternoon" if hour < 17 else "Good evening"
     return _page(request, "overview.html", client_id, user=user, active="home", counts=data["counts"], data=data,
-                 greeting=greeting, today=_ist(service.clock.now(), "%A, %d %B"),
+                 msg=msg, greeting=greeting, today=_ist(service.clock.now(), "%A, %d %B"),
                  ago=lambda v: _ago(v, service.clock.now()))
 
 
@@ -465,15 +466,20 @@ def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""
 
 
 @router.post("/lead/{key}/assign")
-def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form("")):
+def lead_assign(request: Request, client_id: str, key: str, assigned_to: str = Form(""), back: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
         target = service.assign_lead(user, key, assigned_to or None)
     except DashboardError as exc:
+        if back.startswith(f"/d/{client_id}/"):
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(str(exc))}", status_code=303)
         return _back(client_id, key, str(exc))
-    return _back(client_id, key, f"Assigned to {target.name}." if target else "Lead unassigned.")
+    note = f"Assigned to {target.name}." if target else "Lead unassigned."
+    if back.startswith(f"/d/{client_id}/"):
+        return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(note)}", status_code=303)
+    return _back(client_id, key, note)
 
 
 @router.post("/lead/{key}/ai")

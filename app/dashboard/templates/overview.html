@@ -33,13 +33,59 @@
 </a>
 {%- endmacro %}
 {% block page %}
+{% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 <section class="stats" aria-label="Numbers">
   {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up", "spark") }}
+  {% if data.can_assign or counts.forwarded %}
+  {{ card("Forwarded to Sales", counts.forwarded, "Ready to assign", base ~ "/leads?tab=forwarded", "warm" if counts.forwarded else "", (counts.forwarded ~ " waiting") if counts.forwarded else "Clear", "up" if not counts.forwarded else "", "spark") }}
+  {% endif %}
   {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up", "gauge") }}
   {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up", "spark") }}
   {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups", "", "", "", "gauge") }}
   {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won", "", "", "spark") }}
 </section>
+
+{% if data.can_assign %}
+<section class="panel" style="margin-bottom: 16px;">
+  <header class="panel-h">
+    <h2>Forwarded to Sales Manager</h2>
+    <a href="{{ base }}/leads?tab=forwarded">View all ({{ counts.forwarded }})</a>
+  </header>
+  {% if data.forwarded %}
+  <ul class="rows">
+    {% for c in data.forwarded %}
+    <li style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 16px;border-bottom:1px solid var(--border);flex-wrap:wrap;">
+      <a href="{{ base }}/lead/{{ c.key }}" style="display:flex;align-items:center;gap:12px;text-decoration:none;color:inherit;flex:1;min-width:220px;">
+        <span class="avatar" style="--h: {{ c.name | hue }}">{{ c.name | initials }}</span>
+        <span class="row-t">
+          <b>{{ c.name }}
+            {{ status(c) }}
+            {% if c.forward_type %}<span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span>{% endif %}
+          </b>
+          <small>{{ c.interest or c.reason or "New lead" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</small>
+          <small>{% if c.forwarded_by_name %}Forwarded by {{ c.forwarded_by_name }}{% elif c.assigned_name %}Assigned to {{ c.assigned_name }}{% endif %}{% if c.forward_note %} · Remark: {{ c.forward_note }}{% endif %}</small>
+        </span>
+      </a>
+      {% if data.assignees %}
+      <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" style="display:flex;align-items:center;gap:8px;">
+        <input type="hidden" name="back" value="{{ base }}/">
+        <select name="assigned_to" required aria-label="Assign {{ c.name }} to sales executive" style="width:auto;min-width:170px;">
+          <option value="">Assign to executive…</option>
+          {% for u in data.assignees %}
+          <option value="{{ u.username }}"{% if c.assigned_to == u.username %} selected{% endif %}>{{ u.name }}{% if u.showroom %} ({{ u.showroom }}){% endif %}</option>
+          {% endfor %}
+        </select>
+        <button class="btn primary sm" type="submit">Assign</button>
+      </form>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty slim"><div class="t">No pending forwarded leads</div><div class="s">Leads forwarded by Marketing or CRM managers will appear here for you to assign to Sales Executives.</div></div>
+  {% endif %}
+</section>
+{% endif %}
 
 <div class="grid-2">
   <section class="panel">

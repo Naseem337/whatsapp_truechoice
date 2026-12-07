@@ -61,7 +61,7 @@
         <div><dt>AI</dt><dd>{% if c.paused %}<span class="tag warn">Paused</span>{% else %}On{% endif %}</dd></div>
         <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
         <div><dt>Assigned to</dt><dd>{{ c.assigned_name or "Unassigned" }}</dd></div>
-        {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by }}</dd></div>{% endif %}
+        {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by_name or c.forwarded_by }}</dd></div>{% endif %}
         {% if c.forward_type %}<div><dt>Forward status</dt><dd><span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span></dd></div>{% endif %}
         {% if c.forward_note %}<div><dt>Marketing remark</dt><dd>{{ c.forward_note }}</dd></div>{% endif %}
         <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>

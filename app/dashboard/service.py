@@ -53,6 +53,7 @@ class Card:
     assigned_name: str = ""
     forwarded_at: datetime | None = None
     forwarded_by: str | None = None
+    forwarded_by_name: str = ""
     forward_note: str = ""
     forward_type: str = ""
 
@@ -147,12 +148,14 @@ class DashboardService:
         if staff_names is None:
             staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
         assigned_name = staff_names.get(r.assigned_to, r.assigned_to or "") if r.assigned_to else ""
+        forwarded_by_name = staff_names.get(r.forwarded_by, r.forwarded_by or "") if r.forwarded_by else ""
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
                     paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None,
                     assigned_to=r.assigned_to, assigned_name=assigned_name,
-                    forwarded_at=r.forwarded_at, forwarded_by=r.forwarded_by, forward_note=r.forward_note,
+                    forwarded_at=r.forwarded_at, forwarded_by=r.forwarded_by,
+                    forwarded_by_name=forwarded_by_name, forward_note=r.forward_note,
                     forward_type=r.forward_type)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
@@ -193,11 +196,19 @@ class DashboardService:
         def due(r: Rating) -> bool:
             return bool(r.follow_up_at and to_ist(r.follow_up_at).date() <= today)
 
+        manager_usernames = {
+            u.username for u in self.repo.list_staff(self.cid, active_only=False)
+            if u.role in ("sales_manager", "admin")
+        }
         groups = {
             "hot": [r for r in open_ if r.temp == "hot"],
             "warm": [r for r in open_ if r.temp == "warm"],
             "cold": [r for r in open_ if r.temp == "cold"],
-            "forwarded": [r for r in open_ if r.forwarded_at is not None and not r.assigned_to],
+            "forwarded": [
+                r for r in open_
+                if (r.forwarded_at is not None and (not r.assigned_to or r.assigned_to in manager_usernames))
+                or (r.assigned_to in manager_usernames)
+            ],
             "followups": sorted([r for r in open_ if due(r)], key=lambda r: r.follow_up_at),
             "closed": [r for r in visible if r.stage in CLOSED_STAGES],
         }
@@ -279,7 +290,14 @@ class DashboardService:
         for r in groups["followups"] + groups["hot"]:
             if r not in urgent:
                 urgent.append(r)
-        data: dict = {"counts": counts, "attention": self._cards_bulk(user, urgent[:6], today)}
+        can_assign = user.is_admin or user.has_capability("assign")
+        data: dict = {
+            "counts": counts,
+            "attention": self._cards_bulk(user, urgent[:6], today),
+            "forwarded": self._cards_bulk(user, groups["forwarded"][:25], today),
+            "can_assign": can_assign,
+            "assignees": self.assignable_staff() if can_assign else [],
+        }
         if user.is_admin:
             data["team"] = self._team_rows()
             data["stages"] = [(STAGE_LABELS[s], sum(1 for r in visible if r.stage == s), s) for s in SALES_STAGES]

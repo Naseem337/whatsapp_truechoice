@@ -270,8 +270,21 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
                 data={"forward_type": "office_visit", "note": "Coming to office at 4 PM"},
             ).status_code == 303
 
-            # Sales Manager segregates Converted vs Office visit in Forwarded tab and assigns to Sales Executive
+            # Sales Manager sees forwarded leads right on My Day (overview) with customer name, forwarder, remark, and inline assign
             assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
+            sm_home = client.get(f"/d/{CID}/").text
+            assert "Forwarded to Sales Manager" in sm_home
+            assert "Forwarded by Vijisha" in sm_home
+            assert "Wants Baleno automatic, visiting Cochin yard" in sm_home
+            assert "Coming to office at 4 PM" in sm_home
+
+            # Even if a lead is assigned directly to the Sales Manager, it stays visible in Forwarded until assigned to an executive
+            p_mgr = "+919811122255"
+            repo.save_rating(Rating(CID, p_mgr, NOW, temp="hot", reason="Creta SX", showroom="Cochin", assigned_to="sm1"))
+            sm_fwd_mgr = client.get(f"/d/{CID}/leads?tab=forwarded").text
+            assert "Creta SX" in sm_fwd_mgr
+
+            # Sales Manager segregates Converted vs Office visit in Forwarded tab and assigns to Sales Executive
             conv_page = client.get(f"/d/{CID}/leads?tab=forwarded&ftype=converted")
             assert conv_page.status_code == 200
             assert "Wants Baleno automatic, visiting Cochin yard" in conv_page.text
@@ -281,8 +294,9 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             assert visit_page.status_code == 200
             assert "Coming to office at 4 PM" in visit_page.text
 
-            assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1"})
+            assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1", "back": f"/d/{CID}/"})
             assert assign.status_code == 303
+            assert assign.headers["location"].startswith(f"/d/{CID}/?")
 
             # Once assigned, it clears from Forwarded pending queue and appears under Sales Executive's "Assigned to me"
             fwd_after = client.get(f"/d/{CID}/leads?tab=forwarded").text
