@@ -751,19 +751,29 @@ def call(request: Request, client_id: str, key: str):
     return _page(request, "call.html", client_id, key=key, tel=f"tel:{phone}")
 
 
+def _trigger_call_retries(client_rt) -> None:
+    try:
+        client_rt.alerts.process_call_retries()
+    except Exception:
+        log.exception("Background call-retry messaging failed")
+
+
 @router.post("/lead/{key}/update", dependencies=[Depends(verify_form_csrf)])
-def update(request: Request, client_id: str, key: str, temp: str = Form(""), stage: str = Form(""),
+def update(request: Request, client_id: str, key: str, background_tasks: BackgroundTasks,
+           temp: str = Form(""), stage: str = Form(""),
            comment: str = Form(""), follow_up: str | None = Form(None), call_outcome: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
-        service.update(
+        updated = service.update(
             user, key, temp=temp or None, stage=stage or None, comment=comment,
             follow_up=follow_up, call_outcome=call_outcome or None,
         )
     except DashboardError as exc:
         return _back(client_id, key, str(exc))
+    if call_outcome in ("no_answer", "busy", "switched_off") and updated.call_attempts == 1:
+        background_tasks.add_task(_trigger_call_retries, _client(request, client_id))
     return _back(client_id, key, "Saved.")
 
 

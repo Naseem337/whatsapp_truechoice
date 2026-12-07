@@ -58,6 +58,42 @@ def parse_hhmm(value: str) -> time:
     return time(int(hours), int(minutes))
 
 
+def tz_for(name: str) -> timezone:
+    if name in ("Asia/Kolkata", "Asia/Calcutta", "IST"):
+        return IST
+    from zoneinfo import ZoneInfo
+
+    return ZoneInfo(name)  # type: ignore[return-value]
+
+
+def in_call_hours(dt: datetime, start: str, end: str, tz_name: str = "Asia/Kolkata",
+                  days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5)) -> bool:
+    local = dt.astimezone(tz_for(tz_name))
+    if local.weekday() not in days:
+        return False
+    return parse_hhmm(start) <= local.time() < parse_hhmm(end)
+
+
+def next_call_window(dt: datetime, start: str, end: str, tz_name: str = "Asia/Kolkata",
+                     days: tuple[int, ...] | list[int] = (0, 1, 2, 3, 4, 5)) -> datetime:
+    """Return dt if inside call_hours; otherwise advance to the next opening time (UTC)."""
+    tz = tz_for(tz_name)
+    local = dt.astimezone(tz)
+    s_time = parse_hhmm(start)
+    e_time = parse_hhmm(end)
+    if local.weekday() in days and s_time <= local.time() < e_time:
+        return dt.astimezone(timezone.utc)
+    if local.weekday() in days and local.time() < s_time:
+        candidate = datetime.combine(local.date(), s_time, tzinfo=tz)
+        return candidate.astimezone(timezone.utc)
+    for offset in range(1, 8):
+        next_date = local.date() + timedelta(days=offset)
+        if next_date.weekday() in days:
+            candidate = datetime.combine(next_date, s_time, tzinfo=tz)
+            return candidate.astimezone(timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 def in_window(dt: datetime, start: str, end: str) -> bool:
     """True if dt (any tz) falls inside [start, end) in IST. Window must not cross midnight."""
     t = to_ist(dt).time()

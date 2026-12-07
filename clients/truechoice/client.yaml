@@ -172,6 +172,11 @@ leads:
   yes_phrases: ["yes", "ok", "haan", "athe", "👍"]
   retry_delay_hours: 2
   retry_max_attempts: 3
+  call_hours:
+    start: "09:30"
+    end: "19:00"
+    timezone: Asia/Kolkata
+    days: [mon, tue, wed, thu, fri, sat]
 
 dashboard:
   password_secret: truechoice/dashboard_password

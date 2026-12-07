@@ -210,6 +210,25 @@ class DashboardConfig(BaseModel):
     password_secret: str
 
 
+_DAY_MAP = {"mon": 0, "tue": 1, "wed": 2, "thu": 3, "fri": 4, "sat": 5, "sun": 6}
+
+
+class CallHoursConfig(BaseModel):
+    start: str = "09:30"
+    end: str = "19:00"
+    timezone: str = "Asia/Kolkata"
+    days: list[str | int] = ["mon", "tue", "wed", "thu", "fri", "sat"]
+
+    def weekday_nums(self) -> tuple[int, ...]:
+        out: list[int] = []
+        for d in self.days:
+            if isinstance(d, int) and 0 <= d <= 6:
+                out.append(d)
+            elif isinstance(d, str) and d.strip().lower()[:3] in _DAY_MAP:
+                out.append(_DAY_MAP[d.strip().lower()[:3]])
+        return tuple(out) or (0, 1, 2, 3, 4, 5)
+
+
 class LeadsConfig(BaseModel):
     """Yard-visitor leads created with the staff LEAD command."""
 
@@ -218,6 +237,7 @@ class LeadsConfig(BaseModel):
     yes_phrases: list[str] = ["yes", "ok", "haan", "athe", "👍"]
     retry_delay_hours: int = Field(2, ge=1, le=72)
     retry_max_attempts: int = Field(3, ge=1, le=10)
+    call_hours: CallHoursConfig = CallHoursConfig()
 
 
 class BranchConfig(BaseModel):

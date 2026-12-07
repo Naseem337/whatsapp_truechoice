@@ -181,6 +181,7 @@ class MessageRouter:
                 return "staff_command" if self._send(phone, staff_reply, store=True, source="system") else "send_failed"
 
         customer = self.repo.get_or_create_customer(cid, phone, now)
+        self._reopen_nurture_if_needed(cid, phone, now)
         in_meta = _inbound_meta(msg)
         body_fallback = msg.text or msg.caption or (msg.filename if msg.type == "document" and msg.filename else f"[{msg.type}]")
 
@@ -450,6 +451,21 @@ class MessageRouter:
                 cid, phone, now, temp="hot", reason=default_reason, stage="waiting_for_stock",
             ))
         self.repo.add_activity(LeadActivity(cid, phone, "rating", "customer", now, activity_text))
+
+    def _reopen_nurture_if_needed(self, cid: str, phone: str, now: datetime) -> None:
+        r = self.repo.get_rating(cid, phone)
+        if r is not None and r.stage == "nurture":
+            from app.storage.models import LeadActivity
+
+            r.stage = "follow_up"
+            r.call_attempts = 0
+            r.next_retry_at = None
+            r.updated_at = now
+            self.repo.save_rating(r)
+            self.repo.add_activity(LeadActivity(
+                cid, phone, "stage", "customer", now,
+                "Customer messaged on WhatsApp — reopened from Nurture to Follow-up (attempts reset)",
+            ))
 
     def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,
               source: str = "ai_agent") -> bool:

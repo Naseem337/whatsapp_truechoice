@@ -32,7 +32,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.alerts.matcher import Fit, car_line, match_car, rank_key, wish_from_requirement
 from app.core.client_config import ClientConfig
-from app.core.clock import Clock, in_window, ist_today
+from app.core.clock import Clock, in_call_hours, in_window, ist_today
 from app.core.phone import mask_phone
 from app.conversation.photos import PhotoSender
 from app.inventory import Car, InventoryAdapter, InventoryError
@@ -248,7 +248,10 @@ class AlertEngine:
                 continue
             if customer.bot_paused and customer.paused_reason != "dashboard_reply":
                 continue
-            if any(a.status in ("sent", "pending") for a in self.repo.list_alerts(cid, phone=req.phone, since=cool_since)):
+            if any(
+                a.status in ("sent", "pending") and a.kind != "tried_calling"
+                for a in self.repo.list_alerts(cid, phone=req.phone, since=cool_since)
+            ):
                 continue
             car_id = f"still_looking:{req.id}"
             if not self.repo.claim_alert(AlertLog(cid, req.phone, car_id, f"req:{req.id}", "still_looking", now, batch_id=new_id())):
@@ -277,10 +280,12 @@ class AlertEngine:
             report.sent += 1
 
     def process_call_retries(self) -> int:
-        """Send one tc_tried_calling template (or 24h session text) on the first no-answer."""
+        """Send one tc_tried_calling template (or 24h session text) on the first no-answer within call_hours."""
         cid, now = self.config.client_id, self.clock.now()
+        ch = self.config.leads.call_hours
+        if not in_call_hours(now, ch.start, ch.end, ch.timezone, ch.weekday_nums()):
+            return 0
         sent_count = 0
-        cool_since = now - timedelta(days=3)
         template = self.config.whatsapp.templates.get("tried_calling", "tc_tried_calling")
         for r in self.repo.list_ratings(cid):
             if r.call_attempts != 1 or r.tried_calling_sent_at is not None:
@@ -291,12 +296,6 @@ class AlertEngine:
             if customer is None or customer.opted_out or not customer.consent:
                 continue
             in_24h = customer.last_inbound_at is not None and (now - customer.last_inbound_at) < timedelta(hours=24)
-            if not in_24h:
-                if any(
-                    a.status in ("sent", "pending") and a.car_id != f"tried_calling:{r.phone}"
-                    for a in self.repo.list_alerts(cid, phone=r.phone, since=cool_since)
-                ):
-                    continue
             car_id = f"tried_calling:{r.phone}"
             if not self.repo.claim_alert(AlertLog(cid, r.phone, car_id, f"retry:{r.phone}", "tried_calling", now, batch_id=new_id())):
                 continue
@@ -347,7 +346,10 @@ class AlertEngine:
             return skip("no consent")
         if cooldown_days is not None and not report.dry_run:
             since_cool = now - timedelta(days=cooldown_days)
-            if any(a.status in ("sent", "pending") for a in self.repo.list_alerts(cid, phone=phone, since=since_cool)):
+            if any(
+                a.status in ("sent", "pending") and a.kind != "tried_calling"
+                for a in self.repo.list_alerts(cid, phone=phone, since=since_cool)
+            ):
                 return skip(f"already alerted within {cooldown_days} days")
 
         picks = self._picks(phone, wishes, recent, seen, inventory, now)
@@ -410,7 +412,7 @@ class AlertEngine:
     def _unanswered(self, phone: str, customer: Customer) -> int:
         """Alert messages sent since the customer last wrote to us."""
         alerts = self.repo.list_alerts(self.config.client_id, phone=phone, since=customer.last_inbound_at)
-        return len({a.batch_id for a in alerts if a.status == "sent"})
+        return len({a.batch_id for a in alerts if a.status == "sent" and a.kind != "tried_calling"})
 
     def _near_recently(self, phone: str, now: datetime) -> bool:
         since = now - timedelta(days=self.rules.near_match.max_per_days)

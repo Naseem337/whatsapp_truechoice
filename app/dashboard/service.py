@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from app.alerts.matcher import match_car, wish_from_requirement
-from app.core.clock import IST, Clock, to_ist
+from app.core.clock import IST, Clock, next_call_window, to_ist
 from app.core.client_config import ClientConfig
 from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
@@ -870,7 +870,7 @@ class DashboardService:
         return r.phone
 
     def update(self, user: StaffUser, key: str, *, temp: str | None, stage: str | None, comment: str,
-               follow_up: str | None, call_outcome: str | None = None) -> None:
+               follow_up: str | None, call_outcome: str | None = None) -> Rating:
         if not user.has_capability("edit"):
             raise DashboardError("You do not have permission to edit leads.")
         r = self._owned(user, key)
@@ -895,9 +895,18 @@ class DashboardService:
                     f"Call outcome: {label} (Attempt {r.call_attempts} of {max_attempts}) — moved to Nurture (removed from call queue)",
                 ))
             else:
-                retry_at = now + timedelta(hours=self.config.leads.retry_delay_hours)
+                ch = self.config.leads.call_hours
+                retry_at = next_call_window(
+                    now + timedelta(hours=self.config.leads.retry_delay_hours),
+                    ch.start, ch.end, ch.timezone, ch.weekday_nums(),
+                )
                 r.next_retry_at = retry_at
-                r.follow_up_at = retry_at
+                manual_fu = self._follow_up(follow_up) if follow_up else None
+                earlier_manual = (
+                    manual_fu if (manual_fu is not None and manual_fu < retry_at)
+                    else (r.follow_up_at if (r.follow_up_at is not None and r.follow_up_at < retry_at) else None)
+                )
+                r.follow_up_at = earlier_manual if earlier_manual is not None else retry_at
                 notes.append((
                     "call",
                     f"Call outcome: {label} (Attempt {r.call_attempts} of {max_attempts}) — retry scheduled at {to_ist(retry_at).strftime('%d %b %H:%M')}",
@@ -932,11 +941,12 @@ class DashboardService:
         if comment:
             notes.append(("note", comment))
         if not notes:
-            return
+            return r
         r.updated_at = now
         self._save_rating(r)
         for kind, text in notes:
             self._log(r, user, kind, text)
+        return r
 
     def auto_assign_enabled(self) -> bool:
         return self.repo.get_setting(self.cid, "auto_assign_leads") == "1"
