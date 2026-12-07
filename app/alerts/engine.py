@@ -213,7 +213,7 @@ class AlertEngine:
 
         if customer is None or customer.opted_out:
             return skip("opted out")
-        if customer.bot_paused:
+        if customer.bot_paused and customer.paused_reason != "dashboard_reply":
             return skip("chat is with a salesperson")
         wishes = [w for w in wishes if w.lead or customer.consent]  # an active lead carries its own YES
         if not wishes:

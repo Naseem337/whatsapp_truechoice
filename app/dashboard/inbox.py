@@ -496,7 +496,7 @@ class InboxService:
         return phone
 
     def _pause_ai_on_reply(self, phone: str, cust: Customer | None, now: datetime) -> None:
-        if cust is None or not cust.bot_paused:
+        if cust is None or not cust.bot_paused or cust.paused_reason == "dashboard_reply":
             self.repo.set_bot_paused(self.cid, phone, True, at=now, reason="dashboard_reply")
 
     def _handoff_and_staff_details(self, phone: str) -> dict[str, str | None]:

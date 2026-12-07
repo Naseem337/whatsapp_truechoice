@@ -474,3 +474,149 @@ def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkey
             assert "se_cochin" in bm_assignable and "se_pattambi" not in bm_assignable
     finally:
         repo.close()
+
+
+def test_executive_and_branch_manager_scoping_across_overview_sidebar_search_and_stock(tmp_path: Path, monkeypatch):
+    from app.storage.models import YardCar
+
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "full-scope-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "full_scope.sqlite3", lead_key_secret="full-scope-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "full-scope-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+
+        svc.add_salesman(boss, "bm_cochin", "Rajan", "1111", "Cochin", role="branch_manager")
+        svc.add_salesman(boss, "se_cochin", "Anil", "2222", "Cochin", role="sales_executive")
+        svc.add_salesman(boss, "se_pattambi", "Binu", "3333", "Pattambi", role="sales_executive")
+
+        p_c = "+919855500001"
+        p_p = "+919855500002"
+        repo.save_rating(Rating(CID, p_c, NOW, temp="hot", reason="CochinBaleno", showroom="Cochin", assigned_to="se_cochin"))
+        repo.save_rating(Rating(CID, p_p, NOW, temp="hot", reason="PattambiSwift", showroom="Pattambi", assigned_to="se_pattambi"))
+        repo.save_yard_car(YardCar(CID, "Y_COCHIN", "Cochin", "Maruti", "Baleno", 2022, "petrol", 750000, "se_cochin", NOW))
+        repo.save_yard_car(YardCar(CID, "Y_PATTAMBI", "Pattambi", "Maruti", "Swift", 2021, "petrol", 650000, "se_pattambi", NOW))
+
+        # Overview KPI counts & sidebar badge counts are scoped per role
+        se_c = repo.get_staff(CID, "se_cochin")
+        se_p = repo.get_staff(CID, "se_pattambi")
+        bm_c = repo.get_staff(CID, "bm_cochin")
+        assert svc.overview(se_c)["counts"]["hot"] == 1
+        assert svc.overview(se_c)["counts"]["open"] == 1
+        assert svc.sidebar_counts(se_c)["hot"] == 1
+        assert svc.overview(bm_c)["counts"]["hot"] == 1
+        assert svc.sidebar_counts(bm_c)["hot"] == 1
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            # se_cochin searching q=PattambiSwift must find 0 results; stock shows only Cochin yard cars
+            assert client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"}).status_code == 303
+            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
+            assert "CochinBaleno" in client.get(f"/d/{CID}/leads?tab=hot&q=CochinBaleno").text
+            st_c = client.get(f"/d/{CID}/stock").text
+            assert "Baleno" in st_c and "Y_PATTAMBI" not in st_c and "PattambiSwift" not in st_c
+
+            # se_pattambi sees ONLY Pattambi leads & Pattambi stock, NOT Cochin
+            assert client.post(f"/d/{CID}/login", data={"username": "se_pattambi", "pin": "3333"}).status_code == 303
+            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=CochinBaleno").text
+            assert "PattambiSwift" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
+            st_p = client.get(f"/d/{CID}/stock").text
+            assert "Swift" in st_p and "CochinBaleno" not in st_p
+
+            # bm_cochin searching q=PattambiSwift must find 0 results
+            assert client.post(f"/d/{CID}/login", data={"username": "bm_cochin", "pin": "1111"}).status_code == 303
+            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
+    finally:
+        repo.close()
+
+
+def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp_path: Path, monkeypatch):
+    import re
+    from datetime import timedelta
+    from app.inventory import Car
+    from app.storage.models import Customer, Requirement
+
+    class _Clock:
+        def __init__(self, t: datetime) -> None:
+            self._t = t
+        def now(self) -> datetime:
+            return self._t
+        def advance(self, **kw) -> None:
+            self._t = self._t + timedelta(**kw)
+
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "pause-secret")
+    get_settings.cache_clear()
+
+    mclock = _Clock(datetime(2026, 12, 7, 10, 0, tzinfo=timezone.utc))  # inside send window
+    repo = SQLiteRepository(tmp_path / "pause.sqlite3", lead_key_secret="pause-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, mclock, "pause-secret")
+        boss = StaffUser(CID, "admin", "Boss", mclock.now(), role="admin")
+        svc.add_salesman(boss, "se1", "Anil", "2222", "Cochin", role="sales_executive")
+
+        phone = "+919866600001"
+        repo.save_customer(Customer(CID, phone, mclock.now() - timedelta(hours=1), last_inbound_at=mclock.now() - timedelta(minutes=10), consent=True))
+        repo.save_rating(Rating(CID, phone, mclock.now(), temp="hot", reason="Creta", showroom="Cochin", assigned_to="se1"))
+        repo.create_requirement(Requirement(
+            CID, phone, mclock.now() - timedelta(days=1), mclock.now() + timedelta(days=89),
+            budget_max=1200000, min_year=2020, make="Hyundai", model="Creta", fuel="diesel",
+        ))
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), mclock)
+        with respx.mock(assert_all_called=False) as graph:
+            graph.post(f"https://graph.facebook.com/v25.0/{PHONE_ID}/messages").mock(
+                return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.pause"}]})
+            )
+            with TestClient(create_app(rt), follow_redirects=False) as client:
+                assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+                inbox_res = client.get(f"/d/{CID}/inbox")
+                csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
+                key = svc.key(phone)
+
+                # Staff reply pauses AI (paused_reason="dashboard_reply")
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Hi, I can show you the Creta today."},
+                    headers={"X-CSRF-Token": csrf},
+                ).status_code == 200
+                cust = repo.get_customer(CID, phone)
+                assert cust is not None and cust.bot_paused is True and cust.paused_reason == "dashboard_reply"
+
+                # Auto-match alert is NOT blocked by staff-reply pause
+                from app.inventory import yard_car_to_car
+                from app.storage.models import YardCar
+                yc = YardCar(
+                    CID, "YD1", "Cochin", "Hyundai", "Creta", 2021, "diesel", 1150000, "se1",
+                    mclock.now(), variant="SX", km_driven=25000, status="available",
+                )
+                repo.save_yard_car(yc)
+                report = rt.clients[CID].alerts.run_for_car(yard_car_to_car(yc), dry_run=True)
+                assert report.skipped.get("chat is with a salesperson", 0) == 0
+                assert len(repo.list_alerts(CID, phone=phone)) == 1
+
+                # Manual "Resume AI" button unpauses immediately
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/resume-ai",
+                    headers={"X-CSRF-Token": csrf},
+                ).status_code == 200
+                assert repo.get_customer(CID, phone).bot_paused is False
+
+                # Reply again -> paused; after auto_resume_hours (24h) of no staff message -> auto_resume_all() resumes AI
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Following up again."},
+                    headers={"X-CSRF-Token": csrf},
+                ).status_code == 200
+                assert repo.get_customer(CID, phone).bot_paused is True
+
+                mclock.advance(hours=cfg.business_rules.bot.auto_resume_hours + 1)
+                resumed = rt.clients[CID].handoff.auto_resume_all()
+                assert resumed == 1
+                assert repo.get_customer(CID, phone).bot_paused is False
+    finally:
+        repo.close()
