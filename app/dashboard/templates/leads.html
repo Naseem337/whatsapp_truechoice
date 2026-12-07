@@ -1,7 +1,7 @@
 {% extends "shell.html" %}
 {% from "_icons.html" import icon %}
 {% from "_cards.html" import lead_row, empty_state, pager with context %}
-{% set labels = {"hot": "Hot", "warm": "Warm", "cold": "Cold", "followups": "Follow-ups", "closed": "Closed"} %}
+{% set labels = {"hot": "Hot", "warm": "Warm", "cold": "Cold", "forwarded": "Forwarded", "followups": "Follow-ups", "closed": "Closed"} %}
 {% block title %}{{ labels[tab] }} leads{% endblock %}
 {% block crumbs %}<h1>Leads</h1>{% endblock %}
 {% block actions %}
@@ -34,8 +34,16 @@
 
 <form class="filters" method="get" action="{{ base }}/leads">
   <input type="hidden" name="tab" value="{{ tab }}">
+  {% if f_assigned %}<input type="hidden" name="assigned" value="{{ f_assigned }}">{% endif %}
   <span class="fchip"><b>{{ labels[tab] }}</b></span>
-  {% if f_room %}<span class="fchip"><b>{{ f_room }}</b><a href="{{ base }}/leads?tab={{ tab }}" aria-label="Clear showroom">×</a></span>{% endif %}
+  {% if f_room %}<span class="fchip"><b>{{ f_room }}</b><a href="{{ base }}/leads?tab={{ tab }}{% if f_assigned %}&assigned={{ f_assigned }}{% endif %}" aria-label="Clear showroom">×</a></span>{% endif %}
+  {% if not user.is_admin %}
+    {% if f_assigned == "me" %}
+    <a class="fchip" href="{{ base }}/leads?tab={{ tab }}{% if f_room %}&showroom={{ f_room }}{% endif %}"><b>Assigned to me</b> ×</a>
+    {% else %}
+    <a class="btn sm" href="{{ base }}/leads?tab={{ tab }}&assigned=me{% if f_room %}&showroom={{ f_room }}{% endif %}">Assigned to me</a>
+    {% endif %}
+  {% endif %}
   <label class="fsel">{{ icon("filter", "sm") }}<span class="sr">Showroom</span>
     <select name="showroom" aria-label="Showroom" data-autosubmit>
       <option value="">More filters: all showrooms</option>
@@ -70,7 +78,7 @@
     <tbody>{% for c in cards %}{{ lead_row(c, ago) }}{% endfor %}</tbody>
   </table>
   <div class="empty" id="no-match" hidden><div class="t">No match</div><div class="s">Try a different name, car or showroom.</div></div>
-  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else ""), page, pages) }}
+  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else "") ~ ("&assigned=" ~ f_assigned if f_assigned else ""), page, pages) }}
   {% else %}{{ empty_state(tab) }}{% endif %}
 </div>
 {% endblock %}

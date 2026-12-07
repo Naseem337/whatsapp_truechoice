@@ -292,10 +292,12 @@ class SQLiteRepository:
             self._connection.commit()
 
     def _migrate_ratings_table(self) -> None:
-        """Ratings made before the dashboard (2026-10-31) lack the sales-work columns."""
+        """Ratings made before the dashboard (2026-10-31) lack the sales-work and forwarding columns."""
         columns = {row[1] for row in self._connection.execute("PRAGMA table_info(ratings)")}
         for name, ddl in (("assigned_to", "TEXT"), ("stage", "TEXT NOT NULL DEFAULT 'new'"),
-                          ("follow_up_at", "TEXT"), ("last_call_at", "TEXT")):
+                          ("follow_up_at", "TEXT"), ("last_call_at", "TEXT"),
+                          ("forwarded_at", "TEXT"), ("forwarded_by", "TEXT"),
+                          ("forward_note", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
         self._connection.commit()
@@ -1518,12 +1520,16 @@ class SQLiteRepository:
 
     @staticmethod
     def _rating(row: sqlite3.Row) -> Rating:
+        keys = row.keys()
         return Rating(
             client_id=row["client_id"], phone=row["phone"], created_at=_read_dt(row["created_at"]),
             temp=row["temp"], reason=row["reason"], source=row["source"], showroom=row["showroom"],
             updated_at=_read_dt(row["updated_at"]), updated_by=row["updated_by"],
             assigned_to=row["assigned_to"], stage=row["stage"], follow_up_at=_read_dt(row["follow_up_at"]),
             last_call_at=_read_dt(row["last_call_at"]),
+            forwarded_at=_read_dt(row["forwarded_at"]) if "forwarded_at" in keys else None,
+            forwarded_by=row["forwarded_by"] if "forwarded_by" in keys else None,
+            forward_note=row["forward_note"] if "forward_note" in keys and row["forward_note"] else "",
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
@@ -1533,16 +1539,19 @@ class SQLiteRepository:
     def save_rating(self, rating: Rating) -> None:
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
-                                    updated_by, assigned_to, stage, follow_up_at, last_call_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    updated_by, assigned_to, stage, follow_up_at, last_call_at,
+                                    forwarded_at, forwarded_by, forward_note)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
               assigned_to=excluded.assigned_to, stage=excluded.stage, follow_up_at=excluded.follow_up_at,
-              last_call_at=excluded.last_call_at""",
+              last_call_at=excluded.last_call_at, forwarded_at=excluded.forwarded_at,
+              forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
-             rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at)),
+             rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
+             _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note),
         )
 
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:

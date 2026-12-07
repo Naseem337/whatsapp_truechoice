@@ -129,10 +129,11 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 team_html = client.get(f"/d/{CID}/team").text
                 for expected in (
                     "Vijisha", "+919645846463", "Adhilakshmi", "Athira", "Shoukkya", "Branch 5",
-                    "Technical Staff (technical_staff)", "Sales Manager (sales_manager)",
-                    "Marketing Manager (marketing_manager)", "Sales Executive (sales_executive)",
+                    "Technical Staff", "Sales Manager",
+                    "Marketing Manager", "Sales Executive",
                 ):
                     assert expected in team_html
+                assert "Allowed sections" not in team_html
 
                 # Sign in as Purchase WhatsApp-only login: allowed on /inbox, redirected from /stock
                 assert client.post(f"/d/{CID}/login", data={"username": "purchase_wa", "pin": "4822"}).status_code == 303
@@ -190,5 +191,79 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 assert svc.auto_assign_enabled() is False
                 assert client.post(f"/d/{CID}/lead/{k2}/assign", data={"assigned_to": ""}).status_code == 303
                 assert repo.get_rating(CID, p2).assigned_to is None
+    finally:
+        repo.close()
+
+
+def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
+    monkeypatch.setenv("SESSION_SECRET", "wf-test-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "wf.sqlite3")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "wf-test-secret")
+        cust_phone = "+919811122233"
+        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Baleno 2022", showroom="Makkaraparamba"))
+        key = svc.key(cust_phone)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            # Admin creates logins using only the simple Team form (role dropdown only)
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            for uname, full_name, role, branch, pin in (
+                ("mkt1", "Vijisha", "marketing_manager", "Makkaraparamba", "1111"),
+                ("sm1", "Suresh", "sales_manager", "Cochin", "2222"),
+                ("se1", "Anil", "sales_executive", "Cochin", "3333"),
+            ):
+                res = client.post(
+                    f"/d/{CID}/team/add",
+                    data={"name": full_name, "username": uname, "role": role, "showroom": branch, "pin": pin},
+                )
+                assert res.status_code == 303
+
+            mkt = repo.get_staff(CID, "mkt1")
+            sm = repo.get_staff(CID, "sm1")
+            se = repo.get_staff(CID, "se1")
+            assert mkt is not None and mkt.department == "marketing" and mkt.has_section("leads") and mkt.has_capability("call")
+            assert sm is not None and sm.department == "sales" and sm.has_capability("edit")
+            assert se is not None and se.reports_to == "sales_manager" and se.has_section("leads")
+
+            # Marketing Manager logs in, calls, adds remark + yard + follow-up, forwards to Sales Manager
+            assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "1111"}).status_code == 303
+            fwd = client.post(
+                f"/d/{CID}/lead/{key}/forward",
+                data={
+                    "note": "Wants Baleno automatic, visiting Cochin yard",
+                    "showroom": "Cochin",
+                    "follow_up": "2026-12-08",
+                },
+            )
+            assert fwd.status_code == 303
+            saved = repo.get_rating(CID, cust_phone)
+            assert saved is not None
+            assert saved.forwarded_by == "mkt1"
+            assert saved.forwarded_at is not None
+            assert saved.forward_note == "Wants Baleno automatic, visiting Cochin yard"
+            assert saved.showroom == "Cochin"
+
+            # Sales Manager sees the forwarded lead & remark in Forwarded tab and assigns to Sales Executive
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
+            fwd_page = client.get(f"/d/{CID}/leads?tab=forwarded")
+            assert fwd_page.status_code == 200
+            assert "Wants Baleno automatic, visiting Cochin yard" in fwd_page.text
+
+            assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1"})
+            assert assign.status_code == 303
+
+            # Once assigned, it clears from Forwarded pending queue and appears under Sales Executive's "Assigned to me"
+            fwd_after = client.get(f"/d/{CID}/leads?tab=forwarded").text
+            assert "Wants Baleno automatic, visiting Cochin yard" not in fwd_after
+
+            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "3333"}).status_code == 303
+            se_leads = client.get(f"/d/{CID}/leads?tab=hot&assigned=me")
+            assert se_leads.status_code == 200
+            assert "Wants Baleno automatic, visiting Cochin yard" in se_leads.text
     finally:
         repo.close()

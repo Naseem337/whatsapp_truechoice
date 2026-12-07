@@ -61,6 +61,8 @@
         <div><dt>AI</dt><dd>{% if c.paused %}<span class="tag warn">Paused</span>{% else %}On{% endif %}</dd></div>
         <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
         <div><dt>Assigned to</dt><dd>{{ c.assigned_name or "Unassigned" }}</dd></div>
+        {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by }}</dd></div>{% endif %}
+        {% if c.forward_note %}<div><dt>Marketing remark</dt><dd>{{ c.forward_note }}</dd></div>{% endif %}
         <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>
         <div><dt>Follow-up</dt><dd class="num{% if c.overdue %} late{% endif %}">{% if c.follow_up_at %}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}{% else %}—{% endif %}</dd></div>
       </dl>
@@ -70,12 +72,25 @@
       <header class="panel-h"><h2>Forward &amp; Assign</h2><span class="tag">{{ "Auto-assign ON" if auto_assign else "Manual" }}</span></header>
       <div class="form pad">
         <form method="post" action="{{ base }}/lead/{{ c.key }}/forward" class="form" style="gap:8px;">
-          <input name="note" maxlength="300" placeholder="Optional handoff note for Sales">
-          <button class="btn" type="submit">Forward to Sales</button>
+          <div class="two">
+            <label class="field"><span class="lbl">Visit branch / yard</span>
+              <select name="showroom">
+                <option value="">Keep current ({{ c.showroom or "Unset" }})</option>
+                {% for r in rooms %}<option value="{{ r }}"{% if c.showroom == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
+              </select>
+            </label>
+            <label class="field"><span class="lbl">Visit / follow-up date</span>
+              <input name="follow_up" type="date" value="{{ follow_value }}">
+            </label>
+          </div>
+          <label class="field"><span class="lbl">Remark for Sales Manager</span>
+            <input name="note" maxlength="300" value="{{ c.forward_note or '' }}" placeholder="Customer interest, call outcome, yard visit plan">
+          </label>
+          <button class="btn" type="submit">Save &amp; Forward to Sales Manager</button>
         </form>
         {% if user.is_admin or user.has_capability("edit") %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" class="form" style="gap:8px;border-top:1px solid var(--border);padding-top:12px;">
-          <label class="field"><span class="lbl">Assign to executive</span>
+          <label class="field"><span class="lbl">Assign to sales executive</span>
             <select name="assigned_to">
               <option value="">Unassigned</option>
               {% for u in assignees %}
@@ -83,7 +98,7 @@
               {% endfor %}
             </select>
           </label>
-          <button class="btn primary sm" type="submit">Save assignment</button>
+          <button class="btn primary sm" type="submit">Assign to executive</button>
         </form>
         {% endif %}
       </div>

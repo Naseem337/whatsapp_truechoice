@@ -258,11 +258,12 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
 
 
 @router.get("/leads", response_class=HTMLResponse)
-def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", page: int = 1, msg: str | None = None):
+def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", assigned: str = "",
+          page: int = 1, msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    return _leads_page(request, client_id, service, user, tab, showroom, page, msg)
+    return _leads_page(request, client_id, service, user, tab, showroom, page, msg, assigned)
 
 
 @router.post("/leads/auto-assign")
@@ -306,14 +307,16 @@ def leads_bulk(request: Request, client_id: str, keys: list[str] = Form([]), tem
 PAGE_SIZE = 12
 
 
-def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None):
+def _leads_page(request, client_id, service, user, tab, showroom, page=1, msg=None, assigned=""):
     if redir := _require_section(client_id, user, "leads", "calls"):
         return redir
     tab = tab if tab in TABS else "hot"
-    cards, total, page, pages, counts, rooms = service.board_page(user, tab, showroom, page, PAGE_SIZE)
+    cards, total, page, pages, counts, rooms = service.board_page(
+        user, tab, showroom, page, PAGE_SIZE, assigned_to=assigned
+    )
     return _page(request, "leads.html", client_id, user=user, active="leads", tab=tab, msg=msg,
                  cards=cards, total=total, page=page, pages=pages,
-                 counts=counts, tabs=TABS, rooms=rooms, f_room=showroom,
+                 counts=counts, tabs=TABS, rooms=rooms, f_room=showroom, f_assigned=assigned,
                  auto_assign=service.auto_assign_enabled(),
                  assignees=service.assignable_staff(),
                  ago=lambda v: _ago(v, service.clock.now()))
@@ -419,6 +422,7 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
     tab = "closed" if detail.card.stage in ("sold", "lost") else detail.card.temp
     return _page(request, "lead.html", client_id, user=user, active="leads", tab=tab, d=detail, msg=msg,
                  stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
+                 rooms=service.filters(user),
                  auto_assign=service.auto_assign_enabled(),
                  assignees=service.assignable_staff(),
                  tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
@@ -432,12 +436,15 @@ def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
 
 
 @router.post("/lead/{key}/forward")
-def lead_forward(request: Request, client_id: str, key: str, note: str = Form("")):
+def lead_forward(request: Request, client_id: str, key: str, note: str = Form(""),
+                 showroom: str = Form(""), follow_up: str = Form("")):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
     try:
-        assigned = service.forward_to_sales(user, key, note)
+        assigned = service.forward_to_sales(
+            user, key, note, showroom=showroom, follow_up=follow_up or None
+        )
     except DashboardError as exc:
         return _back(client_id, key, str(exc))
     if assigned is not None:

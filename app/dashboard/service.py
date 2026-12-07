@@ -24,7 +24,7 @@ from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SEC
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser)
 from app.storage.repository import Repository
 
-TABS = ("hot", "warm", "cold", "followups", "closed")
+TABS = ("hot", "warm", "cold", "forwarded", "followups", "closed")
 STAGE_LABELS = {"new": "New", "contacted": "Contacted", "follow_up": "Follow-up", "visit_booked": "Visit booked",
                 "sold": "Sold", "lost": "Lost"}
 CONVERSATION_MESSAGES = 30
@@ -49,6 +49,9 @@ class Card:
     paused_at: datetime | None = None
     assigned_to: str | None = None
     assigned_name: str = ""
+    forwarded_at: datetime | None = None
+    forwarded_by: str | None = None
+    forward_note: str = ""
 
 
 @dataclass
@@ -145,7 +148,8 @@ class DashboardService:
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
                     paused=bool(customer and customer.bot_paused), paused_at=customer.paused_at if customer else None,
-                    assigned_to=r.assigned_to, assigned_name=assigned_name)
+                    assigned_to=r.assigned_to, assigned_name=assigned_name,
+                    forwarded_at=r.forwarded_at, forwarded_by=r.forwarded_by, forward_note=r.forward_note)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
         if not ratings:
@@ -189,6 +193,7 @@ class DashboardService:
             "hot": [r for r in open_ if r.temp == "hot"],
             "warm": [r for r in open_ if r.temp == "warm"],
             "cold": [r for r in open_ if r.temp == "cold"],
+            "forwarded": [r for r in open_ if r.forwarded_at is not None and not r.assigned_to],
             "followups": sorted([r for r in open_ if due(r)], key=lambda r: r.follow_up_at),
             "closed": [r for r in visible if r.stage in CLOSED_STAGES],
         }
@@ -205,16 +210,19 @@ class DashboardService:
         groups, _, today = self._groups(user)
         return self._counts(groups, today)
 
-    def board(self, user: StaffUser, tab: str, showroom: str = "") -> tuple[list[Card], dict[str, int]]:
+    def board(self, user: StaffUser, tab: str, showroom: str = "", assigned_to: str = "") -> tuple[list[Card], dict[str, int]]:
         groups, _, today = self._groups(user)
         counts = self._counts(groups, today)
         rows = groups.get(tab, groups["hot"])
         if showroom:
             rows = [r for r in rows if r.showroom == showroom]
+        if assigned_to == "me":
+            rows = [r for r in rows if r.assigned_to == user.username]
         return self._cards_bulk(user, rows[:100], today), counts
 
     def board_page(
-        self, user: StaffUser, tab: str, showroom: str = "", page: int = 1, page_size: int = 12
+        self, user: StaffUser, tab: str, showroom: str = "", page: int = 1, page_size: int = 12,
+        assigned_to: str = "",
     ) -> tuple[list[Card], int, int, int, dict[str, int], list[str]]:
         """Paginate ratings before fetching customer/enquiry/message details for only the visible page."""
         groups, visible, today = self._groups(user)
@@ -222,6 +230,8 @@ class DashboardService:
         rows = groups.get(tab, groups["hot"])
         if showroom:
             rows = [r for r in rows if r.showroom == showroom]
+        if assigned_to == "me":
+            rows = [r for r in rows if r.assigned_to == user.username]
         total = min(len(rows), 100)
         pages = max(1, -(-total // page_size))
         page = min(max(page, 1), pages)
@@ -343,18 +353,24 @@ class DashboardService:
         existing = self.repo.get_staff(self.cid, username)
         if existing and existing.role == "admin":
             raise DashboardError("That username is taken.")
+        role_cfg = self.config.organization.role_config(role)
         branches = tuple(b.strip() for b in assigned_branches if b and b.strip()) or (showroom,)
-        sections = tuple(dict.fromkeys(s.strip() for s in allowed_sections if s and s.strip()))
-        caps = tuple(dict.fromkeys(c.strip() for c in capabilities if c and c.strip()))
+        raw_sections = allowed_sections or (role_cfg.sections if role_cfg else ())
+        raw_caps = capabilities or (role_cfg.capabilities if role_cfg else ())
+        sections = tuple(dict.fromkeys(s.strip() for s in raw_sections if s and s.strip()))
+        caps = tuple(dict.fromkeys(c.strip() for c in raw_caps if c and c.strip()))
+        resolved_dept = department.strip() or (role_cfg.department if role_cfg else "")
+        resolved_reports_to = reports_to.strip() or (role_cfg.reports_to if role_cfg else None)
+        resolved_label = role_label.strip() or (role_cfg.label if role_cfg else "")
         self.repo.save_staff(StaffUser(
             self.cid, username, name,
             existing.created_at if existing else self.clock.now(),
             role, hash_pin(pin), showroom, True,
             phone=normalized_phone,
-            department=department.strip(),
-            reports_to=reports_to.strip() or None,
+            department=resolved_dept,
+            reports_to=resolved_reports_to or None,
             assigned_branches=branches,
-            role_label=role_label.strip(),
+            role_label=resolved_label,
             allowed_sections=sections,
             capabilities=caps,
         ))
@@ -539,12 +555,35 @@ class DashboardService:
         self._log(r, user, "assign", f"Assigned to {target.name} by {user.name}")
         return target
 
-    def forward_to_sales(self, user: StaffUser, key: str, note: str = "") -> StaffUser | None:
+    def forward_to_sales(
+        self,
+        user: StaffUser,
+        key: str,
+        note: str = "",
+        *,
+        showroom: str = "",
+        follow_up: str | None = None,
+        temp: str | None = None,
+    ) -> StaffUser | None:
         if not user.has_capability("edit") and not user.has_capability("call"):
             raise DashboardError("You do not have permission to forward leads.")
         r = self._owned(user, key)
         now = self.clock.now()
         clean_note = note.strip()[:500]
+        if showroom.strip():
+            r.showroom = showroom.strip()
+        if temp and temp in TEMPERATURES:
+            r.temp = temp
+        if follow_up is not None and follow_up.strip():
+            r.follow_up_at = self._follow_up(follow_up)
+            if r.stage not in CLOSED_STAGES and r.stage == "new":
+                r.stage = "follow_up"
+        elif r.stage == "new":
+            r.stage = "contacted"
+        r.forwarded_at = now
+        r.forwarded_by = user.username
+        if clean_note:
+            r.forward_note = clean_note
         msg = f"Forwarded to Sales by {user.name}" + (f": {clean_note}" if clean_note else "")
         self._log(r, user, "assign", msg)
         if self.auto_assign_enabled():

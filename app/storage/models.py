@@ -286,6 +286,9 @@ class Rating:
     stage: str = "new"  # one of SALES_STAGES
     follow_up_at: datetime | None = None  # when to call back
     last_call_at: datetime | None = None
+    forwarded_at: datetime | None = None
+    forwarded_by: str | None = None
+    forward_note: str = ""
 
 
 SALES_STAGES: tuple[str, ...] = ("new", "contacted", "follow_up", "visit_booked", "sold", "lost")

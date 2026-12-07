@@ -1,12 +1,12 @@
 {% extends "shell.html" %}
 {% from "_icons.html" import icon %}
 {% block title %}Team &amp; Section Logins{% endblock %}
-{% block crumbs %}<span>Manage</span>{{ icon("chevron-right", "sm") }}<h1>Section Logins &amp; Hierarchy</h1><span class="count-chip num">{{ rows | length }}</span>{% endblock %}
+{% block crumbs %}<span>Manage</span>{{ icon("chevron-right", "sm") }}<h1>Team &amp; Roles</h1><span class="count-chip num">{{ rows | length }}</span>{% endblock %}
 {% block page %}
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 <div class="grid-2 wide-first">
   <section class="panel">
-    <header class="panel-h"><h2>Section Logins &amp; Access Layers</h2><span class="muted-d">Dynamic per-login sections &amp; capabilities</span></header>
+    <header class="panel-h"><h2>Team Members</h2><span class="muted-d">Role-based interface &amp; workflow</span></header>
     {% if rows %}
     <ul class="rows">
       {% for t in rows %}
@@ -15,38 +15,12 @@
         <span class="row-t">
           <b>{{ t.user.name }}
             <span class="tag">{{ t.user.display_role }}</span>
-            {% if t.user.department %}<span class="tag">{{ t.user.department }}</span>{% endif %}
             {% if not t.user.active %} <span class="tag">Inactive</span>{% endif %}
           </b>
-          <small>{{ t.user.showroom or "All branches" }} · <span class="num">{{ t.user.username }}</span>{% if t.user.phone %} · <span class="num">{{ t.user.phone }}</span>{% endif %}{% if t.user.reports_to %} · Reports to {{ t.user.reports_to }}{% endif %}</small>
-          <small class="num">
-            Sections: {{ t.user.allowed_sections | join(", ") if t.user.allowed_sections else "Standard (all except Team)" }}
-            {% if t.user.capabilities %} · Caps: {{ t.user.capabilities | join(", ") }}{% endif %}
-          </small>
-          <small class="num">{{ t.called_today }} call{{ "" if t.called_today == 1 else "s" }} today{% if t.user.assigned_branches and t.user.assigned_branches | length > 1 %} · Branches: {{ t.user.assigned_branches | join(", ") }}{% endif %}</small>
+          <small>{{ t.user.showroom or "All branches" }} · <span class="num">{{ t.user.username }}</span>{% if t.user.phone %} · <span class="num">{{ t.user.phone }}</span>{% endif %}</small>
+          <small class="num">{{ t.called_today }} call{{ "" if t.called_today == 1 else "s" }} today</small>
         </span>
         <span class="person-actions">
-          <details class="pop"><summary class="btn sm">{{ icon("filter", "sm") }}Access</summary>
-            <form method="post" action="{{ base }}/team/{{ t.user.username }}/access" class="pop-body" style="width:290px;flex-direction:column;gap:8px;">
-              <input name="role_label" value="{{ t.user.role_label }}" placeholder="Role label (e.g. CRM, Purchase Handler)">
-              <input name="department" value="{{ t.user.department }}" placeholder="Department (e.g. crm, purchase, sales)">
-              <input name="reports_to" value="{{ t.user.reports_to or '' }}" placeholder="Reports to (username)">
-              <input name="phone" value="{{ t.user.phone or '' }}" placeholder="Phone (optional)">
-              <div class="lbl">Allowed sections</div>
-              <div style="display:grid;grid-template-columns:1fr 1fr;gap:4px;font-size:12px;">
-                {% for s_key, s_label in sections %}
-                <label style="display:flex;align-items:center;gap:6px;"><input class="chk" type="checkbox" name="allowed_sections" value="{{ s_key }}"{% if t.user.has_section(s_key) %} checked{% endif %}>{{ s_label }}</label>
-                {% endfor %}
-              </div>
-              <div class="lbl">Capabilities</div>
-              <div style="display:grid;grid-template-columns:1fr;gap:4px;font-size:12px;">
-                {% for c_key, c_label in capabilities %}
-                <label style="display:flex;align-items:center;gap:6px;"><input class="chk" type="checkbox" name="capabilities" value="{{ c_key }}"{% if t.user.has_capability(c_key) %} checked{% endif %}>{{ c_label }}</label>
-                {% endfor %}
-              </div>
-              <button class="btn primary sm" type="submit">Update access</button>
-            </form>
-          </details>
           <details class="pop"><summary class="btn sm">{{ icon("key", "sm") }}New PIN</summary>
             <form method="post" action="{{ base }}/team/{{ t.user.username }}/pin" class="pop-body">
               <input name="pin" type="password" minlength="4" required placeholder="New PIN" autocomplete="new-password" aria-label="New PIN">
@@ -61,55 +35,34 @@
       {% endfor %}
     </ul>
     {% else %}
-    <div class="empty slim"><div class="t">No section logins yet</div><div class="s">Create a login on the right and assign its hierarchy metadata and allowed sections.</div></div>
+    <div class="empty slim"><div class="t">No team members yet</div><div class="s">Create a login on the right and pick their role.</div></div>
     {% endif %}
   </section>
 
   <section class="panel">
-    <header class="panel-h"><h2>Create section login</h2></header>
+    <header class="panel-h"><h2>Add team member</h2></header>
     <form method="post" action="{{ base }}/team/add" class="form pad">
       <div class="two">
         <label class="field"><span class="lbl">Full name</span><input name="name" required maxlength="60" placeholder="e.g. Anil Kumar"></label>
         <label class="field"><span class="lbl">Sign-in username</span><input name="username" required maxlength="30" autocapitalize="none" spellcheck="false" placeholder="e.g. anil"></label>
       </div>
       <div class="two">
-        <label class="field"><span class="lbl">Role key</span>
+        <label class="field"><span class="lbl">Role</span>
           <select name="role" required>
             {% for r_key, r_label, r_dept in roles %}
-            <option value="{{ r_key }}" data-dept="{{ r_dept }}">{{ r_label }} ({{ r_key }})</option>
+            <option value="{{ r_key }}">{{ r_label }}</option>
             {% endfor %}
           </select>
         </label>
-        <label class="field"><span class="lbl">Role display label (optional)</span><input name="role_label" maxlength="40" placeholder="Custom label (optional)"></label>
-      </div>
-      <div class="two">
-        <label class="field"><span class="lbl">Department</span><input name="department" maxlength="30" placeholder="e.g. sales, crm, purchase, marketing"></label>
-        <label class="field"><span class="lbl">Reports to (username)</span><input name="reports_to" maxlength="30" placeholder="e.g. sales_manager, boss"></label>
-      </div>
-      <div class="two">
-        <label class="field"><span class="lbl">Primary branch</span>
+        <label class="field"><span class="lbl">Branch</span>
           <select name="showroom" required>{% for r in rooms %}<option>{{ r }}</option>{% endfor %}</select>
         </label>
-        <label class="field"><span class="lbl">Phone (optional)</span><input name="phone" type="tel" maxlength="20" placeholder="10-digit mobile"></label>
       </div>
-      <fieldset class="field">
-        <legend>Allowed sections</legend>
-        <div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;font-size:12.5px;">
-          {% for s_key, s_label in sections %}
-          <label style="display:flex;align-items:center;gap:6px;"><input class="chk" type="checkbox" name="allowed_sections" value="{{ s_key }}"{% if s_key != 'team' %} checked{% endif %}>{{ s_label }}</label>
-          {% endfor %}
-        </div>
-      </fieldset>
-      <fieldset class="field">
-        <legend>Capabilities</legend>
-        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12.5px;">
-          {% for c_key, c_label in capabilities %}
-          <label style="display:flex;align-items:center;gap:6px;"><input class="chk" type="checkbox" name="capabilities" value="{{ c_key }}"{% if c_key != 'manage_team' %} checked{% endif %}>{{ c_label }}</label>
-          {% endfor %}
-        </div>
-      </fieldset>
-      <label class="field"><span class="lbl">PIN (at least 4)</span><input name="pin" type="password" minlength="4" required autocomplete="new-password"></label>
-      <button class="btn primary" type="submit">{{ icon("plus") }}Create section login</button>
+      <div class="two">
+        <label class="field"><span class="lbl">Phone (optional)</span><input name="phone" type="tel" maxlength="20" placeholder="10-digit mobile"></label>
+        <label class="field"><span class="lbl">PIN (at least 4)</span><input name="pin" type="password" minlength="4" required autocomplete="new-password"></label>
+      </div>
+      <button class="btn primary" type="submit">{{ icon("plus") }}Create login</button>
     </form>
   </section>
 </div>

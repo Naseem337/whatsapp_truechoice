@@ -244,6 +244,9 @@ class RoleOptionConfig(BaseModel):
     key: str
     label: str
     department: str = ""
+    reports_to: str | None = None
+    sections: list[str] = []
+    capabilities: list[str] = []
 
 
 class OrganizationConfig(BaseModel):
@@ -255,6 +258,9 @@ class OrganizationConfig(BaseModel):
     leadership: list[OrgMemberConfig] = []
     crms: list[OrgMemberConfig] = []
     purchase_team: list[OrgMemberConfig] = []
+
+    def role_config(self, key: str) -> RoleOptionConfig | None:
+        return next((r for r in self.roles if r.key == key), None)
 
     def branch_names(self) -> list[str]:
         return [b.name for b in self.branches]
