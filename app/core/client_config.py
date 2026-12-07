@@ -240,11 +240,18 @@ class SectionConfig(BaseModel):
     label: str
 
 
+class RoleOptionConfig(BaseModel):
+    key: str
+    label: str
+    department: str = ""
+
+
 class OrganizationConfig(BaseModel):
-    """Dealership hierarchy: branches, sections, leadership, CRMs, and Purchase handlers."""
+    """Dealership hierarchy: branches, sections, roles, leadership, CRMs, and Purchase handlers."""
 
     branches: list[BranchConfig] = []
     sections: list[SectionConfig] = []
+    roles: list[RoleOptionConfig] = []
     leadership: list[OrgMemberConfig] = []
     crms: list[OrgMemberConfig] = []
     purchase_team: list[OrgMemberConfig] = []

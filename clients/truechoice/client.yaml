@@ -171,6 +171,15 @@ dashboard:
   password_secret: truechoice/dashboard_password
 
 organization:
+  roles:
+    - {key: sales_executive, label: Sales Executive, department: sales}
+    - {key: sales_manager, label: Sales Manager, department: sales}
+    - {key: marketing_manager, label: Marketing Manager, department: marketing}
+    - {key: branch_manager, label: Branch Manager, department: sales}
+    - {key: crm, label: CRM, department: marketing}
+    - {key: purchase_manager, label: Purchase Manager, department: purchase}
+    - {key: purchase_executive, label: Purchase Handler, department: purchase}
+    - {key: technical_staff, label: Technical Staff, department: technical}
   branches:
     - name: Makkaraparamba
       is_main: true

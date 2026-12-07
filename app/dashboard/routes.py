@@ -336,7 +336,7 @@ def team(request: Request, client_id: str, msg: str | None = None):
     rooms = service.filters(user)
     return _page(request, "team.html", client_id, user=user, active="team", rows=service.team(user), rooms=rooms,
                  org=service.org_summary(), sections=service.available_sections(),
-                 capabilities=service.available_capabilities(),
+                 capabilities=service.available_capabilities(), roles=service.available_roles(),
                  msg=msg, counts={}, ago=lambda v: _ago(v, service.clock.now()))
 
 

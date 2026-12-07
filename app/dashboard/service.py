@@ -278,6 +278,16 @@ class DashboardService:
     def available_capabilities(self) -> list[tuple[str, str]]:
         return list(DEFAULT_CAPABILITIES)
 
+    def available_roles(self) -> list[tuple[str, str, str]]:
+        """Role options loaded from client config and existing staff records."""
+        configured = [(r.key, r.label, r.department) for r in self.config.organization.roles]
+        seen = {k for k, _, _ in configured}
+        for u in self.repo.list_staff(self.cid, active_only=False):
+            if u.role and u.role not in seen and u.role != "admin":
+                seen.add(u.role)
+                configured.append((u.role, u.display_role, u.department))
+        return configured or [("salesman", "Sales Executive", "sales")]
+
     def filters(self, user: StaffUser) -> list[str]:
         """Branch choices loaded dynamically from config, ratings, and staff records."""
         configured = set(self.config.organization.branch_names())

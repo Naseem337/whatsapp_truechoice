@@ -127,7 +127,11 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 # Boss can see configured CRMs & branches on /team and update section access
                 assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 team_html = client.get(f"/d/{CID}/team").text
-                for expected in ("Vijisha", "+919645846463", "Adhilakshmi", "Athira", "Shoukkya", "Branch 5"):
+                for expected in (
+                    "Vijisha", "+919645846463", "Adhilakshmi", "Athira", "Shoukkya", "Branch 5",
+                    "Technical Staff (technical_staff)", "Sales Manager (sales_manager)",
+                    "Marketing Manager (marketing_manager)", "Sales Executive (sales_executive)",
+                ):
                     assert expected in team_html
 
                 # Sign in as Purchase WhatsApp-only login: allowed on /inbox, redirected from /stock

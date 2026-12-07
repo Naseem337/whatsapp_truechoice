@@ -73,8 +73,14 @@
         <label class="field"><span class="lbl">Sign-in username</span><input name="username" required maxlength="30" autocapitalize="none" spellcheck="false" placeholder="e.g. anil"></label>
       </div>
       <div class="two">
-        <label class="field"><span class="lbl">Role key</span><input name="role" value="salesman" maxlength="30" placeholder="e.g. crm, purchase, branch_manager"></label>
-        <label class="field"><span class="lbl">Role display label</span><input name="role_label" maxlength="40" placeholder="e.g. CRM, Purchase Handler"></label>
+        <label class="field"><span class="lbl">Role key</span>
+          <select name="role" required>
+            {% for r_key, r_label, r_dept in roles %}
+            <option value="{{ r_key }}" data-dept="{{ r_dept }}">{{ r_label }} ({{ r_key }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <label class="field"><span class="lbl">Role display label (optional)</span><input name="role_label" maxlength="40" placeholder="Custom label (optional)"></label>
       </div>
       <div class="two">
         <label class="field"><span class="lbl">Department</span><input name="department" maxlength="30" placeholder="e.g. sales, crm, purchase, marketing"></label>
