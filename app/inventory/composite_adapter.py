@@ -93,6 +93,10 @@ class CompositeInventoryAdapter(InventoryAdapter):
 
     def list_all_cars(self) -> list[Car]:
         base_cars = self._base.list_all_cars()
+        sold_fn = getattr(self._repo, "list_sold_registrations", None)
+        sold_regs = {r.strip().upper() for r in sold_fn(self._client_id)} if sold_fn else set()
+        if sold_regs:
+            base_cars = [c for c in base_cars if c.registration.strip().upper() not in sold_regs]
         list_yard = getattr(self._repo, "list_yard_cars", None)
         if not list_yard:
             return base_cars
@@ -120,4 +124,12 @@ class CompositeInventoryAdapter(InventoryAdapter):
                 return None
             yc = get_yard(self._client_id, car_id.removeprefix("yard:"))
             return yard_car_to_car(yc) if yc else None
-        return self._base.get_car(car_id)
+        car = self._base.get_car(car_id)
+        if car is None:
+            return None
+        sold_fn = getattr(self._repo, "list_sold_registrations", None)
+        if sold_fn:
+            sold_regs = {r.strip().upper() for r in sold_fn(self._client_id)}
+            if car.registration.strip().upper() in sold_regs:
+                return None
+        return car

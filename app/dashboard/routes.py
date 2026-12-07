@@ -650,6 +650,8 @@ def lead_sell(
         if wants_json:
             return JSONResponse({"error": err}, status_code=status)
         return _back(client_id, key, err)
+    if car_id.strip() == "__other__":
+        return _back(client_id, key, "Marked Sold. Remember to remove this car from the Google Sheet.")
     return _back(client_id, key, "Marked Sold and updated stock.")
 
 

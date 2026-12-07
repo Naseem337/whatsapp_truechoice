@@ -297,6 +297,8 @@ class Rating:
     next_retry_at: datetime | None = None
     tried_calling_sent_at: datetime | None = None
     sold_car_id: str = ""
+    sold_reg: str = ""
+    sale_id: str = ""
 
 
 SALES_STAGES: tuple[str, ...] = (
@@ -467,6 +469,7 @@ class YardCar:
     reserved_at: datetime | None = None
     reserved_until: datetime | None = None
     reserved_by: str | None = None
+    reservation_extensions: int = 0
 
 
 @dataclass

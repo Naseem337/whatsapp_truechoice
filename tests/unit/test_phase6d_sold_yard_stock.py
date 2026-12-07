@@ -312,3 +312,144 @@ def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Pa
             assert len(adapter.list_all_cars()) == 1
     finally:
         repo.close()
+
+
+def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
+    get_settings.cache_clear()
+
+    repo = SQLiteRepository(tmp_path / "p6d_ovr.sqlite3", lead_key_secret="p6d-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "p6d-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "se1", "Exec1", "2222", "Cochin", role="sales_executive")
+        svc.add_salesman(boss, "se2", "Exec2", "3333", "Cochin", role="sales_executive")
+
+        p1, p2 = "+919877730061", "+919877730062"
+        repo.save_rating(Rating(CID, p1, NOW, temp="hot", reason="Creta", showroom="Cochin", stage="negotiation", assigned_to="se1"))
+        repo.save_rating(Rating(CID, p2, NOW, temp="hot", reason="Creta", showroom="Cochin", stage="negotiation", assigned_to="se2"))
+        repo.save_yard_car(_yard_car("YC-OVR", "Cochin", "Creta"))
+        k1, k2 = svc.key(p1), svc.key(p2)
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "p6d-secret")
+            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+
+            # se1 reserves YC-OVR for p1 (3 days)
+            assert client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"}).status_code == 303
+            yc1 = repo.get_yard_car(CID, "YC-OVR")
+            assert yc1.reserved_until == NOW + timedelta(days=3)
+
+            # se1 extends once (max 6 days total)
+            assert client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"}).status_code == 303
+            yc2 = repo.get_yard_car(CID, "YC-OVR")
+            assert yc2.reservation_extensions == 1
+            assert yc2.reserved_until == NOW + timedelta(days=6)
+
+            # 2nd extension is rejected
+            ext2 = client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"})
+            assert "extended%20once" in ext2.headers["location"]
+
+            # se2 cannot sell or reserve a car reserved for another lead
+            assert client.post(f"/d/{CID}/login", data={"username": "se2", "pin": "3333"}).status_code == 303
+            r_sell = client.post(
+                f"/d/{CID}/lead/{k2}/sell",
+                data={"car_id": "YC-OVR", "sold_price": "850000"},
+                headers={"Accept": "application/json"},
+            )
+            assert r_sell.status_code == 400
+            assert "reserved for another lead" in r_sell.json()["error"].lower()
+
+            r_res = client.post(f"/d/{CID}/lead/{k2}/reserve", data={"car_id": "YC-OVR"})
+            assert "reserved%20for%20another%20lead" in r_res.headers["location"].lower()
+
+            # sales_manager overrides reservation and sells to p2 -> p1 gets activity notification
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            r_sm = client.post(f"/d/{CID}/lead/{k2}/sell", data={"car_id": "YC-OVR", "sold_price": "860000"})
+            assert r_sm.status_code == 303
+            assert repo.get_yard_car(CID, "YC-OVR").status == "sold"
+            acts_p1 = repo.list_activity(CID, p1, limit=5)
+            assert any("Reservation override" in a.text for a in acts_p1)
+    finally:
+        repo.close()
+
+
+def test_other_car_requires_registration_suppresses_sheet_and_undo_restores(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
+    get_settings.cache_clear()
+
+    class _SheetBaseInventory:
+        def __init__(self, car: Car) -> None:
+            self._car = car
+
+        def list_all_cars(self) -> list[Car]:
+            return [self._car]
+
+        def search_cars(self, query: CarQuery) -> list[Car]:
+            return [self._car]
+
+        def get_car(self, car_id: str) -> Car | None:
+            return self._car if car_id == self._car.id else None
+
+    sheet_car = Car(
+        id="TC-SHEET1", make="Honda", model="City", variant="VX", year=2021, price=780000,
+        km=30000, fuel="petrol", transmission="manual", owners=1, color="Silver",
+        location="Cochin", status="available", registration="KL07AB1234", listed_on=NOW.date(),
+    )
+
+    repo = SQLiteRepository(tmp_path / "p6d_sheet.sqlite3", lead_key_secret="p6d-secret")
+    try:
+        cfg = load_client_config(CID, CLIENTS_DIR)
+        svc = DashboardService(cfg, repo, FixedClock(NOW), "p6d-secret")
+        boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "se1", "Exec1", "2222", "Cochin", role="sales_executive")
+
+        phone = "+919877730071"
+        repo.save_rating(Rating(CID, phone, NOW, temp="hot", reason="City", showroom="Cochin", stage="negotiation", assigned_to="se1"))
+        req = Requirement(
+            client_id=CID, phone=phone, created_at=NOW - timedelta(days=2),
+            expires_at=NOW + timedelta(days=88), make="Honda", model="City", status="active",
+        )
+        repo.create_requirement(req)
+        key = svc.key(phone)
+
+        adapter = CompositeInventoryAdapter(_SheetBaseInventory(sheet_car), repo, CID)
+        assert len(adapter.list_all_cars()) == 1
+
+        rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
+        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
+            client = _csrf_client(raw_client, "p6d-secret")
+            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+
+            # Missing registration for __other__ is rejected
+            bad = client.post(
+                f"/d/{CID}/lead/{key}/sell",
+                data={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "sold_price": "760000"},
+                headers={"Accept": "application/json"},
+            )
+            assert bad.status_code == 400
+
+            # With registration -> succeeds, flashes sheet reminder, suppresses KL07AB1234
+            ok = client.post(
+                f"/d/{CID}/lead/{key}/sell",
+                data={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "other_year": "2021", "other_reg": "KL 07 AB 1234", "sold_price": "760000"},
+            )
+            assert ok.status_code == 303
+            assert "Remember+to+remove" in ok.headers["location"] or "Remember%20to%20remove" in ok.headers["location"]
+            assert "KL07AB1234" in repo.list_sold_registrations(CID)
+            assert adapter.list_all_cars() == []
+            assert adapter.get_car("TC-SHEET1") is None
+            assert repo.get_requirement(CID, req.id).status == "fulfilled"
+
+            # Undo sale reopens the closed requirement and unsuppresses KL07AB1234
+            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            assert client.post(f"/d/{CID}/lead/{key}/undo-sale", data={"reason": "Customer cancelled"}).status_code == 303
+            assert repo.get_requirement(CID, req.id).status == "active"
+            assert "KL07AB1234" not in repo.list_sold_registrations(CID)
+            assert len(adapter.list_all_cars()) == 1
+    finally:
+        repo.close()

@@ -193,6 +193,14 @@ CREATE TABLE IF NOT EXISTS seen_cars (
     first_seen_at TEXT NOT NULL,
     PRIMARY KEY (client_id, car_id)
 );
+CREATE TABLE IF NOT EXISTS sold_registrations (
+    client_id TEXT NOT NULL,
+    registration TEXT NOT NULL,
+    sale_id TEXT NOT NULL,
+    sold_to_lead_key TEXT NOT NULL DEFAULT '',
+    sold_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, registration)
+);
 CREATE TABLE IF NOT EXISTS alerts (
     client_id TEXT NOT NULL,
     phone TEXT NOT NULL,
@@ -256,6 +264,14 @@ CREATE TABLE IF NOT EXISTS yard_cars (
     added_at TEXT NOT NULL,
     updated_at TEXT,
     PRIMARY KEY (client_id, car_id)
+);
+CREATE TABLE IF NOT EXISTS sold_registrations (
+    client_id TEXT NOT NULL,
+    registration TEXT NOT NULL,
+    sale_id TEXT NOT NULL,
+    sold_to_lead_key TEXT NOT NULL DEFAULT '',
+    sold_at TEXT NOT NULL,
+    PRIMARY KEY (client_id, registration)
 );
 CREATE TABLE IF NOT EXISTS login_attempts (
     username TEXT NOT NULL,
@@ -354,9 +370,14 @@ class SQLiteRepository:
                           ("call_attempts", "INTEGER NOT NULL DEFAULT 0"),
                           ("next_retry_at", "TEXT"),
                           ("tried_calling_sent_at", "TEXT"),
-                          ("sold_car_id", "TEXT NOT NULL DEFAULT ''")):
+                          ("sold_car_id", "TEXT NOT NULL DEFAULT ''"),
+                          ("sold_reg", "TEXT NOT NULL DEFAULT ''"),
+                          ("sale_id", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
+        req_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(requirements)")}
+        if "closed_by_sale_id" not in req_cols:
+            self._connection.execute("ALTER TABLE requirements ADD COLUMN closed_by_sale_id TEXT NOT NULL DEFAULT ''")
         yard_cols = {row[1] for row in self._connection.execute("PRAGMA table_info(yard_cars)")}
         for name, ddl in (
             ("sold_to_lead_key", "TEXT NOT NULL DEFAULT ''"),
@@ -367,6 +388,7 @@ class SQLiteRepository:
             ("reserved_at", "TEXT"),
             ("reserved_until", "TEXT"),
             ("reserved_by", "TEXT"),
+            ("reservation_extensions", "INTEGER NOT NULL DEFAULT 0"),
         ):
             if name not in yard_cols:
                 self._connection.execute(f"ALTER TABLE yard_cars ADD COLUMN {name} {ddl}")
@@ -1435,7 +1457,11 @@ class SQLiteRepository:
 
     def create_requirement(self, req: Requirement) -> None:
         self._execute(
-            "INSERT INTO requirements VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            """INSERT INTO requirements (
+                client_id, id, phone, created_at, expires_at, budget_max, min_year,
+                make, model, fuel, max_km, notes, status, source, unanswered_alerts,
+                still_looking_sent_at, last_near_match_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (req.client_id, req.id, req.phone, _dt(req.created_at), _dt(req.expires_at),
              req.budget_max, req.min_year, req.make, req.model, req.fuel, req.max_km, req.notes,
              req.status, req.source, req.unanswered_alerts, _dt(req.still_looking_sent_at),
@@ -1753,6 +1779,8 @@ class SQLiteRepository:
             next_retry_at=_read_dt(row["next_retry_at"]) if "next_retry_at" in keys else None,
             tried_calling_sent_at=_read_dt(row["tried_calling_sent_at"]) if "tried_calling_sent_at" in keys else None,
             sold_car_id=row["sold_car_id"] if "sold_car_id" in keys and row["sold_car_id"] else "",
+            sold_reg=row["sold_reg"] if "sold_reg" in keys and row["sold_reg"] else "",
+            sale_id=row["sale_id"] if "sale_id" in keys and row["sale_id"] else "",
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
@@ -1818,8 +1846,9 @@ class SQLiteRepository:
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
                                     forwarded_at, forwarded_by, forward_note, forward_type,
                                     accepted_by, accepted_at, lead_key,
-                                    call_attempts, next_retry_at, tried_calling_sent_at, sold_car_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    call_attempts, next_retry_at, tried_calling_sent_at,
+                                    sold_car_id, sold_reg, sale_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
@@ -1832,14 +1861,16 @@ class SQLiteRepository:
               call_attempts=excluded.call_attempts,
               next_retry_at=excluded.next_retry_at,
               tried_calling_sent_at=excluded.tried_calling_sent_at,
-              sold_car_id=excluded.sold_car_id""",
+              sold_car_id=excluded.sold_car_id,
+              sold_reg=excluded.sold_reg,
+              sale_id=excluded.sale_id""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
              rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
              _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type,
              rating.accepted_by, _dt(rating.accepted_at), rating.lead_key,
              rating.call_attempts, _dt(rating.next_retry_at), _dt(rating.tried_calling_sent_at),
-             rating.sold_car_id),
+             rating.sold_car_id, rating.sold_reg, rating.sale_id),
         )
 
     @staticmethod
@@ -2051,8 +2082,9 @@ class SQLiteRepository:
                 transmission, km_driven, color, owners, price, body_type, status,
                 added_by, added_at, updated_at,
                 sold_to_lead_key, sold_price, sold_at, sold_by,
-                reserved_for_lead_key, reserved_at, reserved_until, reserved_by
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reserved_for_lead_key, reserved_at, reserved_until, reserved_by,
+                reservation_extensions
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, car_id) DO UPDATE SET
               branch=excluded.branch, make=excluded.make, model=excluded.model,
               variant=excluded.variant, year=excluded.year, fuel=excluded.fuel,
@@ -2062,12 +2094,14 @@ class SQLiteRepository:
               sold_to_lead_key=excluded.sold_to_lead_key, sold_price=excluded.sold_price,
               sold_at=excluded.sold_at, sold_by=excluded.sold_by,
               reserved_for_lead_key=excluded.reserved_for_lead_key, reserved_at=excluded.reserved_at,
-              reserved_until=excluded.reserved_until, reserved_by=excluded.reserved_by""",
+              reserved_until=excluded.reserved_until, reserved_by=excluded.reserved_by,
+              reservation_extensions=excluded.reservation_extensions""",
             (car.client_id, car.car_id, car.branch, car.make, car.model, car.variant,
              car.year, car.fuel, car.transmission, car.km_driven, car.color, car.owners,
              car.price, car.body_type, car.status, car.added_by, _dt(car.added_at), _dt(car.updated_at),
              car.sold_to_lead_key, car.sold_price, _dt(car.sold_at), car.sold_by,
-             car.reserved_for_lead_key, _dt(car.reserved_at), _dt(car.reserved_until), car.reserved_by),
+             car.reserved_for_lead_key, _dt(car.reserved_at), _dt(car.reserved_until), car.reserved_by,
+             car.reservation_extensions),
         )
 
     @staticmethod
@@ -2089,6 +2123,7 @@ class SQLiteRepository:
             reserved_at=_read_dt(row["reserved_at"]) if "reserved_at" in keys else None,
             reserved_until=_read_dt(row["reserved_until"]) if "reserved_until" in keys else None,
             reserved_by=row["reserved_by"] if "reserved_by" in keys else None,
+            reservation_extensions=int(row["reservation_extensions"]) if "reservation_extensions" in keys and row["reservation_extensions"] is not None else 0,
         )
 
     def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None:
@@ -2110,33 +2145,73 @@ class SQLiteRepository:
         lead_key: str,
         *,
         car_id: str,
+        sold_reg: str = "",
+        sale_id: str = "",
+        allow_override: bool = False,
         sold_price: int,
         sold_at: datetime,
         sold_by: str,
         now: datetime,
         activity_text: str,
-    ) -> None:
+    ) -> dict[str, Any]:
+        eff_sale_id = sale_id or new_id()
+        norm_reg = "".join((sold_reg or "").upper().split())
+        override_info: dict[str, Any] = {"overridden_lead_key": "", "overridden_by": ""}
         with self._lock, self._connection:
             if car_id:
+                row = self._connection.execute(
+                    "SELECT status, reserved_for_lead_key, reserved_by FROM yard_cars WHERE client_id=? AND car_id=?",
+                    (client_id, car_id),
+                ).fetchone()
+                if not row or row["status"] == "sold":
+                    raise ValueError("This car was already sold or is no longer available.")
+                if row["status"] == "reserved" and row["reserved_for_lead_key"] and row["reserved_for_lead_key"] != lead_key:
+                    if not allow_override:
+                        raise ValueError("This car is reserved for another lead.")
+                    prev_key = row["reserved_for_lead_key"]
+                    prev_by = row["reserved_by"] or ""
+                    override_info = {"overridden_lead_key": prev_key, "overridden_by": prev_by}
+                    prev_r = self._connection.execute(
+                        "SELECT phone FROM ratings WHERE client_id=? AND lead_key=?",
+                        (client_id, prev_key),
+                    ).fetchone()
+                    if prev_r:
+                        self._connection.execute(
+                            "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                client_id, new_id(), prev_r["phone"], "note", sold_by,
+                                f"Reservation override: {car_id} sold to another lead by {sold_by} (was reserved by {prev_by or 'staff'})",
+                                _dt(now), None,
+                            ),
+                        )
                 cur = self._connection.execute(
                     """UPDATE yard_cars
                        SET status='sold', sold_to_lead_key=?, sold_price=?, sold_at=?, sold_by=?,
                            reserved_for_lead_key='', reserved_at=NULL, reserved_until=NULL,
-                           reserved_by=NULL, updated_at=?
+                           reserved_by=NULL, reservation_extensions=0, updated_at=?
                        WHERE client_id=? AND car_id=? AND status IN ('available', 'reserved')""",
                     (lead_key, sold_price, _dt(sold_at), sold_by, _dt(now), client_id, car_id),
                 )
                 if cur.rowcount == 0:
                     raise ValueError("This car was already sold or is no longer available.")
+            if norm_reg:
+                self._connection.execute(
+                    """INSERT INTO sold_registrations (client_id, registration, sale_id, sold_to_lead_key, sold_at)
+                       VALUES (?, ?, ?, ?, ?)
+                       ON CONFLICT (client_id, registration) DO UPDATE SET
+                         sale_id=excluded.sale_id, sold_to_lead_key=excluded.sold_to_lead_key, sold_at=excluded.sold_at""",
+                    (client_id, norm_reg, eff_sale_id, lead_key, _dt(sold_at)),
+                )
             self._connection.execute(
                 """UPDATE ratings
-                   SET stage='sold', follow_up_at=NULL, next_retry_at=NULL, sold_car_id=?, updated_at=?
+                   SET stage='sold', follow_up_at=NULL, next_retry_at=NULL,
+                       sold_car_id=?, sold_reg=?, sale_id=?, updated_at=?
                    WHERE client_id=? AND phone=?""",
-                (car_id, _dt(now), client_id, phone),
+                (car_id, norm_reg, eff_sale_id, _dt(now), client_id, phone),
             )
             self._connection.execute(
-                "UPDATE requirements SET status='fulfilled', updated_at=? WHERE client_id=? AND phone=? AND status='active'",
-                (_dt(now), client_id, phone),
+                "UPDATE requirements SET status='fulfilled', closed_by_sale_id=?, updated_at=? WHERE client_id=? AND phone=? AND status='active'",
+                (eff_sale_id, _dt(now), client_id, phone),
             )
             self._connection.execute(
                 "UPDATE leads SET status='expired', updated_at=? WHERE client_id=? AND phone=? AND status IN ('pending_consent', 'active', 'notified')",
@@ -2146,6 +2221,7 @@ class SQLiteRepository:
                 "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (client_id, new_id(), phone, "stage", sold_by, activity_text, _dt(now), None),
             )
+        return override_info
 
     def undo_sale(
         self,
@@ -2153,21 +2229,36 @@ class SQLiteRepository:
         phone: str,
         *,
         car_id: str,
+        sold_reg: str = "",
+        sale_id: str = "",
         actor: str,
         now: datetime,
         activity_text: str,
     ) -> None:
+        norm_reg = "".join((sold_reg or "").upper().split())
         with self._lock, self._connection:
             if car_id:
                 self._connection.execute(
                     """UPDATE yard_cars
                        SET status='available', sold_to_lead_key='', sold_price=NULL,
-                           sold_at=NULL, sold_by=NULL, updated_at=?
+                           sold_at=NULL, sold_by=NULL, reservation_extensions=0, updated_at=?
                        WHERE client_id=? AND car_id=? AND status='sold'""",
                     (_dt(now), client_id, car_id),
                 )
+            if sale_id:
+                self._connection.execute(
+                    """UPDATE requirements
+                       SET status='active', closed_by_sale_id='', updated_at=?
+                       WHERE client_id=? AND closed_by_sale_id=? AND status='fulfilled'""",
+                    (_dt(now), client_id, sale_id),
+                )
+            if sale_id or norm_reg:
+                self._connection.execute(
+                    "DELETE FROM sold_registrations WHERE client_id=? AND (sale_id=? OR registration=?)",
+                    (client_id, sale_id, norm_reg),
+                )
             self._connection.execute(
-                "UPDATE ratings SET stage='negotiation', sold_car_id='', updated_at=? WHERE client_id=? AND phone=?",
+                "UPDATE ratings SET stage='negotiation', sold_car_id='', sold_reg='', sale_id='', updated_at=? WHERE client_id=? AND phone=?",
                 (_dt(now), client_id, phone),
             )
             self._connection.execute(
@@ -2185,36 +2276,83 @@ class SQLiteRepository:
         reserved_by: str,
         reserved_at: datetime,
         reserved_until: datetime,
+        allow_override: bool = False,
         activity_text: str,
-    ) -> None:
+    ) -> dict[str, Any]:
+        info: dict[str, Any] = {"overridden_lead_key": "", "extended": False}
         with self._lock, self._connection:
-            cur = self._connection.execute(
+            row = self._connection.execute(
+                "SELECT status, reserved_for_lead_key, reserved_by, reserved_at, reserved_until, reservation_extensions FROM yard_cars WHERE client_id=? AND car_id=?",
+                (client_id, car_id),
+            ).fetchone()
+            if not row or row["status"] == "sold":
+                raise ValueError("This car is not available to reserve.")
+            eff_reserved_at = reserved_at
+            eff_reserved_until = reserved_until
+            eff_ext = 0
+            if row["status"] == "reserved":
+                prev_key = row["reserved_for_lead_key"] or ""
+                if prev_key == lead_key:
+                    cur_ext = int(row["reservation_extensions"] or 0)
+                    if cur_ext >= 1:
+                        raise ValueError("Reservation can only be extended once (max 6 days total).")
+                    base_start = _read_dt(row["reserved_at"]) or reserved_at
+                    cur_until = _read_dt(row["reserved_until"]) or reserved_at
+                    eff_reserved_at = base_start
+                    eff_reserved_until = min(base_start + timedelta(days=6), cur_until + timedelta(days=3))
+                    eff_ext = cur_ext + 1
+                    info["extended"] = True
+                else:
+                    if not allow_override:
+                        raise ValueError("This car is reserved for another lead.")
+                    prev_by = row["reserved_by"] or ""
+                    info["overridden_lead_key"] = prev_key
+                    prev_r = self._connection.execute(
+                        "SELECT phone FROM ratings WHERE client_id=? AND lead_key=?",
+                        (client_id, prev_key),
+                    ).fetchone()
+                    if prev_r:
+                        self._connection.execute(
+                            "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                            (
+                                client_id, new_id(), prev_r["phone"], "note", reserved_by,
+                                f"Reservation override: {car_id} reserved for another lead by {reserved_by} (was reserved by {prev_by or 'staff'})",
+                                _dt(reserved_at), None,
+                            ),
+                        )
+            self._connection.execute(
                 """UPDATE yard_cars
                    SET status='reserved', reserved_for_lead_key=?, reserved_at=?, reserved_until=?,
-                       reserved_by=?, updated_at=?
-                   WHERE client_id=? AND car_id=?
-                     AND (status='available' OR (status='reserved' AND reserved_for_lead_key=?))""",
-                (lead_key, _dt(reserved_at), _dt(reserved_until), reserved_by, _dt(reserved_at),
-                 client_id, car_id, lead_key),
+                       reserved_by=?, reservation_extensions=?, updated_at=?
+                   WHERE client_id=? AND car_id=?""",
+                (lead_key, _dt(eff_reserved_at), _dt(eff_reserved_until), reserved_by, eff_ext,
+                 _dt(reserved_at), client_id, car_id),
             )
-            if cur.rowcount == 0:
-                raise ValueError("This car is not available to reserve.")
             self._connection.execute(
                 "INSERT INTO lead_activity (client_id, id, phone, kind, by, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (client_id, new_id(), phone, "note", reserved_by, activity_text, _dt(reserved_at), None),
             )
+        return info
 
     def expire_reserved_yard_cars(self, client_id: str, now: datetime) -> int:
         with self._lock, self._connection:
             cur = self._connection.execute(
                 """UPDATE yard_cars
                    SET status='available', reserved_for_lead_key='', reserved_at=NULL,
-                       reserved_until=NULL, reserved_by=NULL, updated_at=?
+                       reserved_until=NULL, reserved_by=NULL, reservation_extensions=0, updated_at=?
                    WHERE client_id=? AND status='reserved'
                      AND reserved_until IS NOT NULL AND reserved_until<=?""",
                 (_dt(now), client_id, _dt(now)),
             )
         return cur.rowcount
+
+    def list_sold_registrations(self, client_id: str) -> set[str]:
+        with self._lock:
+            rows = self._connection.execute(
+                "SELECT registration FROM sold_registrations WHERE client_id=?",
+                (client_id,),
+            ).fetchall()
+        return {r[0] for r in rows}
 
     def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]:
         row = self._one(

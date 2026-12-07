@@ -139,12 +139,15 @@ class Repository(Protocol):
         lead_key: str,
         *,
         car_id: str,
+        sold_reg: str = "",
+        sale_id: str = "",
+        allow_override: bool = False,
         sold_price: int,
         sold_at: datetime,
         sold_by: str,
         now: datetime,
         activity_text: str,
-    ) -> None: ...
+    ) -> dict[str, Any]: ...
 
     def undo_sale(
         self,
@@ -152,6 +155,8 @@ class Repository(Protocol):
         phone: str,
         *,
         car_id: str,
+        sold_reg: str = "",
+        sale_id: str = "",
         actor: str,
         now: datetime,
         activity_text: str,
@@ -167,10 +172,13 @@ class Repository(Protocol):
         reserved_by: str,
         reserved_at: datetime,
         reserved_until: datetime,
+        allow_override: bool = False,
         activity_text: str,
-    ) -> None: ...
+    ) -> dict[str, Any]: ...
 
     def expire_reserved_yard_cars(self, client_id: str, now: datetime) -> int: ...
+
+    def list_sold_registrations(self, client_id: str) -> set[str]: ...
 
     def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]: ...
 

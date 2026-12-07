@@ -1372,13 +1372,17 @@ class DashboardService:
         else:
             sold_at = now
         clean_car_id = (car_id or "").strip()
+        allow_override = user.role in ("admin", "boss", "sales_manager")
+        sold_reg = ""
         if clean_car_id == "__other__":
+            norm_reg = "".join((other_reg or "").upper().split())
+            if not norm_reg:
+                raise DashboardError("Registration number is required for 'Other car (not in yard)'.")
             desc = " ".join(
-                str(x) for x in (other_year, other_make.strip(), other_model.strip(), other_reg.strip()) if x
+                str(x) for x in (other_year, other_make.strip(), other_model.strip(), norm_reg) if x
             ).strip()
-            if not desc:
-                raise DashboardError("Please enter car details for 'Other car (not in yard)'.")
             target_car_id = ""
+            sold_reg = norm_reg
             act_text = f"Sold (Other car: {desc}) for ₹{sold_price:,} on {to_ist(sold_at).strftime('%Y-%m-%d')}"
         else:
             if not clean_car_id:
@@ -1400,6 +1404,8 @@ class DashboardService:
                 r.phone,
                 r.lead_key or self.key(r.phone),
                 car_id=target_car_id,
+                sold_reg=sold_reg,
+                allow_override=allow_override,
                 sold_price=sold_price,
                 sold_at=sold_at,
                 sold_by=user.username,
@@ -1433,6 +1439,8 @@ class DashboardService:
             self.cid,
             r.phone,
             car_id=car_id,
+            sold_reg=r.sold_reg,
+            sale_id=r.sale_id,
             actor=user.username,
             now=now,
             activity_text=f"Sale undone by {user.name}: {clean_reason}",
@@ -1456,6 +1464,7 @@ class DashboardService:
                 raise DashboardError("You can only reserve yard cars from your own branch.")
         until = now + timedelta(days=3)
         lead_key = r.lead_key or self.key(r.phone)
+        allow_override = user.role in ("admin", "boss", "sales_manager")
         try:
             self.repo.reserve_yard_car(
                 self.cid,
@@ -1465,6 +1474,7 @@ class DashboardService:
                 reserved_by=user.username,
                 reserved_at=now,
                 reserved_until=until,
+                allow_override=allow_override,
                 activity_text=f"Reserved {yc.year} {yc.make} {yc.model} ({yc.car_id}) until {to_ist(until).strftime('%Y-%m-%d')}",
             )
         except ValueError as exc:
