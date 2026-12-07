@@ -23,6 +23,7 @@
       {% if user.has_section("overview") %}<a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>{% endif %}
       {% if user.has_section("inbox") or user.has_section("whatsapp") %}<a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>{% endif %}
       {% if user.has_section("leads") or user.has_section("calls") %}<a class="nav{% if active == 'leads' %} on{% endif %}" href="{{ base }}/leads?tab=hot">{{ icon("message") }}<span>Leads</span>{% if hot %}<b class="count num">{{ hot }}</b>{% endif %}</a>{% endif %}
+      {% if user.has_section("leads") %}<a class="nav{% if active == 'pipeline' %} on{% endif %}" href="{{ base }}/pipeline">{{ icon("list") }}<span>Pipeline</span></a>{% endif %}
       {% if user.has_section("stock") %}<a class="nav{% if active == 'stock' %} on{% endif %}" href="{{ base }}/stock">{{ icon("car") }}<span>Stock</span></a>{% endif %}
       {% if user.has_section("new_lead") %}<a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>{% endif %}
       {% if is_admin and user.has_section("team") %}<a class="nav{% if active == 'team' %} on{% endif %}" href="{{ base }}/team">{{ icon("users") }}<span>Team</span></a>{% endif %}

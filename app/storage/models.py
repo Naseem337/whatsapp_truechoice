@@ -297,7 +297,7 @@ class Rating:
 
 SALES_STAGES: tuple[str, ...] = (
     "new", "contacted", "follow_up", "waiting_for_stock", "converted",
-    "assigned", "test_drive", "negotiation", "visit_booked", "sold", "lost", "nurture",
+    "assigned", "test_drive", "negotiation", "finance", "visit_booked", "sold", "lost", "nurture",
 )
 CLOSED_STAGES: frozenset[str] = frozenset({"sold", "lost"})
 

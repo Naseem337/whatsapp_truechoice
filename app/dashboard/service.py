@@ -41,10 +41,35 @@ STAGE_LABELS = {
     "assigned": "Assigned to Executive",
     "test_drive": "Test Drive",
     "negotiation": "Negotiation",
+    "finance": "Finance/Docs",
     "visit_booked": "Visit booked",
     "sold": "Sold",
     "lost": "Lost",
     "nurture": "Nurture",
+}
+PIPELINE_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("assigned", "Assigned"),
+    ("contacted", "Contacted"),
+    ("test_drive", "Test Drive"),
+    ("negotiation", "Negotiation"),
+    ("finance", "Finance/Docs"),
+    ("sold", "Sold"),
+    ("lost", "Lost"),
+)
+PIPELINE_STAGE_MAP: dict[str, str] = {
+    "assigned": "assigned",
+    "converted": "assigned",
+    "visit_booked": "assigned",
+    "new": "assigned",
+    "contacted": "contacted",
+    "follow_up": "contacted",
+    "waiting_for_stock": "contacted",
+    "nurture": "contacted",
+    "test_drive": "test_drive",
+    "negotiation": "negotiation",
+    "finance": "finance",
+    "sold": "sold",
+    "lost": "lost",
 }
 CONVERSATION_MESSAGES = 30
 
@@ -77,6 +102,8 @@ class Card:
     accepted_by_name: str = ""
     accepted_at: datetime | None = None
     sla_breach: str = ""
+    days_in_stage: int = 0
+    stale: bool = False
 
 
 @dataclass
@@ -235,7 +262,11 @@ class DashboardService:
         assigned_name = staff_names.get(r.assigned_to, r.assigned_to or "") if r.assigned_to else ""
         forwarded_by_name = staff_names.get(r.forwarded_by, r.forwarded_by or "") if r.forwarded_by else ""
         accepted_by_name = staff_names.get(r.accepted_by, r.accepted_by or "") if r.accepted_by else ""
-        sla_breach = self._sla_breach(r, self.clock.now())
+        now = self.clock.now()
+        sla_breach = self._sla_breach(r, now)
+        stage_ts = r.updated_at or r.created_at
+        days_in_stage = max(0, (now - stage_ts).days)
+        stale = days_in_stage >= 3 and r.stage not in CLOSED_STAGES
         return Card(self.key(r.phone), name, shown, r.temp, r.reason, r.stage, interest.strip(", "), r.showroom,
                     r.last_call_at, last, r.follow_up_at,
                     overdue=bool(due and due < today and r.stage not in CLOSED_STAGES), preview=preview,
@@ -245,7 +276,7 @@ class DashboardService:
                     forwarded_by_name=forwarded_by_name, forward_note=r.forward_note,
                     forward_type=r.forward_type, accepted_by=r.accepted_by,
                     accepted_by_name=accepted_by_name, accepted_at=r.accepted_at,
-                    sla_breach=sla_breach)
+                    sla_breach=sla_breach, days_in_stage=days_in_stage, stale=stale)
 
     def _cards_bulk(self, user: StaffUser, ratings: list[Rating], today) -> list[Card]:
         if not ratings:
@@ -914,6 +945,46 @@ class DashboardService:
         self._save_rating(r)
         self._log(r, user, "assign", f"Assigned to {target.name} by {user.name}")
         return target
+
+    def pipeline_board(self, user: StaffUser, showroom: str = "") -> tuple[dict[str, list[Card]], list[str]]:
+        """Group visible leads into the 7 Kanban pipeline columns, reusing _visible()."""
+        today = to_ist(self.clock.now()).date()
+        visible = [r for r in self.repo.list_ratings(self.cid) if self._visible(user, r)]
+        rooms = sorted({r.showroom for r in visible if r.showroom} | set(self.config.organization.branch_names()))
+        if showroom:
+            visible = [r for r in visible if r.showroom == showroom]
+        cards = self._cards_bulk(user, visible[:200], today)
+        cols: dict[str, list[Card]] = {col: [] for col, _ in PIPELINE_COLUMNS}
+        for c in cards:
+            col = PIPELINE_STAGE_MAP.get(c.stage, "assigned")
+            cols[col].append(c)
+        return cols, rooms
+
+    def move_stage(self, user: StaffUser, key: str, stage: str, *, reason: str = "") -> Rating:
+        """Move a lead to a pipeline stage with _owned() enforcement and mandatory Lost reason."""
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to move leads.")
+        r = self._owned(user, key)
+        clean_stage = (stage or "").strip().lower()
+        if clean_stage not in SALES_STAGES:
+            raise DashboardError("Unknown stage.")
+        clean_reason = (reason or "").strip()[:500]
+        if clean_stage == "lost" and not clean_reason:
+            raise DashboardError("Please provide a reason before marking a lead as Lost.")
+        old_stage = r.stage
+        now = self.clock.now()
+        if clean_stage != old_stage or clean_reason:
+            r.stage = clean_stage
+            if clean_stage in CLOSED_STAGES:
+                r.follow_up_at = None
+            r.updated_at = now
+            self._save_rating(r)
+            note_part = f" — {clean_reason}" if clean_reason else ""
+            self._log(
+                r, user, "stage",
+                f"{STAGE_LABELS.get(old_stage, old_stage)} → {STAGE_LABELS.get(clean_stage, clean_stage)}{note_part}",
+            )
+        return r
 
     def forward_to_sales(
         self,

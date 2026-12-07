@@ -25,7 +25,7 @@ from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
 from app.dashboard.service import (
-    REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
+    PIPELINE_COLUMNS, REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
 )
 from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound, get_settings
@@ -310,6 +310,22 @@ def home(request: Request, client_id: str, tab: str | None = None, showroom: str
                  ago=lambda v: _ago(v, service.clock.now()))
 
 
+@router.get("/pipeline", response_class=HTMLResponse)
+def pipeline(request: Request, client_id: str, showroom: str = "", msg: str | None = None):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    if redir := _require_section(client_id, user, "leads", "calls"):
+        return redir
+    cols, rooms = service.pipeline_board(user, showroom=showroom)
+    return _page(
+        request, "pipeline.html", client_id,
+        user=user, active="pipeline", msg=msg,
+        columns=PIPELINE_COLUMNS, cols=cols, rooms=rooms, f_room=showroom,
+        ago=lambda v: _ago(v, service.clock.now()),
+    )
+
+
 @router.get("/leads", response_class=HTMLResponse)
 def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", assigned: str = "",
           ftype: str = "", q: str = "", page: int = 1, msg: str | None = None):
@@ -472,7 +488,7 @@ def team_pin(request: Request, client_id: str, username: str, pin: str = Form(""
 
 
 @router.get("/lead/{key}", response_class=HTMLResponse)
-def lead(request: Request, client_id: str, key: str, msg: str | None = None):
+def lead(request: Request, client_id: str, key: str, stage: str = "", msg: str | None = None):
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
@@ -481,6 +497,8 @@ def lead(request: Request, client_id: str, key: str, msg: str | None = None):
     detail = service.detail(user, key)
     if detail is None:
         raise HTTPException(404)
+    if stage in SALES_STAGES:
+        detail.card.stage = stage
     tab = "closed" if detail.card.stage in ("sold", "lost") else detail.card.temp
     return _page(request, "lead.html", client_id, user=user, active="leads", tab=tab, d=detail, msg=msg,
                  stages=SALES_STAGES, stage_labels=STAGE_LABELS, temps=TEMPERATURES,
@@ -524,6 +542,33 @@ def lead_accept(request: Request, client_id: str, key: str, back: str = Form("")
             return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(str(exc))}", status_code=303)
         return _back(client_id, key, str(exc))
     note = f"Ownership accepted by {user.name}."
+    if back.startswith(f"/d/{client_id}/"):
+        return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(note)}", status_code=303)
+    return _back(client_id, key, note)
+
+
+@router.post("/lead/{key}/stage", dependencies=[Depends(verify_form_csrf)])
+def lead_stage(request: Request, client_id: str, key: str, stage: str = Form(""),
+               reason: str = Form(""), back: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    wants_json = "application/json" in (request.headers.get("accept") or "")
+    try:
+        service.move_stage(user, key, stage, reason=reason)
+    except DashboardError as exc:
+        err = str(exc)
+        status = 404 if "not found" in err.lower() else 400
+        if wants_json:
+            return JSONResponse({"error": err}, status_code=status)
+        if status == 404:
+            raise HTTPException(404, err) from exc
+        if back.startswith(f"/d/{client_id}/"):
+            return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(err)}", status_code=303)
+        return _back(client_id, key, err)
+    if wants_json:
+        return JSONResponse({"ok": True, "stage": stage})
+    note = f"Moved to {STAGE_LABELS.get(stage, stage)}."
     if back.startswith(f"/d/{client_id}/"):
         return RedirectResponse(f"{back}{'&' if '?' in back else '?'}msg={quote(note)}", status_code=303)
     return _back(client_id, key, note)

@@ -1,0 +1,130 @@
+{% extends "shell.html" %}
+{% from "_icons.html" import icon %}
+{% from "_cards.html" import status with context %}
+{% block title %}Pipeline Board{% endblock %}
+{% block crumbs %}<h1>Pipeline</h1>{% endblock %}
+{% block actions %}
+<div class="seg" style="display:inline-flex;width:auto;">
+  <a class="btn sm" href="{{ base }}/leads?tab=hot{% if f_room %}&showroom={{ f_room }}{% endif %}">List</a>
+  <a class="btn sm primary" href="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">Board</a>
+</div>
+<a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>
+{% endblock %}
+{% block page %}
+{% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
+
+{% if user.is_admin or user.role == "sales_manager" %}
+<form class="filters" method="get" action="{{ base }}/pipeline">
+  <label class="fsel">{{ icon("filter", "sm") }}<span class="sr">Branch</span>
+    <select name="showroom" aria-label="Branch" data-autosubmit>
+      <option value="">All branches</option>
+      {% for r in rooms %}<option{% if r == f_room %} selected{% endif %}>{{ r }}</option>{% endfor %}
+    </select>
+  </label>
+</form>
+{% endif %}
+
+<div class="kanban" style="display:grid;grid-template-columns:repeat(7,minmax(230px,1fr));gap:12px;overflow-x:auto;padding-bottom:12px;">
+  {% for col_key, col_label in columns %}
+  <section class="panel kanban-col" data-stage="{{ col_key }}" style="min-height:360px;display:flex;flex-direction:column;">
+    <header class="panel-h">
+      <h2>{{ col_label }}</h2>
+      <span class="count-chip num">{{ cols[col_key] | length }}</span>
+    </header>
+    <div class="kanban-cards" style="padding:10px;display:flex;flex-direction:column;gap:10px;flex:1;">
+      {% for c in cols[col_key] %}
+      <article class="panel kanban-card" draggable="true" data-key="{{ c.key }}"
+               style="padding:10px;border:1px solid {{ '#EF4444' if c.stale else 'var(--border)' }};background:{{ '#FEF2F2' if c.stale else 'var(--bg-card,#fff)' }};">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+          <a href="{{ base }}/lead/{{ c.key }}" style="font-weight:600;color:inherit;text-decoration:none;">{{ c.name }}</a>
+          {{ status(c) }}
+        </div>
+        <div class="small" style="margin-bottom:4px;">{{ c.interest or c.reason or "New enquiry" }}</div>
+        <div class="small muted-d" style="display:flex;justify-content:space-between;gap:6px;margin-bottom:8px;">
+          <span>{{ c.assigned_name or "Unassigned" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</span>
+          <span class="num{% if c.stale %} late{% endif %}">{{ c.days_in_stage }}d{% if c.stale %} (stale){% endif %}</span>
+        </div>
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/stage" class="move-form" style="display:flex;gap:6px;">
+          {{ csrf_field() }}
+          <input type="hidden" name="back" value="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">
+          <input type="hidden" name="reason" value="">
+          <select name="stage" aria-label="Move {{ c.name }} to stage" data-move-select style="font-size:12px;height:28px;">
+            <option value="">Move to…</option>
+            {% for sk, sl in columns %}
+              {% if sk != col_key %}<option value="{{ sk }}">{{ sl }}</option>{% endif %}
+            {% endfor %}
+          </select>
+        </form>
+      </article>
+      {% else %}
+      <div class="muted-d small" style="padding:12px;text-align:center;">No leads</div>
+      {% endfor %}
+    </div>
+  </section>
+  {% endfor %}
+</div>
+
+<script>
+(function () {
+  var base = {{ base | tojson }};
+  var csrf = {{ csrf_token | tojson }};
+  function handleMove(key, stage, form) {
+    if (!stage) return;
+    if (stage === "sold") {
+      window.location.href = base + "/lead/" + encodeURIComponent(key) + "?stage=sold";
+      return;
+    }
+    var reason = "";
+    if (stage === "lost") {
+      reason = window.prompt("Enter reason for marking Lost:");
+      if (!reason || !reason.trim()) {
+        if (form) form.querySelector("select").value = "";
+        return;
+      }
+    }
+    if (form) {
+      form.querySelector('input[name="reason"]').value = reason;
+      form.submit();
+      return;
+    }
+    var fd = new FormData();
+    fd.append("csrf_token", csrf);
+    fd.append("stage", stage);
+    fd.append("reason", reason);
+    fetch(base + "/lead/" + encodeURIComponent(key) + "/stage", {
+      method: "POST",
+      headers: {"Accept": "application/json"},
+      body: fd,
+      credentials: "same-origin"
+    }).then(function (r) {
+      if (r.ok) window.location.reload();
+      else r.json().then(function (d) { alert(d.error || "Could not move lead."); });
+    });
+  }
+
+  document.querySelectorAll("[data-move-select]").forEach(function (sel) {
+    sel.addEventListener("change", function () {
+      var form = sel.closest("form");
+      var card = sel.closest(".kanban-card");
+      handleMove(card.getAttribute("data-key"), sel.value, form);
+    });
+  });
+
+  var dragKey = null;
+  document.querySelectorAll(".kanban-card").forEach(function (card) {
+    card.addEventListener("dragstart", function (e) {
+      dragKey = card.getAttribute("data-key");
+      e.dataTransfer.setData("text/plain", dragKey);
+    });
+  });
+  document.querySelectorAll(".kanban-col").forEach(function (col) {
+    col.addEventListener("dragover", function (e) { e.preventDefault(); });
+    col.addEventListener("drop", function (e) {
+      e.preventDefault();
+      var key = dragKey || e.dataTransfer.getData("text/plain");
+      if (key) handleMove(key, col.getAttribute("data-stage"), null);
+    });
+  });
+})();
+</script>
+{% endblock %}

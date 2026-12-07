@@ -5,6 +5,10 @@
 {% block title %}{{ labels[tab] }} leads{% endblock %}
 {% block crumbs %}<h1>Leads</h1>{% endblock %}
 {% block actions %}
+<div class="seg" style="display:inline-flex;width:auto;">
+  <a class="btn sm primary" href="{{ base }}/leads?tab={{ tab }}">List</a>
+  <a class="btn sm" href="{{ base }}/pipeline{% if f_room %}?showroom={{ f_room }}{% endif %}">Board</a>
+</div>
 <a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}Add lead</a>
 {% endblock %}
 {% block page %}
