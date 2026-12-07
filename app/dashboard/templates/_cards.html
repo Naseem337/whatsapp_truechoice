@@ -18,7 +18,7 @@
     </a>
     <span class="when">{{ ago(c.last_at) }}</span>
   </td>
-  <td class="c-status" data-label="Status">{{ status(c) }}{% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}</td>
+  <td class="c-status" data-label="Status">{{ status(c) }}{% if c.forward_type %}<span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span>{% endif %}{% if c.paused %}<span class="tag warn">AI paused</span>{% endif %}</td>
   <td class="c-want" data-label="Looking for"><span>{{ c.interest or "—" }}</span><small>{% if c.forward_note %}Remark: {{ c.forward_note }}{% else %}{{ c.preview or c.reason }}{% endif %}</small></td>
   <td class="c-stage" data-label="Stage"><span class="stage-t">{{ stage_names[c.stage] }}{% if c.assigned_name %} · → {{ c.assigned_name }}{% elif c.forwarded_at %} · Forwarded{% endif %}</span><span class="bar"><i class="{{ c.stage }}" style="width: {{ stage_pct[c.stage] }}%"></i></span></td>
   <td class="c-room" data-label="Showroom">{% if c.showroom %}{{ icon("map-pin", "sm") }}{{ c.showroom }}{% else %}—{% endif %}</td>

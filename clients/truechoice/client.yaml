@@ -173,8 +173,8 @@ dashboard:
 organization:
   roles:
     - {key: marketing_manager, label: Marketing Manager, department: marketing, reports_to: boss, sections: [overview, inbox, leads, stock, calls], capabilities: [view, edit, call]}
-    - {key: sales_manager, label: Sales Manager, department: sales, reports_to: boss, sections: [overview, inbox, leads, stock, new_lead, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply]}
-    - {key: branch_manager, label: Branch Manager, department: sales, reports_to: sales_manager, sections: [overview, inbox, leads, stock, new_lead, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply]}
+    - {key: sales_manager, label: Sales Manager, department: sales, reports_to: boss, sections: [overview, inbox, leads, stock, new_lead, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply, assign]}
+    - {key: branch_manager, label: Branch Manager, department: sales, reports_to: sales_manager, sections: [overview, inbox, leads, stock, new_lead, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply, assign]}
     - {key: sales_executive, label: Sales Executive, department: sales, reports_to: sales_manager, sections: [overview, inbox, leads, stock, new_lead, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply]}
     - {key: crm, label: CRM, department: marketing, reports_to: marketing_manager, sections: [overview, inbox, leads, stock, calls], capabilities: [view, edit, call]}
     - {key: purchase_manager, label: Purchase Manager, department: purchase, reports_to: boss, sections: [overview, inbox, leads, stock, calls, whatsapp], capabilities: [view, edit, call, whatsapp_reply]}

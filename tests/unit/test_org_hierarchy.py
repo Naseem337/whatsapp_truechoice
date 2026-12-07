@@ -227,14 +227,25 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             sm = repo.get_staff(CID, "sm1")
             se = repo.get_staff(CID, "se1")
             assert mkt is not None and mkt.department == "marketing" and mkt.has_section("leads") and mkt.has_capability("call")
-            assert sm is not None and sm.department == "sales" and sm.has_capability("edit")
+            assert sm is not None and sm.department == "sales" and sm.has_capability("assign")
             assert se is not None and se.reports_to == "sales_manager" and se.has_section("leads")
+            assert not mkt.has_capability("assign")
+            assert [u.username for u in svc.assignable_staff()] == ["se1", "sm1"]
 
-            # Marketing Manager logs in, calls, adds remark + yard + follow-up, forwards to Sales Manager
+            # Marketing Manager logs in, cannot see or use Assign to sales executive
             assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "1111"}).status_code == 303
+            mkt_lead_html = client.get(f"/d/{CID}/lead/{key}").text
+            assert "Assign to sales executive" not in mkt_lead_html
+            assert "Report to Sales Manager" in mkt_lead_html
+            blocked_assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1"})
+            assert blocked_assign.status_code == 303
+            assert repo.get_rating(CID, cust_phone).assigned_to is None
+
+            # Marketing Manager forwards as Converted / Office visit to Sales Manager
             fwd = client.post(
                 f"/d/{CID}/lead/{key}/forward",
                 data={
+                    "forward_type": "converted",
                     "note": "Wants Baleno automatic, visiting Cochin yard",
                     "showroom": "Cochin",
                     "follow_up": "2026-12-08",
@@ -245,14 +256,30 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             assert saved is not None
             assert saved.forwarded_by == "mkt1"
             assert saved.forwarded_at is not None
+            assert saved.forward_type == "converted"
+            assert saved.stage == "visit_booked"
             assert saved.forward_note == "Wants Baleno automatic, visiting Cochin yard"
             assert saved.showroom == "Cochin"
 
-            # Sales Manager sees the forwarded lead & remark in Forwarded tab and assigns to Sales Executive
+            # Second lead forwarded as Office visit
+            p_visit = "+919811122244"
+            repo.save_rating(Rating(CID, p_visit, NOW, temp="warm", reason="Swift", showroom="Cochin"))
+            k_visit = svc.key(p_visit)
+            assert client.post(
+                f"/d/{CID}/lead/{k_visit}/forward",
+                data={"forward_type": "office_visit", "note": "Coming to office at 4 PM"},
+            ).status_code == 303
+
+            # Sales Manager segregates Converted vs Office visit in Forwarded tab and assigns to Sales Executive
             assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
-            fwd_page = client.get(f"/d/{CID}/leads?tab=forwarded")
-            assert fwd_page.status_code == 200
-            assert "Wants Baleno automatic, visiting Cochin yard" in fwd_page.text
+            conv_page = client.get(f"/d/{CID}/leads?tab=forwarded&ftype=converted")
+            assert conv_page.status_code == 200
+            assert "Wants Baleno automatic, visiting Cochin yard" in conv_page.text
+            assert "Coming to office at 4 PM" not in conv_page.text
+
+            visit_page = client.get(f"/d/{CID}/leads?tab=forwarded&ftype=office_visit")
+            assert visit_page.status_code == 200
+            assert "Coming to office at 4 PM" in visit_page.text
 
             assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1"})
             assert assign.status_code == 303

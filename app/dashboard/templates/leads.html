@@ -35,7 +35,17 @@
 <form class="filters" method="get" action="{{ base }}/leads">
   <input type="hidden" name="tab" value="{{ tab }}">
   {% if f_assigned %}<input type="hidden" name="assigned" value="{{ f_assigned }}">{% endif %}
+  {% if f_type %}<input type="hidden" name="ftype" value="{{ f_type }}">{% endif %}
   <span class="fchip"><b>{{ labels[tab] }}</b></span>
+  {% if tab == "forwarded" %}
+    {% for tk, tl in [("converted", "Converted"), ("office_visit", "Office visit"), ("follow_up", "Follow-up")] %}
+      {% if f_type == tk %}
+      <a class="fchip" href="{{ base }}/leads?tab=forwarded{% if f_room %}&showroom={{ f_room }}{% endif %}"><b>{{ tl }}</b> ×</a>
+      {% else %}
+      <a class="btn sm" href="{{ base }}/leads?tab=forwarded&ftype={{ tk }}{% if f_room %}&showroom={{ f_room }}{% endif %}">{{ tl }}</a>
+      {% endif %}
+    {% endfor %}
+  {% endif %}
   {% if f_room %}<span class="fchip"><b>{{ f_room }}</b><a href="{{ base }}/leads?tab={{ tab }}{% if f_assigned %}&assigned={{ f_assigned }}{% endif %}" aria-label="Clear showroom">×</a></span>{% endif %}
   {% if not user.is_admin %}
     {% if f_assigned == "me" %}
@@ -64,7 +74,7 @@
     <button class="btn sm" type="submit" name="temp" value="warm">Mark warm</button>
     <button class="btn sm" type="submit" name="temp" value="cold">Mark cold</button>
     <button class="btn sm" type="submit" name="stage" value="contacted">Mark contacted</button>
-    {% if assignees %}
+    {% if assignees and (user.is_admin or user.has_capability("assign")) %}
     <select name="assign_to" aria-label="Assign selected leads" style="width:auto;height:28px;background:#27272A;border-color:#3F3F46;color:#FFFFFF;font-size:12.5px;padding:0 8px;">
       <option value="">Assign to…</option>
       {% for u in assignees %}<option value="{{ u.username }}">{{ u.name }}{% if u.showroom %} ({{ u.showroom }}){% endif %}</option>{% endfor %}
@@ -78,7 +88,7 @@
     <tbody>{% for c in cards %}{{ lead_row(c, ago) }}{% endfor %}</tbody>
   </table>
   <div class="empty" id="no-match" hidden><div class="t">No match</div><div class="s">Try a different name, car or showroom.</div></div>
-  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else "") ~ ("&assigned=" ~ f_assigned if f_assigned else ""), page, pages) }}
+  {{ pager(base ~ "/leads?tab=" ~ tab ~ ("&showroom=" ~ f_room if f_room else "") ~ ("&assigned=" ~ f_assigned if f_assigned else "") ~ ("&ftype=" ~ f_type if f_type else ""), page, pages) }}
   {% else %}{{ empty_state(tab) }}{% endif %}
 </div>
 {% endblock %}

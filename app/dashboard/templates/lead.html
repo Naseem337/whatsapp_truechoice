@@ -62,6 +62,7 @@
         <div><dt>Showroom</dt><dd>{{ c.showroom or "—" }}</dd></div>
         <div><dt>Assigned to</dt><dd>{{ c.assigned_name or "Unassigned" }}</dd></div>
         {% if c.forwarded_by %}<div><dt>Forwarded by</dt><dd>{{ c.forwarded_by }}</dd></div>{% endif %}
+        {% if c.forward_type %}<div><dt>Forward status</dt><dd><span class="tag">{{ {"converted": "Converted", "office_visit": "Office visit", "follow_up": "Follow-up"}.get(c.forward_type, c.forward_type) }}</span></dd></div>{% endif %}
         {% if c.forward_note %}<div><dt>Marketing remark</dt><dd>{{ c.forward_note }}</dd></div>{% endif %}
         <div><dt>Last call</dt><dd>{% if c.last_call_at %}{{ d.last_call_by }} · {{ c.last_call_at | day }}{% else %}Not called yet{% endif %}</dd></div>
         <div><dt>Follow-up</dt><dd class="num{% if c.overdue %} late{% endif %}">{% if c.follow_up_at %}{% if c.overdue %}Overdue · {% endif %}{{ c.follow_up_at | day }}{% else %}—{% endif %}</dd></div>
@@ -69,9 +70,17 @@
     </section>
 
     <section class="panel">
-      <header class="panel-h"><h2>Forward &amp; Assign</h2><span class="tag">{{ "Auto-assign ON" if auto_assign else "Manual" }}</span></header>
+      <header class="panel-h"><h2>{% if user.is_admin or user.has_capability("assign") %}Forward &amp; Assign{% else %}Report to Sales Manager{% endif %}</h2><span class="tag">{{ "Auto-assign ON" if auto_assign else "Manual" }}</span></header>
       <div class="form pad">
+        {% if user.is_admin or user.department == "marketing" or not user.has_capability("assign") %}
         <form method="post" action="{{ base }}/lead/{{ c.key }}/forward" class="form" style="gap:8px;">
+          <label class="field"><span class="lbl">Call outcome for Sales Manager</span>
+            <select name="forward_type">
+              <option value="office_visit"{% if c.forward_type == "office_visit" %} selected{% endif %}>Office visit (coming to yard/office)</option>
+              <option value="converted"{% if c.forward_type == "converted" %} selected{% endif %}>Converted (ready for Sales)</option>
+              <option value="follow_up"{% if c.forward_type == "follow_up" %} selected{% endif %}>Follow-up required</option>
+            </select>
+          </label>
           <div class="two">
             <label class="field"><span class="lbl">Visit branch / yard</span>
               <select name="showroom">
@@ -88,8 +97,9 @@
           </label>
           <button class="btn" type="submit">Save &amp; Forward to Sales Manager</button>
         </form>
-        {% if user.is_admin or user.has_capability("edit") %}
-        <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" class="form" style="gap:8px;border-top:1px solid var(--border);padding-top:12px;">
+        {% endif %}
+        {% if user.is_admin or user.has_capability("assign") %}
+        <form method="post" action="{{ base }}/lead/{{ c.key }}/assign" class="form" style="gap:8px;{% if user.is_admin or user.department == 'marketing' %}border-top:1px solid var(--border);padding-top:12px;{% endif %}">
           <label class="field"><span class="lbl">Assign to sales executive</span>
             <select name="assigned_to">
               <option value="">Unassigned</option>

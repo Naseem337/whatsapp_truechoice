@@ -289,6 +289,7 @@ class Rating:
     forwarded_at: datetime | None = None
     forwarded_by: str | None = None
     forward_note: str = ""
+    forward_type: str = ""  # converted | office_visit | follow_up
 
 
 SALES_STAGES: tuple[str, ...] = ("new", "contacted", "follow_up", "visit_booked", "sold", "lost")
@@ -311,6 +312,7 @@ DEFAULT_CAPABILITIES: tuple[tuple[str, str], ...] = (
     ("edit", "Create & edit leads"),
     ("call", "Make & log calls"),
     ("whatsapp_reply", "Reply on WhatsApp"),
+    ("assign", "Assign leads to executives"),
     ("manage_team", "Manage section logins"),
 )
 LEGACY_SALESMAN_SECTIONS: frozenset[str] = frozenset({

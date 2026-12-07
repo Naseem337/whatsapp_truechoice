@@ -297,7 +297,8 @@ class SQLiteRepository:
         for name, ddl in (("assigned_to", "TEXT"), ("stage", "TEXT NOT NULL DEFAULT 'new'"),
                           ("follow_up_at", "TEXT"), ("last_call_at", "TEXT"),
                           ("forwarded_at", "TEXT"), ("forwarded_by", "TEXT"),
-                          ("forward_note", "TEXT NOT NULL DEFAULT ''")):
+                          ("forward_note", "TEXT NOT NULL DEFAULT ''"),
+                          ("forward_type", "TEXT NOT NULL DEFAULT ''")):
             if name not in columns:
                 self._connection.execute(f"ALTER TABLE ratings ADD COLUMN {name} {ddl}")
         self._connection.commit()
@@ -1530,6 +1531,7 @@ class SQLiteRepository:
             forwarded_at=_read_dt(row["forwarded_at"]) if "forwarded_at" in keys else None,
             forwarded_by=row["forwarded_by"] if "forwarded_by" in keys else None,
             forward_note=row["forward_note"] if "forward_note" in keys and row["forward_note"] else "",
+            forward_type=row["forward_type"] if "forward_type" in keys and row["forward_type"] else "",
         )
 
     def get_rating(self, client_id: str, phone: str) -> Rating | None:
@@ -1540,18 +1542,19 @@ class SQLiteRepository:
         self._execute(
             """INSERT INTO ratings (client_id, phone, temp, reason, source, showroom, created_at, updated_at,
                                     updated_by, assigned_to, stage, follow_up_at, last_call_at,
-                                    forwarded_at, forwarded_by, forward_note)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    forwarded_at, forwarded_by, forward_note, forward_type)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
               temp=excluded.temp, reason=excluded.reason, source=excluded.source,
               showroom=excluded.showroom, updated_at=excluded.updated_at, updated_by=excluded.updated_by,
               assigned_to=excluded.assigned_to, stage=excluded.stage, follow_up_at=excluded.follow_up_at,
               last_call_at=excluded.last_call_at, forwarded_at=excluded.forwarded_at,
-              forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note""",
+              forwarded_by=excluded.forwarded_by, forward_note=excluded.forward_note,
+              forward_type=excluded.forward_type""",
             (rating.client_id, rating.phone, rating.temp, rating.reason, rating.source, rating.showroom,
              _dt(rating.created_at), _dt(rating.updated_at), rating.updated_by, rating.assigned_to,
              rating.stage, _dt(rating.follow_up_at), _dt(rating.last_call_at),
-             _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note),
+             _dt(rating.forwarded_at), rating.forwarded_by, rating.forward_note, rating.forward_type),
         )
 
     def list_ratings(self, client_id: str, temp: str | None = None, showroom: str | None = None) -> list[Rating]:
