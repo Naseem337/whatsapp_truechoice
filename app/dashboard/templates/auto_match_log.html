@@ -1,0 +1,95 @@
+{% extends "shell.html" %}
+{% block title %}Auto-Match Log · {{ shop }}{% endblock %}
+{% block crumbs %}
+  <h1>Auto-Match Log</h1>
+  <span class="pill-count num">{{ total }}</span>
+{% endblock %}
+{% block actions %}
+  <a class="btn" href="{{ base }}/waiting-stock">Waiting Stock</a>
+{% endblock %}
+{% block page %}
+{% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+
+<form method="get" action="{{ base }}/auto-match-log" class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:14px;">
+  <label class="field" style="min-width:150px;">
+    <span class="small muted-d">Date</span>
+    <input type="date" name="date" value="{{ f_date }}">
+  </label>
+  <label class="field" style="min-width:150px;">
+    <span class="small muted-d">Status</span>
+    <select name="status">
+      <option value="">All statuses</option>
+      {% for val, lbl in [("sent","Sent"),("delivered","Delivered"),("read","Read"),("replied","Replied"),("hot","Reopened HOT"),("opted_out","Opted out"),("failed","Failed"),("dry_run","Dry run")] %}
+        <option value="{{ val }}" {% if f_status == val %}selected{% endif %}>{{ lbl }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="field" style="min-width:160px;">
+    <span class="small muted-d">Branch</span>
+    <select name="showroom">
+      <option value="">All branches</option>
+      {% for rm in rooms %}
+        <option value="{{ rm }}" {% if f_room == rm %}selected{% endif %}>{{ rm }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="btn btn-primary">Filter</button>
+  {% if f_date or f_status or f_room %}
+    <a class="btn" href="{{ base }}/auto-match-log">Clear</a>
+  {% endif %}
+</form>
+
+<div class="panel" style="overflow-x:auto;">
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th>Customer</th>
+        <th>Car</th>
+        <th>Branch</th>
+        <th>Sent at</th>
+        <th>Status</th>
+        <th>Delivered</th>
+        <th>Read</th>
+        <th>Replied</th>
+        <th>Reopened HOT</th>
+        <th>Opted out</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>
+          <a href="{{ base }}/lead/{{ r.lead_key }}" style="font-weight:600;">{{ r.customer_name }}</a>
+          <div class="small muted-d num">{{ r.phone_shown }}</div>
+        </td>
+        <td>
+          {% if r.car_id.startswith("still_looking:") %}
+            <span class="tag">Expiry reminder</span>
+          {% else %}
+            <a href="{{ base }}/stock?q={{ r.car_id | urlencode }}" class="num">{{ r.car_id }}</a>
+          {% endif %}
+        </td>
+        <td>{{ r.showroom or "—" }}</td>
+        <td class="num">{{ r.sent_at.strftime("%Y-%m-%d %H:%M") }}</td>
+        <td><span class="tag">{{ r.status }}</span></td>
+        <td>{{ "Yes" if r.delivered else "—" }}</td>
+        <td>{{ "Yes" if r.read else "—" }}</td>
+        <td>{{ "Yes" if r.replied else "—" }}</td>
+        <td>{{ "HOT" if r.reopened_hot else "—" }}</td>
+        <td>{{ "Yes" if r.opted_out else "No" }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="10" class="muted-d" style="text-align:center;padding:24px;">No auto-match alerts logged yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if pages > 1 %}
+<div class="pager" style="margin-top:12px;display:flex;gap:8px;align-items:center;justify-content:flex-end;">
+  {% if page > 1 %}<a class="btn" href="{{ base }}/auto-match-log?page={{ page - 1 }}&date={{ f_date | urlencode }}&status={{ f_status | urlencode }}&showroom={{ f_room | urlencode }}">Prev</a>{% endif %}
+  <span class="small muted-d num">Page {{ page }} / {{ pages }}</span>
+  {% if page < pages %}<a class="btn" href="{{ base }}/auto-match-log?page={{ page + 1 }}&date={{ f_date | urlencode }}&status={{ f_status | urlencode }}&showroom={{ f_room | urlencode }}">Next</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

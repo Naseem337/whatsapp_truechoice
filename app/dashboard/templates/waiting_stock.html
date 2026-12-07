@@ -1,0 +1,105 @@
+{% extends "shell.html" %}
+{% block title %}Waiting Stock · {{ shop }}{% endblock %}
+{% block crumbs %}
+  <h1>Waiting Stock</h1>
+  <span class="pill-count num">{{ total }}</span>
+{% endblock %}
+{% block actions %}
+  <a class="btn" href="{{ base }}/auto-match-log">Auto-Match Log</a>
+{% endblock %}
+{% block page %}
+{% if msg %}<div class="flash">{{ msg }}</div>{% endif %}
+
+<form method="get" action="{{ base }}/waiting-stock" class="panel" style="padding:12px;display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:14px;">
+  <label class="field" style="min-width:160px;">
+    <span class="small muted-d">Model</span>
+    <input type="text" name="model" value="{{ f_model }}" placeholder="e.g. Creta">
+  </label>
+  <label class="field" style="min-width:140px;">
+    <span class="small muted-d">Max Budget (₹)</span>
+    <input type="number" name="budget" value="{{ f_budget }}" placeholder="e.g. 900000">
+  </label>
+  <label class="field" style="min-width:160px;">
+    <span class="small muted-d">Branch</span>
+    <select name="showroom">
+      <option value="">All branches</option>
+      {% for rm in rooms %}
+        <option value="{{ rm }}" {% if f_room == rm %}selected{% endif %}>{{ rm }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button type="submit" class="btn btn-primary">Filter</button>
+  {% if f_model or f_budget or f_room %}
+    <a class="btn" href="{{ base }}/waiting-stock">Clear</a>
+  {% endif %}
+</form>
+
+<div class="panel" style="overflow-x:auto;">
+  <table class="tbl">
+    <thead>
+      <tr>
+        <th>Customer</th>
+        <th>Model</th>
+        <th>Year</th>
+        <th>Budget</th>
+        <th>Fuel</th>
+        <th>Branch</th>
+        <th>Waiting</th>
+        <th>Expires</th>
+        <th>Actions</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rows %}
+      <tr>
+        <td>
+          <a href="{{ base }}/lead/{{ r.lead_key }}" style="font-weight:600;">{{ r.customer_name }}</a>
+          <div class="small muted-d num">{{ r.phone_shown }}</div>
+        </td>
+        <td>{{ r.model }}{% if r.notes %}<div class="small muted-d">{{ r.notes }}</div>{% endif %}</td>
+        <td class="num">{{ r.year_range }}</td>
+        <td class="num">{% if r.budget_max %}₹{{ "{:,}".format(r.budget_max) }}{% else %}Any{% endif %}</td>
+        <td>{{ r.fuel | capitalize }}</td>
+        <td>{{ r.showroom or "—" }}</td>
+        <td class="num">{{ r.days_waiting }}d</td>
+        <td class="num">{{ r.expires_at.strftime("%Y-%m-%d") }}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <form method="post" action="{{ base }}/waiting-stock/{{ r.id }}/check">
+              {{ csrf_field() }}
+              <button type="submit" class="btn btn-primary" style="font-size:12px;height:28px;padding:0 8px;">Check matches now</button>
+            </form>
+            <details>
+              <summary class="btn" style="font-size:12px;height:28px;line-height:26px;padding:0 8px;cursor:pointer;">Edit</summary>
+              <form method="post" action="{{ base }}/waiting-stock/{{ r.id }}/edit" class="panel" style="padding:10px;margin-top:6px;display:flex;gap:6px;flex-wrap:wrap;min-width:260px;">
+                {{ csrf_field() }}
+                <input type="text" name="model" value="{{ '' if r.model == 'Any' else r.model }}" placeholder="Model" style="width:110px;">
+                <input type="number" name="min_year" value="{{ r.min_year or '' }}" placeholder="Min year" style="width:90px;">
+                <input type="number" name="budget_max" value="{{ r.budget_max or '' }}" placeholder="Budget ₹" style="width:110px;">
+                <input type="text" name="fuel" value="{{ '' if r.fuel == 'Any' else r.fuel }}" placeholder="Fuel" style="width:90px;">
+                <input type="text" name="notes" value="{{ r.notes }}" placeholder="Notes" style="width:160px;">
+                <button type="submit" class="btn btn-primary" style="font-size:12px;">Save</button>
+              </form>
+            </details>
+            <form method="post" action="{{ base }}/waiting-stock/{{ r.id }}/close">
+              {{ csrf_field() }}
+              <button type="submit" class="btn" style="font-size:12px;height:28px;padding:0 8px;">Close</button>
+            </form>
+          </div>
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9" class="muted-d" style="text-align:center;padding:24px;">No open requirement profiles found.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if pages > 1 %}
+<div class="pager" style="margin-top:12px;display:flex;gap:8px;align-items:center;justify-content:flex-end;">
+  {% if page > 1 %}<a class="btn" href="{{ base }}/waiting-stock?page={{ page - 1 }}&model={{ f_model | urlencode }}&budget={{ f_budget | urlencode }}&showroom={{ f_room | urlencode }}">Prev</a>{% endif %}
+  <span class="small muted-d num">Page {{ page }} / {{ pages }}</span>
+  {% if page < pages %}<a class="btn" href="{{ base }}/waiting-stock?page={{ page + 1 }}&model={{ f_model | urlencode }}&budget={{ f_budget | urlencode }}&showroom={{ f_room | urlencode }}">Next</a>{% endif %}
+</div>
+{% endif %}
+{% endblock %}

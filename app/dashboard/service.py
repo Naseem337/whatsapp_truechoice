@@ -1045,6 +1045,143 @@ class DashboardService:
         )
         return r
 
+    @staticmethod
+    def is_marketing_or_boss(user: StaffUser) -> bool:
+        return user.role in ("admin", "boss", "marketing_manager")
+
+    def waiting_stock_page(
+        self,
+        user: StaffUser,
+        *,
+        model: str = "",
+        budget_max: int | None = None,
+        showroom: str = "",
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[dict[str, Any]], int, list[str]]:
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can access Waiting Stock.")
+        now = self.clock.now()
+        offset = (max(page, 1) - 1) * page_size
+        raw_rows, total = self.repo.list_requirements_page(
+            self.cid,
+            status="active",
+            model=model,
+            budget_max=budget_max,
+            showroom=showroom,
+            limit=page_size,
+            offset=offset,
+        )
+        rows = []
+        for item in raw_rows:
+            req = item["req"]
+            days_waiting = max(0, (now.date() - req.created_at.date()).days)
+            rows.append({
+                "id": req.id,
+                "customer_name": item["customer_name"],
+                "phone_shown": mask_phone(req.phone),
+                "lead_key": item["lead_key"] or self.key(req.phone),
+                "make": req.make or "",
+                "model": req.model or "Any",
+                "min_year": req.min_year,
+                "year_range": f"{req.min_year}+" if req.min_year else "Any",
+                "budget_max": req.budget_max,
+                "fuel": req.fuel or "Any",
+                "showroom": item["showroom"],
+                "days_waiting": days_waiting,
+                "expires_at": req.expires_at,
+                "notes": req.notes or "",
+            })
+        rooms = sorted(set(self.config.organization.branch_names()) | {r["showroom"] for r in rows if r["showroom"]})
+        return rows, total, rooms
+
+    def edit_requirement_profile(
+        self,
+        user: StaffUser,
+        req_id: str,
+        *,
+        model: str = "",
+        min_year: int | None = None,
+        budget_max: int | None = None,
+        fuel: str = "",
+        notes: str = "",
+    ) -> Requirement:
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can edit Waiting Stock profiles.")
+        req = self.repo.get_requirement(self.cid, req_id)
+        if not req or req.status != "active":
+            raise DashboardError("Requirement profile not found.")
+        req.model = model.strip() or None
+        req.min_year = min_year
+        req.budget_max = budget_max
+        req.fuel = fuel.strip().lower() or None
+        req.notes = notes.strip() or None
+        req.updated_at = self.clock.now()
+        self.repo.save_requirement(req)
+        self.repo.add_activity(LeadActivity(
+            self.cid, req.phone, "note", user.username, req.updated_at,
+            f"Updated waiting-stock requirement ({req.model or 'Any'}, budget {req.budget_max or 'Any'})",
+        ))
+        return req
+
+    def close_requirement_profile(self, user: StaffUser, req_id: str) -> Requirement:
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can close Waiting Stock profiles.")
+        req = self.repo.get_requirement(self.cid, req_id)
+        if not req or req.status != "active":
+            raise DashboardError("Requirement profile not found.")
+        now = self.clock.now()
+        req.status = "fulfilled"
+        req.updated_at = now
+        self.repo.save_requirement(req)
+        self.repo.add_activity(LeadActivity(
+            self.cid, req.phone, "note", user.username, now,
+            f"Closed waiting-stock requirement ({req.model or 'Any'})",
+        ))
+        return req
+
+    def auto_match_log_page(
+        self,
+        user: StaffUser,
+        *,
+        date_str: str = "",
+        status: str = "",
+        showroom: str = "",
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[dict[str, Any]], int, list[str]]:
+        if not self.is_marketing_or_boss(user):
+            raise DashboardError("Only Marketing Manager and Boss can access Auto-Match Log.")
+        offset = (max(page, 1) - 1) * page_size
+        raw_rows, total = self.repo.list_alerts_page(
+            self.cid,
+            date_str=date_str,
+            status=status,
+            showroom=showroom,
+            limit=page_size,
+            offset=offset,
+        )
+        rows = []
+        for item in raw_rows:
+            alert = item["alert"]
+            rows.append({
+                "customer_name": item["customer_name"],
+                "phone_shown": mask_phone(alert.phone),
+                "lead_key": item["lead_key"] or self.key(alert.phone),
+                "car_id": alert.car_id,
+                "kind": alert.kind,
+                "status": alert.status,
+                "sent_at": alert.created_at,
+                "delivered": item["delivered"],
+                "read": item["read"],
+                "replied": item["replied"],
+                "reopened_hot": item["reopened_hot"],
+                "opted_out": item["opted_out"],
+                "showroom": item["showroom"],
+            })
+        rooms = sorted(set(self.config.organization.branch_names()) | {r["showroom"] for r in rows if r["showroom"]})
+        return rows, total, rooms
+
     def forward_to_sales(
         self,
         user: StaffUser,

@@ -33,6 +33,7 @@ whatsapp:
     car_alert_2: tc_car_alert_2
     car_alert_3: tc_car_alert_3
     staff_lead_alert: tc_staff_lead_alert
+    still_looking: tc_still_looking
   # English only for now (user, 2026-10-21); add ml when Malayalam versions are approved.
   template_languages: {ml: en, en: en, manglish: en}
 

@@ -74,7 +74,8 @@ class AlertRules(BaseModel):
     per_customer_daily: int = Field(1, ge=1)  # alert messages per customer per day (cost)
     new_car_days: int = Field(7, ge=1)  # a car counts as a new arrival for this many days
     max_unanswered: int = 3  # alerts with no reply in between; then alerts pause until they write
-    requirement_ttl_days: int = 60
+    requirement_ttl_days: int = 90
+    expiry_reminder_days: int = 7
     reply_context_hours: int = 72
     near_match: NearMatchRules = NearMatchRules()
 

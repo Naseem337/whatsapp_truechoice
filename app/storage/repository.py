@@ -329,6 +329,29 @@ class Repository(Protocol):
         """Newest first."""
         ...
 
+    def list_requirements_page(
+        self,
+        client_id: str,
+        *,
+        status: RequirementStatus | None = "active",
+        model: str = "",
+        budget_max: int | None = None,
+        showroom: str = "",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
+    def list_alerts_page(
+        self,
+        client_id: str,
+        *,
+        date_str: str = "",
+        status: str = "",
+        showroom: str = "",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
     def reset_unanswered(self, client_id: str, phone: str, at: datetime) -> int:
         """A customer replied: zero unanswered_alerts on their active requirements.
 

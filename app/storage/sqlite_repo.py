@@ -1456,6 +1456,61 @@ class SQLiteRepository:
             rows = self._connection.execute(sql, values).fetchall()
         return [self._requirement(row) for row in rows]
 
+    def list_requirements_page(
+        self,
+        client_id: str,
+        *,
+        status: RequirementStatus | None = "active",
+        model: str = "",
+        budget_max: int | None = None,
+        showroom: str = "",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conds = ["req.client_id=?"]
+        vals: list[Any] = [client_id]
+        if status is not None:
+            conds.append("req.status=?")
+            vals.append(status)
+        if model.strip():
+            escaped = model.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            conds.append("(LOWER(COALESCE(req.model,'')) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(req.make,'')) LIKE ? ESCAPE '\\')")
+            vals.extend([like, like])
+        if budget_max is not None:
+            conds.append("req.budget_max IS NOT NULL AND req.budget_max<=?")
+            vals.append(budget_max)
+        if showroom.strip():
+            conds.append("COALESCE(rat.showroom, '')=?")
+            vals.append(showroom.strip())
+        where = " AND ".join(conds)
+        base_from = (
+            "FROM requirements req "
+            "LEFT JOIN customers c ON c.client_id=req.client_id AND c.phone=req.phone "
+            "LEFT JOIN ratings rat ON rat.client_id=req.client_id AND rat.phone=req.phone "
+            f"WHERE {where}"
+        )
+        with self._lock:
+            total = self._connection.execute(f"SELECT COUNT(*) {base_from}", vals).fetchone()[0]
+            rows = self._connection.execute(
+                f"""SELECT req.*, c.name AS customer_name, rat.showroom AS showroom,
+                           rat.lead_key AS lead_key, rat.stage AS rating_stage, rat.temp AS rating_temp
+                    {base_from}
+                    ORDER BY req.created_at ASC, req.id ASC LIMIT ? OFFSET ?""",
+                [*vals, limit, offset],
+            ).fetchall()
+        return [
+            {
+                "req": self._requirement(row),
+                "customer_name": row["customer_name"] or "Customer",
+                "showroom": row["showroom"] or "",
+                "lead_key": row["lead_key"] or "",
+                "rating_stage": row["rating_stage"] or "",
+                "rating_temp": row["rating_temp"] or "",
+            }
+            for row in rows
+        ], total
+
     def reset_unanswered(self, client_id: str, phone: str, at: datetime) -> int:
         return self._execute(
             "UPDATE requirements SET unanswered_alerts=0, updated_at=? "
@@ -1532,6 +1587,82 @@ class SQLiteRepository:
         with self._lock:
             rows = self._connection.execute(sql, values + (limit,)).fetchall()
         return [self._alert(row) for row in rows]
+
+    def list_alerts_page(
+        self,
+        client_id: str,
+        *,
+        date_str: str = "",
+        status: str = "",
+        showroom: str = "",
+        limit: int = 25,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        conds = ["a.client_id=?"]
+        vals: list[Any] = [client_id]
+        if date_str.strip():
+            conds.append("substr(a.created_at, 1, 10)=?")
+            vals.append(date_str.strip())
+        if showroom.strip():
+            conds.append("COALESCE(rat.showroom, '')=?")
+            vals.append(showroom.strip())
+        st = status.strip().lower()
+        msg_join = (
+            "LEFT JOIN messages m ON m.id = ("
+            "SELECT m2.id FROM messages m2 "
+            "WHERE m2.client_id=a.client_id AND a.wa_message_id IS NOT NULL "
+            "AND (m2.wa_id=a.wa_message_id OR m2.id=a.wa_message_id) LIMIT 1)"
+        )
+        if st in ("sent", "failed", "dry_run", "pending", "skipped"):
+            conds.append("a.status=?")
+            vals.append(st)
+        elif st in ("delivered", "read"):
+            conds.append("m.status=?")
+            vals.append(st)
+        elif st == "replied":
+            conds.append("c.last_inbound_at IS NOT NULL AND c.last_inbound_at>=a.created_at")
+        elif st == "opted_out":
+            conds.append("c.opted_out_at IS NOT NULL")
+        elif st == "hot":
+            conds.append("rat.temp='hot'")
+        where = " AND ".join(conds)
+        base_from = (
+            "FROM alerts a "
+            "LEFT JOIN customers c ON c.client_id=a.client_id AND c.phone=a.phone "
+            "LEFT JOIN ratings rat ON rat.client_id=a.client_id AND rat.phone=a.phone "
+            f"{msg_join} "
+            f"WHERE {where}"
+        )
+        with self._lock:
+            total = self._connection.execute(f"SELECT COUNT(*) {base_from}", vals).fetchone()[0]
+            rows = self._connection.execute(
+                f"""SELECT a.*, c.name AS customer_name, c.opted_out_at AS opted_out_at,
+                           c.last_inbound_at AS last_inbound_at,
+                           rat.showroom AS showroom, rat.lead_key AS lead_key,
+                           rat.temp AS rating_temp, m.status AS msg_status
+                    {base_from}
+                    ORDER BY a.created_at DESC, a.car_id DESC LIMIT ? OFFSET ?""",
+                [*vals, limit, offset],
+            ).fetchall()
+        out = []
+        for row in rows:
+            alert = self._alert(row)
+            last_in = _read_dt(row["last_inbound_at"])
+            replied = bool(last_in and last_in >= alert.created_at)
+            msg_st = row["msg_status"] or ""
+            out.append({
+                "alert": alert,
+                "customer_name": row["customer_name"] or "Customer",
+                "showroom": row["showroom"] or "",
+                "lead_key": row["lead_key"] or "",
+                "msg_status": msg_st,
+                "delivered": msg_st in ("delivered", "read"),
+                "read": msg_st == "read",
+                "replied": replied,
+                "reopened_hot": (row["rating_temp"] or "") == "hot",
+                "opted_out": bool(row["opted_out_at"]),
+            })
+        return out, total
 
     def get_counter(self, client_id: str, name: str, day: str) -> int:
         row = self._one(

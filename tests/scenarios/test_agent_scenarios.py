@@ -114,7 +114,7 @@ def test_requirement_needs_explicit_consent(make_agent, repo) -> None:
     reply = agent.handle(PHONE, "sheri, ariyikkuka")
     [req] = repo.list_requirements("truechoice", phone=PHONE)
     assert (req.model, req.budget_max, req.status) == ("fortuner", 2_500_000, "active")
-    assert (req.expires_at - req.created_at).days == 60
+    assert (req.expires_at - req.created_at).days == 90
     customer = repo.get_customer("truechoice", PHONE)
     assert customer.consent and customer.consent_source == "chat" and customer.consent_recorded_by == "customer"
     assert reply.saved == [f"requirement:{req.id}"]

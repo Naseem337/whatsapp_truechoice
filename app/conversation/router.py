@@ -15,7 +15,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Lock, RLock
 from typing import Any, Literal
 
@@ -39,8 +39,9 @@ from app.whatsapp.parse import InboundMessage
 log = logging.getLogger(__name__)
 
 Outcome = Literal[
-    "duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "paused", "ignored",
-    "restarted", "unsupported", "voice_problem", "replied", "send_failed", "staff_replied",
+    "duplicate", "staff_command", "opted_out", "opted_in", "lead_consent", "still_looking_extended",
+    "paused", "ignored", "restarted", "unsupported", "voice_problem", "replied", "send_failed",
+    "staff_replied",
 ]
 
 SILENT_TYPES = frozenset({"reaction", "sticker"})  # never answered
@@ -328,6 +329,47 @@ class MessageRouter:
             customer.language = language
             self._send(phone, self.leads.accept_consent(customer), store=True, source="system")
             return "lead_consent"
+        if classify_confirmation(text) == "yes":
+            now = self.clock.now()
+            awaiting = [
+                req for req in self.repo.list_requirements(cid, "active", phone)
+                if req.still_looking_sent_at is not None and req.expires_at > now
+            ]
+            if awaiting:
+                store_in()
+                ttl_days = self.config.business_rules.alerts.requirement_ttl_days
+                for req in awaiting:
+                    req.expires_at = now + timedelta(days=ttl_days)
+                    req.still_looking_sent_at = None
+                    req.unanswered_alerts = 0
+                    req.updated_at = now
+                    self.repo.save_requirement(req)
+                from app.storage.models import LeadActivity, Rating
+                existing_rating = self.repo.get_rating(cid, phone)
+                if existing_rating is not None:
+                    existing_rating.temp = "hot"
+                    if existing_rating.stage in ("sold", "lost", "nurture"):
+                        existing_rating.stage = "waiting_for_stock"
+                    existing_rating.updated_at = now
+                    self.repo.save_rating(existing_rating)
+                else:
+                    self.repo.save_rating(Rating(
+                        cid, phone, now, temp="hot",
+                        reason=f"Still looking for {awaiting[0].model or 'car'}",
+                        stage="waiting_for_stock",
+                    ))
+                self.repo.add_activity(LeadActivity(
+                    cid, phone, "rating", "customer", now,
+                    f"Replied YES to 'still looking' — extended {ttl_days} days, marked HOT",
+                ))
+                model_label = awaiting[0].model or "car"
+                self._send(
+                    phone,
+                    f"Great! We've extended your search for {model_label} by {ttl_days} days and will WhatsApp you as soon as a match arrives.",
+                    store=True,
+                    source="system",
+                )
+                return "still_looking_extended"
         return None
 
     def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,

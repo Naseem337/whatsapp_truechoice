@@ -144,6 +144,41 @@ class AlertEngine:
         if recent:
             for phone, customer_wishes in wishes.items():
                 self._alert_customer(phone, customer_wishes, recent, seen, inventory, now, report)
+        self._send_expiry_reminders(now, report)
+        return report
+
+    def run_for_requirement(self, req_id: str, *, dry_run: bool = False) -> AlertReport:
+        """Manually check stock matches for a single active requirement profile."""
+        now, cid = self.clock.now(), self.config.client_id
+        report = AlertReport(dry_run=dry_run)
+        report.expired = self.repo.expire_leads(cid, now) + self._expire_requirements(now)
+        req = self.repo.get_requirement(cid, req_id)
+        if not req or req.status != "active":
+            report.aborted = "requirement is not active"
+            return report
+        inventory = self._inventory()
+        try:
+            cars = inventory.list_all_cars()
+        except InventoryError as exc:
+            report.aborted = f"stock unavailable: {exc}"
+            return report
+        available = [c for c in cars if c.is_available]
+        report.cars = len(cars)
+        report.recent_cars = len(available)
+        if not available:
+            return report
+        window = self.rules.send_window
+        if not in_window(now, window.start, window.end):
+            report.deferred = f"outside the send window ({window.start}–{window.end} IST)"
+            if not dry_run:
+                return report
+        want = wish_from_requirement(req)
+        if want.is_empty():
+            return report
+        wish = Wish(f"req:{req.id}", req.phone, want, req.created_at)
+        report.waiting = 1
+        seen_manual = {c.id: max(req.created_at + timedelta(seconds=1), now) for c in available}
+        self._alert_customer(req.phone, [wish], available, seen_manual, inventory, now, report)
         return report
 
     def run_for_car(self, car: Car, *, dry_run: bool = False) -> AlertReport:
@@ -198,6 +233,48 @@ class AlertEngine:
                 self.repo.save_requirement(req)
                 expired += 1
         return expired
+
+    def _send_expiry_reminders(self, now: datetime, report: AlertReport) -> None:
+        """Send one 'Are you still looking for a {model}?' template 7 days before expiry."""
+        cid = self.config.client_id
+        cutoff = now + timedelta(days=self.rules.expiry_reminder_days)
+        cool_since = now - timedelta(days=3)
+        template = self.config.whatsapp.templates.get("still_looking", "tc_still_looking")
+        for req in self.repo.list_requirements(cid, "active"):
+            if req.still_looking_sent_at is not None or req.expires_at <= now or req.expires_at > cutoff:
+                continue
+            customer = self.repo.get_customer(cid, req.phone)
+            if customer is None or customer.opted_out or not customer.consent:
+                continue
+            if customer.bot_paused and customer.paused_reason != "dashboard_reply":
+                continue
+            if any(a.status in ("sent", "pending") for a in self.repo.list_alerts(cid, phone=req.phone, since=cool_since)):
+                continue
+            car_id = f"still_looking:{req.id}"
+            if not self.repo.claim_alert(AlertLog(cid, req.phone, car_id, f"req:{req.id}", "still_looking", now, batch_id=new_id())):
+                continue
+            if report.dry_run:
+                self.repo.mark_alert(cid, req.phone, car_id, "dry_run", at=now)
+                continue
+            language = self.config.whatsapp.template_languages.get(customer.language, "en")
+            model_name = req.model or "car"
+            try:
+                wamid = self.whatsapp.send_template(req.phone, template, language, [model_name])
+            except WhatsAppError as exc:
+                self.repo.mark_alert(cid, req.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                report.failed += 1
+                continue
+            self.repo.mark_alert(cid, req.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            req.still_looking_sent_at = now
+            req.updated_at = now
+            self.repo.save_requirement(req)
+            self.repo.add_message(Message(
+                cid, req.phone, "out",
+                f"Are you still looking for a {model_name}? Reply YES to keep your search active.",
+                now, source="template", id=wamid, wa_id=wamid, status="sent", sender="system",
+                meta={"template": template, "requirement_id": req.id, "kind": "still_looking"},
+            ))
+            report.sent += 1
 
     # ------------------------------------------------------------------ one customer
 

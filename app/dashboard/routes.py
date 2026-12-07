@@ -326,6 +326,113 @@ def pipeline(request: Request, client_id: str, showroom: str = "", msg: str | No
     )
 
 
+def _require_marketing_or_boss(user) -> None:
+    if not DashboardService.is_marketing_or_boss(user):
+        raise HTTPException(403, "Forbidden")
+
+
+@router.get("/waiting-stock", response_class=HTMLResponse)
+def waiting_stock(
+    request: Request, client_id: str, model: str = "", budget: str = "",
+    showroom: str = "", page: int = 1, msg: str | None = None,
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    _require_marketing_or_boss(user)
+    budget_max = int(budget) if budget.strip().isdigit() else None
+    rows, total, rooms = service.waiting_stock_page(
+        user, model=model, budget_max=budget_max, showroom=showroom, page=page, page_size=PAGE_SIZE,
+    )
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    return _page(
+        request, "waiting_stock.html", client_id,
+        user=user, active="waiting_stock", msg=msg,
+        rows=rows, total=total, page=page, pages=pages,
+        rooms=rooms, f_model=model, f_budget=budget, f_room=showroom,
+    )
+
+
+@router.post("/waiting-stock/{req_id}/edit", dependencies=[Depends(verify_form_csrf)])
+def waiting_stock_edit(
+    request: Request, client_id: str, req_id: str,
+    model: str = Form(""), min_year: str = Form(""), budget_max: str = Form(""),
+    fuel: str = Form(""), notes: str = Form(""),
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    _require_marketing_or_boss(user)
+    yr = int(min_year) if min_year.strip().isdigit() else None
+    bmax = int(budget_max) if budget_max.strip().isdigit() else None
+    try:
+        service.edit_requirement_profile(
+            user, req_id, model=model, min_year=yr, budget_max=bmax, fuel=fuel, notes=notes,
+        )
+        note = "Requirement profile updated."
+    except DashboardError as exc:
+        note = str(exc)
+    return RedirectResponse(f"/d/{client_id}/waiting-stock?msg={quote(note)}", status_code=303)
+
+
+@router.post("/waiting-stock/{req_id}/close", dependencies=[Depends(verify_form_csrf)])
+def waiting_stock_close(request: Request, client_id: str, req_id: str):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    _require_marketing_or_boss(user)
+    try:
+        service.close_requirement_profile(user, req_id)
+        note = "Requirement profile closed."
+    except DashboardError as exc:
+        note = str(exc)
+    return RedirectResponse(f"/d/{client_id}/waiting-stock?msg={quote(note)}", status_code=303)
+
+
+@router.post("/waiting-stock/{req_id}/check", dependencies=[Depends(verify_form_csrf)])
+def waiting_stock_check(request: Request, client_id: str, req_id: str):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    _require_marketing_or_boss(user)
+    report = _client(request, client_id).alerts.run_for_requirement(req_id)
+    if report.aborted:
+        note = f"Match check aborted: {report.aborted}"
+    elif report.deferred:
+        note = f"Match check deferred: {report.deferred}"
+    elif report.sent:
+        note = f"Sent {report.sent} match alert."
+    elif report.skipped:
+        reasons = ", ".join(report.skipped.keys())
+        note = f"No alert sent ({reasons})."
+    else:
+        note = "No matching available cars found right now."
+    return RedirectResponse(f"/d/{client_id}/waiting-stock?msg={quote(note)}", status_code=303)
+
+
+@router.get("/auto-match-log", response_class=HTMLResponse)
+def auto_match_log(
+    request: Request, client_id: str, date: str = "", status: str = "",
+    showroom: str = "", page: int = 1, msg: str | None = None,
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    _require_marketing_or_boss(user)
+    rows, total, rooms = service.auto_match_log_page(
+        user, date_str=date, status=status, showroom=showroom, page=page, page_size=PAGE_SIZE,
+    )
+    pages = max(1, -(-total // PAGE_SIZE))
+    page = min(max(page, 1), pages)
+    return _page(
+        request, "auto_match_log.html", client_id,
+        user=user, active="auto_match_log", msg=msg,
+        rows=rows, total=total, page=page, pages=pages,
+        rooms=rooms, f_date=date, f_status=status, f_room=showroom,
+    )
+
+
 @router.get("/leads", response_class=HTMLResponse)
 def leads(request: Request, client_id: str, tab: str = "hot", showroom: str = "", assigned: str = "",
           ftype: str = "", q: str = "", page: int = 1, msg: str | None = None):
@@ -738,7 +845,7 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     if showroom:
         cars = [c for c in cars if c.location == showroom]
     if needle:
-        cars = [c for c in cars if needle in f"{c.title} {c.color} {c.fuel} {c.location}".lower()]
+        cars = [c for c in cars if needle in f"{c.id} {c.title} {c.color} {c.fuel} {c.location}".lower()]
     cars.sort(key=lambda c: (c.listed_on is None, c.listed_on), reverse=True)
     pages = max(1, -(-len(cars) // PAGE_SIZE))
     page = min(max(page, 1), pages)
