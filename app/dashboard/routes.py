@@ -604,7 +604,7 @@ def lead(request: Request, client_id: str, key: str, stage: str = "", msg: str |
     detail = service.detail(user, key)
     if detail is None:
         raise HTTPException(404)
-    if stage in SALES_STAGES:
+    if stage in SALES_STAGES and stage != "sold":
         detail.card.stage = stage
     tab = "closed" if detail.card.stage in ("sold", "lost") else detail.card.temp
     return _page(request, "lead.html", client_id, user=user, active="leads", tab=tab, d=detail, msg=msg,
@@ -612,6 +612,10 @@ def lead(request: Request, client_id: str, key: str, stage: str = "", msg: str |
                  rooms=service.filters(user),
                  auto_assign=service.auto_assign_enabled(),
                  assignees=service.assignable_staff(user),
+                 yard_choices=service.selectable_yard_cars_for_lead(user, detail.card.showroom),
+                 today_ist=to_ist(service.clock.now()).strftime("%Y-%m-%d"),
+                 stage_param=stage,
+                 can_undo_sale=(user.role in ("admin", "boss", "sales_manager")),
                  tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
                  in7=quick_follow_up(service.clock, 7),
                  follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
@@ -619,7 +623,65 @@ def lead(request: Request, client_id: str, key: str, stage: str = "", msg: str |
 
 
 def _back(client_id: str, key: str, msg: str) -> RedirectResponse:
-    return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={msg}", status_code=303)
+    return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={quote(msg)}", status_code=303)
+
+
+@router.post("/lead/{key}/sell", dependencies=[Depends(verify_form_csrf)])
+def lead_sell(
+    request: Request, client_id: str, key: str,
+    car_id: str = Form(""), sold_price: str = Form(""), sale_date: str = Form(""),
+    other_make: str = Form(""), other_model: str = Form(""),
+    other_year: str = Form(""), other_reg: str = Form(""),
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    price_int = int(sold_price) if sold_price.strip().isdigit() else None
+    yr_int = int(other_year) if other_year.strip().isdigit() else None
+    try:
+        service.sell_lead(
+            user, key, car_id=car_id, sold_price=price_int, sale_date=sale_date,
+            other_make=other_make, other_model=other_model, other_year=yr_int, other_reg=other_reg,
+        )
+    except DashboardError as exc:
+        err = str(exc)
+        wants_json = "application/json" in (request.headers.get("accept") or "")
+        status = 404 if "not found" in err.lower() else 400
+        if wants_json:
+            return JSONResponse({"error": err}, status_code=status)
+        return _back(client_id, key, err)
+    return _back(client_id, key, "Marked Sold and updated stock.")
+
+
+@router.post("/lead/{key}/undo-sale", dependencies=[Depends(verify_form_csrf)])
+def lead_undo_sale(request: Request, client_id: str, key: str, reason: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    if user.role not in ("admin", "boss", "sales_manager"):
+        raise HTTPException(403, "Only Boss or Sales Manager can undo a sale.")
+    try:
+        service.undo_sale(user, key, reason=reason)
+    except DashboardError as exc:
+        err = str(exc)
+        status = 404 if "not found" in err.lower() else 400
+        wants_json = "application/json" in (request.headers.get("accept") or "")
+        if wants_json:
+            return JSONResponse({"error": err}, status_code=status)
+        return _back(client_id, key, err)
+    return _back(client_id, key, "Sale undone — car returned to available stock.")
+
+
+@router.post("/lead/{key}/reserve", dependencies=[Depends(verify_form_csrf)])
+def lead_reserve(request: Request, client_id: str, key: str, car_id: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        yc = service.reserve_car(user, key, car_id=car_id)
+    except DashboardError as exc:
+        return _back(client_id, key, str(exc))
+    return _back(client_id, key, f"Reserved {yc.year} {yc.make} {yc.model} for 3 days.")
 
 
 @router.post("/lead/{key}/forward", dependencies=[Depends(verify_form_csrf)])
@@ -851,7 +913,7 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
             if needle in f"{yc.year} {yc.make} {yc.model} {yc.variant} {yc.color} {yc.fuel} {yc.branch}".lower()
         ]
     yard_rows = [
-        (yc, service.count_matching_requirements(yc.make, yc.model, yc.year, yc.fuel, yc.price))
+        (yc, service.count_matching_requirements(yc.make, yc.model, yc.year, yc.fuel, yc.price) if yc.status == "available" else 0)
         for yc in yard_cars
     ]
     rooms = sorted({c.location for c in cars if c.location} | {yc.branch for yc in yard_cars if yc.branch})

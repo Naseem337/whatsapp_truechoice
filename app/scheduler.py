@@ -41,6 +41,12 @@ def run_jobs_once(runtime: Runtime) -> None:
                 log.info("Sent %d tried-calling message(s) for %s", retries_sent, client_id)
         except Exception:
             log.exception("Call retry sweep for %s crashed", client_id)
+        try:
+            expired_res = client.repo.expire_reserved_yard_cars(client_id, client.clock.now())
+            if expired_res:
+                log.info("Expired %d reserved yard car(s) for %s", expired_res, client_id)
+        except Exception:
+            log.exception("Yard car reservation expiry for %s crashed", client_id)
     try:
         settings = get_settings()
         if settings.storage_backend == "sqlite" and settings.sqlite_path and settings.sqlite_path.exists():

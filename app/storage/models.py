@@ -296,6 +296,7 @@ class Rating:
     call_attempts: int = 0
     next_retry_at: datetime | None = None
     tried_calling_sent_at: datetime | None = None
+    sold_car_id: str = ""
 
 
 SALES_STAGES: tuple[str, ...] = (
@@ -458,6 +459,14 @@ class YardCar:
     body_type: str = ""
     status: str = "available"  # available | reserved | sold
     updated_at: datetime | None = None
+    sold_to_lead_key: str = ""
+    sold_price: int | None = None
+    sold_at: datetime | None = None
+    sold_by: str | None = None
+    reserved_for_lead_key: str = ""
+    reserved_at: datetime | None = None
+    reserved_until: datetime | None = None
+    reserved_by: str | None = None
 
 
 @dataclass

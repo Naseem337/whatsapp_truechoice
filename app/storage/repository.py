@@ -132,6 +132,46 @@ class Repository(Protocol):
 
     def list_yard_cars(self, client_id: str, branch: str | None = None) -> list[YardCar]: ...
 
+    def sell_lead_and_yard_car(
+        self,
+        client_id: str,
+        phone: str,
+        lead_key: str,
+        *,
+        car_id: str,
+        sold_price: int,
+        sold_at: datetime,
+        sold_by: str,
+        now: datetime,
+        activity_text: str,
+    ) -> None: ...
+
+    def undo_sale(
+        self,
+        client_id: str,
+        phone: str,
+        *,
+        car_id: str,
+        actor: str,
+        now: datetime,
+        activity_text: str,
+    ) -> None: ...
+
+    def reserve_yard_car(
+        self,
+        client_id: str,
+        phone: str,
+        lead_key: str,
+        *,
+        car_id: str,
+        reserved_by: str,
+        reserved_at: datetime,
+        reserved_until: datetime,
+        activity_text: str,
+    ) -> None: ...
+
+    def expire_reserved_yard_cars(self, client_id: str, now: datetime) -> int: ...
+
     def get_login_attempt(self, username: str, ip: str) -> tuple[int, float]: ...
 
     def record_login_failure(

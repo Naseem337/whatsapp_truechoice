@@ -67,6 +67,7 @@
             <span class="tag">Expiry reminder</span>
           {% else %}
             <a href="{{ base }}/stock?q={{ r.car_id | urlencode }}" class="num">{{ r.car_id }}</a>
+            {% if r.car_sold %}<span class="tag warn">Sold</span>{% endif %}
           {% endif %}
         </td>
         <td>{{ r.showroom or "—" }}</td>

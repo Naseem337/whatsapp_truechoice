@@ -167,6 +167,66 @@
         <div><button class="btn primary" type="submit">Save</button></div>
       </form>
     </section>
+
+    {% if c.stage == "sold" and can_undo_sale %}
+    <section class="panel">
+      <header class="panel-h"><h2>Undo sale</h2></header>
+      <form method="post" action="{{ base }}/lead/{{ c.key }}/undo-sale" class="form pad">
+        {{ csrf_field() }}
+        <label class="field"><span class="lbl">Reason</span>
+          <input name="reason" required maxlength="300" placeholder="Why is this sale being undone?">
+        </label>
+        <div><button class="btn" type="submit">Undo sale</button></div>
+      </form>
+    </section>
+    {% endif %}
+
+    {% if c.stage not in ("sold", "lost") %}
+    <section class="panel" id="sell-panel"{% if stage_param == "sold" %} style="border:2px solid var(--accent,#2563EB);"{% endif %}>
+      <header class="panel-h"><h2>Mark Sold</h2></header>
+      <form method="post" action="{{ base }}/lead/{{ c.key }}/sell" class="form pad">
+        {{ csrf_field() }}
+        <label class="field"><span class="lbl">Car sold</span>
+          <select name="car_id" required>
+            <option value="">Select yard car…</option>
+            {% for yc in yard_choices %}
+              <option value="{{ yc.car_id }}">{{ yc.branch }} · {{ yc.year }} {{ yc.make }} {{ yc.model }} ({{ yc.car_id }}, ₹{{ "{:,}".format(yc.price) }}, {{ yc.status }})</option>
+            {% endfor %}
+            <option value="__other__">Other car (not in yard)</option>
+          </select>
+        </label>
+        <div class="field" style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
+          <input type="text" name="other_make" placeholder="Other make (if not in yard)">
+          <input type="text" name="other_model" placeholder="Other model">
+          <input type="number" name="other_year" placeholder="Year">
+          <input type="text" name="other_reg" placeholder="Reg no.">
+        </div>
+        <label class="field"><span class="lbl">Final sale price (₹)</span>
+          <input type="number" name="sold_price" required min="1" placeholder="e.g. 850000">
+        </label>
+        <label class="field"><span class="lbl">Sale date</span>
+          <input type="date" name="sale_date" value="{{ today_ist }}" class="num">
+        </label>
+        <div><button class="btn primary" type="submit">Confirm Sold</button></div>
+      </form>
+    </section>
+
+    <section class="panel">
+      <header class="panel-h"><h2>Reserve car (3 days)</h2></header>
+      <form method="post" action="{{ base }}/lead/{{ c.key }}/reserve" class="form pad">
+        {{ csrf_field() }}
+        <label class="field"><span class="lbl">Yard car</span>
+          <select name="car_id" required>
+            <option value="">Select yard car…</option>
+            {% for yc in yard_choices %}
+              <option value="{{ yc.car_id }}">{{ yc.branch }} · {{ yc.year }} {{ yc.make }} {{ yc.model }} ({{ yc.car_id }}, {{ yc.status }})</option>
+            {% endfor %}
+          </select>
+        </label>
+        <div><button class="btn" type="submit">Reserve car</button></div>
+      </form>
+    </section>
+    {% endif %}
   </aside>
 </div>
 <div class="sticky-cta">{{ call_button() }}</div>

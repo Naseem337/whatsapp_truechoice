@@ -1233,6 +1233,7 @@ class DashboardService:
                 "replied": item["replied"],
                 "reopened_hot": item["reopened_hot"],
                 "opted_out": item["opted_out"],
+                "car_sold": item.get("car_sold", False),
                 "showroom": item["showroom"],
             })
         rooms = sorted(set(self.config.organization.branch_names()) | {r["showroom"] for r in rows if r["showroom"]})
@@ -1315,6 +1316,9 @@ class DashboardService:
         return len(phones)
 
     def list_yard_cars_for_user(self, user: StaffUser) -> list[YardCar]:
+        exp_fn = getattr(self.repo, "expire_reserved_yard_cars", None)
+        if exp_fn is not None:
+            exp_fn(self.cid, self.clock.now())
         fn = getattr(self.repo, "list_yard_cars", None)
         if not fn:
             return []
@@ -1322,6 +1326,150 @@ class DashboardService:
         if user.role in ("sales_executive", "branch_manager") and user.showroom:
             branch = user.showroom
         return fn(self.cid, branch=branch)
+
+    def selectable_yard_cars_for_lead(self, user: StaffUser, lead_branch: str | None) -> list[YardCar]:
+        """Available or reserved yard cars for sale/reserve dropdown (own branch first)."""
+        exp_fn = getattr(self.repo, "expire_reserved_yard_cars", None)
+        if exp_fn is not None:
+            exp_fn(self.cid, self.clock.now())
+        all_cars = self.repo.list_yard_cars(self.cid)
+        candidates = [yc for yc in all_cars if yc.status in ("available", "reserved")]
+        if user.role not in ("admin", "boss", "sales_manager"):
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            if branches:
+                candidates = [yc for yc in candidates if yc.branch in branches]
+        pref = lead_branch or user.showroom or ""
+        return sorted(candidates, key=lambda yc: (0 if pref and yc.branch == pref else 1, yc.branch, yc.make, yc.model))
+
+    def sell_lead(
+        self,
+        user: StaffUser,
+        key: str,
+        *,
+        car_id: str,
+        sold_price: int | None,
+        sale_date: str = "",
+        other_make: str = "",
+        other_model: str = "",
+        other_year: int | None = None,
+        other_reg: str = "",
+    ) -> Rating:
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to edit leads.")
+        r = self._owned(user, key)
+        if sold_price is None or sold_price <= 0:
+            raise DashboardError("Please enter a valid final sale price.")
+        now = self.clock.now()
+        exp_fn = getattr(self.repo, "expire_reserved_yard_cars", None)
+        if exp_fn is not None:
+            exp_fn(self.cid, now)
+        if sale_date.strip():
+            try:
+                d = datetime.strptime(sale_date.strip(), "%Y-%m-%d").date()
+                sold_at = datetime(d.year, d.month, d.day, 12, 0, tzinfo=IST).astimezone(timezone.utc)
+            except ValueError as exc:
+                raise DashboardError("Invalid sale date (expected YYYY-MM-DD).") from exc
+        else:
+            sold_at = now
+        clean_car_id = (car_id or "").strip()
+        if clean_car_id == "__other__":
+            desc = " ".join(
+                str(x) for x in (other_year, other_make.strip(), other_model.strip(), other_reg.strip()) if x
+            ).strip()
+            if not desc:
+                raise DashboardError("Please enter car details for 'Other car (not in yard)'.")
+            target_car_id = ""
+            act_text = f"Sold (Other car: {desc}) for ₹{sold_price:,} on {to_ist(sold_at).strftime('%Y-%m-%d')}"
+        else:
+            if not clean_car_id:
+                raise DashboardError("Please select the car sold from yard stock or choose Other car.")
+            yc = self.repo.get_yard_car(self.cid, clean_car_id)
+            if not yc:
+                raise DashboardError("Selected yard car not found.")
+            if yc.status not in ("available", "reserved"):
+                raise DashboardError("This car was already sold or is no longer available.")
+            if user.role not in ("admin", "boss", "sales_manager"):
+                branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+                if branches and yc.branch not in branches:
+                    raise DashboardError("You can only sell yard cars from your own branch.")
+            target_car_id = yc.car_id
+            act_text = f"Sold {yc.year} {yc.make} {yc.model} ({yc.car_id}) for ₹{sold_price:,} on {to_ist(sold_at).strftime('%Y-%m-%d')}"
+        try:
+            self.repo.sell_lead_and_yard_car(
+                self.cid,
+                r.phone,
+                r.lead_key or self.key(r.phone),
+                car_id=target_car_id,
+                sold_price=sold_price,
+                sold_at=sold_at,
+                sold_by=user.username,
+                now=now,
+                activity_text=act_text,
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from exc
+        return self.repo.get_rating(self.cid, r.phone) or r
+
+    def undo_sale(self, user: StaffUser, key: str, *, reason: str) -> Rating:
+        if user.role not in ("admin", "boss", "sales_manager"):
+            raise DashboardError("Only Boss or Sales Manager can undo a sale.")
+        clean_reason = (reason or "").strip()[:500]
+        if not clean_reason:
+            raise DashboardError("Please provide a reason to undo the sale.")
+        r = self._rating_for(key)
+        if not r:
+            raise DashboardError("Lead not found.")
+        if r.stage != "sold":
+            raise DashboardError("This lead is not marked as Sold.")
+        now = self.clock.now()
+        car_id = r.sold_car_id
+        if not car_id:
+            lead_key = r.lead_key or self.key(r.phone)
+            for yc in self.repo.list_yard_cars(self.cid):
+                if yc.status == "sold" and yc.sold_to_lead_key == lead_key:
+                    car_id = yc.car_id
+                    break
+        self.repo.undo_sale(
+            self.cid,
+            r.phone,
+            car_id=car_id,
+            actor=user.username,
+            now=now,
+            activity_text=f"Sale undone by {user.name}: {clean_reason}",
+        )
+        return self.repo.get_rating(self.cid, r.phone) or r
+
+    def reserve_car(self, user: StaffUser, key: str, *, car_id: str) -> YardCar:
+        if not user.has_capability("edit"):
+            raise DashboardError("You do not have permission to reserve cars.")
+        r = self._owned(user, key)
+        now = self.clock.now()
+        exp_fn = getattr(self.repo, "expire_reserved_yard_cars", None)
+        if exp_fn is not None:
+            exp_fn(self.cid, now)
+        yc = self.repo.get_yard_car(self.cid, (car_id or "").strip())
+        if not yc:
+            raise DashboardError("Selected yard car not found.")
+        if user.role not in ("admin", "boss", "sales_manager"):
+            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
+            if branches and yc.branch not in branches:
+                raise DashboardError("You can only reserve yard cars from your own branch.")
+        until = now + timedelta(days=3)
+        lead_key = r.lead_key or self.key(r.phone)
+        try:
+            self.repo.reserve_yard_car(
+                self.cid,
+                r.phone,
+                lead_key,
+                car_id=yc.car_id,
+                reserved_by=user.username,
+                reserved_at=now,
+                reserved_until=until,
+                activity_text=f"Reserved {yc.year} {yc.make} {yc.model} ({yc.car_id}) until {to_ist(until).strftime('%Y-%m-%d')}",
+            )
+        except ValueError as exc:
+            raise DashboardError(str(exc)) from exc
+        return self.repo.get_yard_car(self.cid, yc.car_id) or yc
 
     def add_yard_car(
         self,
