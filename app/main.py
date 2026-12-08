@@ -10,7 +10,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.dashboard import routes as dashboard_routes
@@ -50,6 +50,12 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
     app.include_router(webhook.router)
     app.include_router(dashboard_routes.router)
     app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
+
+    @app.get("/")
+    def root() -> RedirectResponse:
+        clients = sorted(runtime.clients)
+        target = f"/d/{clients[0]}/" if clients else "/health"
+        return RedirectResponse(url=target, status_code=302)
 
     @app.get("/health")
     def health() -> dict[str, object]:
