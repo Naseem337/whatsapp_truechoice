@@ -10,9 +10,11 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api import v1 as api_v1
 from app.dashboard import routes as dashboard_routes
 from app.dashboard.routes import CsrfError
 from app.runtime import Runtime
@@ -35,6 +37,19 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     app = FastAPI(title="Dealer WhatsApp Agent", lifespan=lifespan)
     app.state.runtime = runtime
+    origins = [o.strip() for o in settings.cors_origins.split(",") if o.strip()]
+    if not settings.is_production:
+        for dev_origin in ("http://localhost:3000", "http://127.0.0.1:3000"):
+            if dev_origin not in origins:
+                origins.append(dev_origin)
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
 
     @app.exception_handler(CsrfError)
     async def _csrf_error_handler(_: Request, exc: CsrfError) -> HTMLResponse:
@@ -49,6 +64,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         return HTMLResponse(html, status_code=403)
     app.include_router(webhook.router)
     app.include_router(dashboard_routes.router)
+    app.include_router(api_v1.router)
     app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
 
     @app.get("/")

@@ -147,7 +147,12 @@ def _page(request: Request, name: str, client_id: str, **context) -> HTMLRespons
 def _current(request: Request, client_id: str):
     """(service, user) for a logged-in request, or (service, None)."""
     service, sessions = _service(request, client_id)
-    username = sessions.read(request.cookies.get(COOKIE), client_id)
+    token = request.cookies.get(COOKIE)
+    if not token:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip() or None
+    username = sessions.read(token, client_id)
     return service, service.user(username)
 
 

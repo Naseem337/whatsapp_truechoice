@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     # Alert runs + auto-resume sweep inside the web process (Railway). 0 = off (local: run by hand).
     alerts_every_minutes: int = 0
     trusted_proxy_hops: int = 1
+    cors_origins: str = ""
     aws_region: str = "ap-south-1"
 
     @property
