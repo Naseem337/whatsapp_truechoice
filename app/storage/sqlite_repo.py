@@ -958,9 +958,10 @@ class SQLiteRepository:
         marks = ", ".join("?" for _ in reason_list)
         sql = f"""
         WITH all_phones AS (
-            SELECT phone FROM customers WHERE client_id=?
+            SELECT DISTINCT phone FROM messages WHERE client_id=?
             UNION
-            SELECT phone FROM ratings WHERE client_id=?
+            SELECT phone FROM customers
+            WHERE client_id=? AND (last_inbound_at IS NOT NULL OR last_outbound_at IS NOT NULL)
         ),
         chat_flags AS (
             SELECT
@@ -1063,9 +1064,10 @@ class SQLiteRepository:
 
         base_sql = f"""
         WITH all_phones AS (
-            SELECT phone FROM customers WHERE client_id=?
+            SELECT DISTINCT phone FROM messages WHERE client_id=?
             UNION
-            SELECT phone FROM ratings WHERE client_id=?
+            SELECT phone FROM customers
+            WHERE client_id=? AND (last_inbound_at IS NOT NULL OR last_outbound_at IS NOT NULL)
         )
         SELECT
             ap.phone AS p_phone,
