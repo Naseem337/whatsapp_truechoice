@@ -14,6 +14,7 @@ interface PipeCard {
   interest: string;
   reason: string;
   assigned_name: string;
+  forwarded_by_name?: string;
   showroom: string | null;
   days_in_stage: number;
   stale: boolean;
@@ -131,7 +132,12 @@ export default function PipelinePage() {
                         ) : null}
                         <div className="text-xs text-slate-700">{c.interest || c.reason || "New enquiry"}</div>
                         <div className="text-xs text-slate-500 flex justify-between">
-                          <span>{c.assigned_name || "Unassigned"}{c.showroom ? ` · ${c.showroom}` : ""}</span>
+                          <span>
+                            {me.user.role === "sales_executive" || me.user.role === "salesman"
+                              ? `Assigned by ${c.forwarded_by_name || "Marketing Manager"}`
+                              : c.assigned_name || "Unassigned"}
+                            {c.showroom ? ` · ${c.showroom}` : ""}
+                          </span>
                           <span>{c.days_in_stage}d{c.stale ? " (stale)" : ""}</span>
                         </div>
                         {lockedStock ? (

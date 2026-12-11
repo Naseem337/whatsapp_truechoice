@@ -49,7 +49,7 @@
         {% endif %}
         <div class="small" style="margin-bottom:4px;">{{ c.interest or c.reason or "New enquiry" }}</div>
         <div class="small muted-d" style="display:flex;justify-content:space-between;gap:6px;margin-bottom:8px;">
-          <span>{{ c.assigned_name or "Unassigned" }}{% if c.showroom %} · {{ c.showroom }}{% endif %}</span>
+          <span>{% if user.role in ("sales_executive", "salesman") %}Assigned by {{ c.forwarded_by_name or "Marketing Manager" }}{% else %}{{ c.assigned_name or "Unassigned" }}{% endif %}{% if c.showroom %} · {{ c.showroom }}{% endif %}</span>
           <span class="num{% if c.stale %} late{% endif %}">{{ c.days_in_stage }}d{% if c.stale %} (stale){% endif %}</span>
         </div>
         {% if locked_stock %}
