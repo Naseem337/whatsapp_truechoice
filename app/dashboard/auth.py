@@ -45,18 +45,25 @@ class Sessions:
     def __init__(self, secret: str) -> None:
         self._signer = URLSafeTimedSerializer(secret, salt="dashboard-session")
 
-    def make(self, client_id: str, username: str) -> str:
-        return self._signer.dumps({"c": client_id, "u": username})
+    def make(self, client_id: str, username: str, auth_version: int = 1) -> str:
+        return self._signer.dumps({"c": client_id, "u": username, "v": int(auth_version or 1)})
 
-    def read(self, token: str | None, client_id: str) -> str | None:
-        """The username in a valid, unexpired cookie made for this client, else None."""
+    def read_session(self, token: str | None, client_id: str) -> tuple[str, int] | None:
+        """Return (username, auth_version) for a valid, unexpired cookie for this client, else None."""
         if not token:
             return None
         try:
             data = self._signer.loads(token, max_age=SESSION_DAYS * 86400)
         except BadSignature:
             return None
-        return data.get("u") if data.get("c") == client_id else None
+        if data.get("c") != client_id or not data.get("u"):
+            return None
+        return str(data["u"]), int(data.get("v", 1) or 1)
+
+    def read(self, token: str | None, client_id: str) -> str | None:
+        """The username in a valid, unexpired cookie made for this client, else None."""
+        parsed = self.read_session(token, client_id)
+        return parsed[0] if parsed else None
 
     def csrf_token(self, session_cookie: str, client_id: str, username: str) -> str:
         """Deterministic HMAC CSRF token bound to the current signed session cookie."""

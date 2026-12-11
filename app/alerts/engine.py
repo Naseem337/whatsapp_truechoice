@@ -34,6 +34,7 @@ from app.alerts.matcher import Fit, car_line, match_car, rank_key, wish_from_req
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, in_call_hours, in_window, ist_today
 from app.core.phone import mask_phone
+from app.dashboard.authz import UNRESOLVED_NUMBER_ID
 from app.conversation.photos import PhotoSender
 from app.inventory import Car, InventoryAdapter, InventoryError
 from app.inventory.aliases import ModelAliases
@@ -59,6 +60,7 @@ class Wish:
     want: LeadRequirement
     since: datetime  # only cars that arrived after this
     lead: Lead | None = None
+    number_id: str = ""
 
 
 @dataclass
@@ -137,13 +139,15 @@ class AlertEngine:
         since = now - timedelta(days=self.rules.new_car_days)
         recent = [c for c in cars if c.is_available and seen.get(c.id, SEEDED_AT) >= since]
         report.recent_cars = len(recent)
-        wishes: dict[str, list[Wish]] = defaultdict(list)
+        wishes: dict[tuple[str, str], list[Wish]] = defaultdict(list)
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
         for wish in self._wishes(now):
-            wishes[wish.phone].append(wish)
-        report.waiting = len(wishes)
+            key = (wish.phone, wish.number_id if v6 else "")
+            wishes[key].append(wish)
+        report.waiting = len({k[0] for k in wishes})
         if recent:
-            for phone, customer_wishes in wishes.items():
-                self._alert_customer(phone, customer_wishes, recent, seen, inventory, now, report)
+            for (phone, nid), customer_wishes in wishes.items():
+                self._alert_customer(phone, customer_wishes, recent, seen, inventory, now, report, number_id=nid)
         self._send_expiry_reminders(now, report)
         return report
 
@@ -175,10 +179,10 @@ class AlertEngine:
         want = wish_from_requirement(req)
         if want.is_empty():
             return report
-        wish = Wish(f"req:{req.id}", req.phone, want, req.created_at)
+        wish = Wish(f"req:{req.id}", req.phone, want, req.created_at, number_id=req.number_id)
         report.waiting = 1
         seen_manual = {c.id: max(req.created_at + timedelta(seconds=1), now) for c in available}
-        self._alert_customer(req.phone, [wish], available, seen_manual, inventory, now, report, cooldown_days=3)
+        self._alert_customer(req.phone, [wish], available, seen_manual, inventory, now, report, cooldown_days=3, number_id=req.number_id)
         return report
 
     def run_for_car(self, car: Car, *, dry_run: bool = False) -> AlertReport:
@@ -200,14 +204,16 @@ class AlertEngine:
             if not dry_run:
                 return report
 
-        wishes: dict[str, list[Wish]] = defaultdict(list)
+        wishes: dict[tuple[str, str], list[Wish]] = defaultdict(list)
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
         for wish in self._wishes(now):
-            wishes[wish.phone].append(wish)
-        report.waiting = len(wishes)
+            key = (wish.phone, wish.number_id if v6 else "")
+            wishes[key].append(wish)
+        report.waiting = len({k[0] for k in wishes})
         inventory = self._inventory()
-        for phone, customer_wishes in wishes.items():
+        for (phone, nid), customer_wishes in wishes.items():
             self._alert_customer(
-                phone, customer_wishes, [car], seen, inventory, now, report, cooldown_days=3,
+                phone, customer_wishes, [car], seen, inventory, now, report, cooldown_days=3, number_id=nid,
             )
         return report
 
@@ -222,7 +228,7 @@ class AlertEngine:
         for req in self.repo.list_requirements(cid, "active"):
             want = wish_from_requirement(req)
             if req.expires_at > now and not want.is_empty():
-                wishes.append(Wish(f"req:{req.id}", req.phone, want, req.created_at))
+                wishes.append(Wish(f"req:{req.id}", req.phone, want, req.created_at, number_id=req.number_id))
         return wishes
 
     def _expire_requirements(self, now: datetime) -> int:
@@ -234,40 +240,77 @@ class AlertEngine:
                 expired += 1
         return expired
 
+    def _resolve_alert_number(self, number_id: str) -> str | None:
+        """Return validated originating number_id, '' for single-number v1 legacy, or None if unknown/unusable."""
+        nid = (number_id or "").strip()
+        if nid == UNRESOLVED_NUMBER_ID:
+            return None
+        if nid:
+            return nid if nid in self.config.whatsapp.number_ids() else None
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
+        if v6 and len(self.config.whatsapp.numbers) > 1:
+            return None
+        return ""
+
+    def _use_whatsapp(self, number_id: str):
+        from contextlib import nullcontext
+        if number_id and hasattr(self.whatsapp, "use"):
+            return self.whatsapp.use(number_id)
+        return nullcontext()
+
     def _send_expiry_reminders(self, now: datetime, report: AlertReport) -> None:
         """Send one 'Are you still looking for a {model}?' template 7 days before expiry."""
         cid = self.config.client_id
         cutoff = now + timedelta(days=self.rules.expiry_reminder_days)
         cool_since = now - timedelta(days=3)
         template = self.config.whatsapp.templates.get("still_looking", "tc_still_looking")
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
         for req in self.repo.list_requirements(cid, "active"):
             if req.still_looking_sent_at is not None or req.expires_at <= now or req.expires_at > cutoff:
+                continue
+            eff_num = self._resolve_alert_number(req.number_id)
+            if eff_num is None:
+                report.skipped["unresolved whatsapp account"] += 1
                 continue
             customer = self.repo.get_customer(cid, req.phone)
             if customer is None or customer.opted_out or not customer.consent:
                 continue
             if customer.bot_paused and customer.paused_reason != "dashboard_reply":
                 continue
-            if any(
-                a.status in ("sent", "pending") and a.kind != "tried_calling"
-                for a in self.repo.list_alerts(cid, phone=req.phone, since=cool_since)
-            ):
+            recent_alerts = (
+                self.repo.list_conversation_alerts(cid, phone=req.phone, number_id=eff_num, since=cool_since)
+                if v6
+                else self.repo.list_alerts(cid, phone=req.phone, since=cool_since)
+            )
+            if any(a.status in ("sent", "pending") and a.kind != "tried_calling" for a in recent_alerts):
                 continue
             car_id = f"still_looking:{req.id}"
-            if not self.repo.claim_alert(AlertLog(cid, req.phone, car_id, f"req:{req.id}", "still_looking", now, batch_id=new_id())):
+            alert_obj = AlertLog(cid, req.phone, car_id, f"req:{req.id}", "still_looking", now, batch_id=new_id(), number_id=eff_num)
+            claimed_ok = self.repo.claim_conversation_alert(alert_obj) if v6 else self.repo.claim_alert(alert_obj)
+            if not claimed_ok:
                 continue
             if report.dry_run:
-                self.repo.mark_alert(cid, req.phone, car_id, "dry_run", at=now)
+                if v6:
+                    self.repo.mark_conversation_alert(cid, eff_num, req.phone, car_id, "dry_run", at=now)
+                else:
+                    self.repo.mark_alert(cid, req.phone, car_id, "dry_run", at=now)
                 continue
             language = self.config.whatsapp.template_languages.get(customer.language, "en")
             model_name = req.model or "car"
             try:
-                wamid = self.whatsapp.send_template(req.phone, template, language, [model_name])
+                with self._use_whatsapp(eff_num):
+                    wamid = self.whatsapp.send_template(req.phone, template, language, [model_name])
             except WhatsAppError as exc:
-                self.repo.mark_alert(cid, req.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                if v6:
+                    self.repo.mark_conversation_alert(cid, eff_num, req.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                else:
+                    self.repo.mark_alert(cid, req.phone, car_id, "failed", at=now, reason=str(exc)[:300])
                 report.failed += 1
                 continue
-            self.repo.mark_alert(cid, req.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            if v6:
+                self.repo.mark_conversation_alert(cid, eff_num, req.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            else:
+                self.repo.mark_alert(cid, req.phone, car_id, "sent", at=now, wa_message_id=wamid)
             req.still_looking_sent_at = now
             req.updated_at = now
             self.repo.save_requirement(req)
@@ -275,7 +318,9 @@ class AlertEngine:
                 cid, req.phone, "out",
                 f"Are you still looking for a {model_name}? Reply YES to keep your search active.",
                 now, source="template", id=wamid, wa_id=wamid, status="sent", sender="system",
-                meta={"template": template, "requirement_id": req.id, "kind": "still_looking"},
+                meta={"template": template, "requirement_id": req.id, "kind": "still_looking",
+                      **({"number_id": eff_num} if eff_num else {})},
+                number_id=eff_num,
             ))
             report.sent += 1
 
@@ -287,6 +332,7 @@ class AlertEngine:
             return 0
         sent_count = 0
         template = self.config.whatsapp.templates.get("tried_calling", "tc_tried_calling")
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
         for r in self.repo.list_ratings(cid):
             if r.call_attempts != 1 or r.tried_calling_sent_at is not None:
                 continue
@@ -295,32 +341,47 @@ class AlertEngine:
             customer = self.repo.get_customer(cid, r.phone)
             if customer is None or customer.opted_out or not customer.consent:
                 continue
+            eff_num = self._resolve_alert_number(customer.number_id or "")
+            if eff_num is None:
+                continue
             in_24h = customer.last_inbound_at is not None and (now - customer.last_inbound_at) < timedelta(hours=24)
             car_id = f"tried_calling:{r.phone}"
-            if not self.repo.claim_alert(AlertLog(cid, r.phone, car_id, f"retry:{r.phone}", "tried_calling", now, batch_id=new_id())):
+            alert_obj = AlertLog(cid, r.phone, car_id, f"retry:{r.phone}", "tried_calling", now, batch_id=new_id(), number_id=eff_num)
+            claimed_ok = self.repo.claim_conversation_alert(alert_obj) if v6 else self.repo.claim_alert(alert_obj)
+            if not claimed_ok:
                 continue
             cust_name = (customer.name or "").strip() or "there"
             car_name = (r.reason or "").strip() or "car"
             body = f"Hi {cust_name}, we tried calling you about the {car_name} you asked about. When is a good time to call?"
             try:
-                if in_24h:
-                    wamid = self.whatsapp.send_text(r.phone, body)
-                    src = "system"
-                    meta = {"kind": "tried_calling_session"}
-                else:
-                    lang = self.config.whatsapp.template_languages.get(customer.language, "en")
-                    wamid = self.whatsapp.send_template(r.phone, template, lang, [cust_name, car_name])
-                    src = "template"
-                    meta = {"template": template, "kind": "tried_calling"}
+                with self._use_whatsapp(eff_num):
+                    if in_24h:
+                        wamid = self.whatsapp.send_text(r.phone, body)
+                        src = "system"
+                        meta = {"kind": "tried_calling_session"}
+                    else:
+                        lang = self.config.whatsapp.template_languages.get(customer.language, "en")
+                        wamid = self.whatsapp.send_template(r.phone, template, lang, [cust_name, car_name])
+                        src = "template"
+                        meta = {"template": template, "kind": "tried_calling"}
             except WhatsAppError as exc:
-                self.repo.mark_alert(cid, r.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                if v6:
+                    self.repo.mark_conversation_alert(cid, eff_num, r.phone, car_id, "failed", at=now, reason=str(exc)[:300])
+                else:
+                    self.repo.mark_alert(cid, r.phone, car_id, "failed", at=now, reason=str(exc)[:300])
                 continue
-            self.repo.mark_alert(cid, r.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            if v6:
+                self.repo.mark_conversation_alert(cid, eff_num, r.phone, car_id, "sent", at=now, wa_message_id=wamid)
+            else:
+                self.repo.mark_alert(cid, r.phone, car_id, "sent", at=now, wa_message_id=wamid)
             r.tried_calling_sent_at = now
             self.repo.save_rating(r)
+            if eff_num:
+                meta["number_id"] = eff_num
             self.repo.add_message(Message(
                 cid, r.phone, "out", body, now,
                 source=src, id=wamid, wa_id=wamid, status="sent", sender="system", meta=meta,
+                number_id=eff_num,
             ))
             sent_count += 1
         return sent_count
@@ -329,33 +390,44 @@ class AlertEngine:
 
     def _alert_customer(self, phone: str, wishes: list[Wish], recent: list[Car], seen: dict[str, datetime],
                         inventory: InventoryAdapter, now: datetime, report: AlertReport,
-                        *, cooldown_days: int | None = None) -> None:
+                        *, cooldown_days: int | None = None, number_id: str = "") -> None:
         cid, who = self.config.client_id, mask_phone(phone)
         customer = self.repo.get_customer(cid, phone)
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
 
         def skip(reason: str) -> None:
             report.skipped[reason] += 1
             report.lines.append(f"{who}: skipped ({reason})")
 
+        eff_num = self._resolve_alert_number(number_id)
+        if eff_num is None:
+            return skip("unresolved whatsapp account")
+
         if customer is None or customer.opted_out:
             return skip("opted out")
-        if customer.bot_paused and customer.paused_reason != "dashboard_reply":
+        if eff_num and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            conv = self.repo.get_or_create_conversation(cid, eff_num, phone, now)
+            if bool(conv.get("bot_paused")) and conv.get("paused_reason") != "dashboard_reply":
+                return skip("chat is with a salesperson")
+        elif customer.bot_paused and customer.paused_reason != "dashboard_reply":
             return skip("chat is with a salesperson")
         wishes = [w for w in wishes if w.lead or customer.consent]  # an active lead carries its own YES
         if not wishes:
             return skip("no consent")
         if cooldown_days is not None and not report.dry_run:
             since_cool = now - timedelta(days=cooldown_days)
-            if any(
-                a.status in ("sent", "pending") and a.kind != "tried_calling"
-                for a in self.repo.list_alerts(cid, phone=phone, since=since_cool)
-            ):
+            recent_alerts = (
+                self.repo.list_conversation_alerts(cid, phone=phone, number_id=eff_num, since=since_cool)
+                if v6
+                else self.repo.list_alerts(cid, phone=phone, since=since_cool)
+            )
+            if any(a.status in ("sent", "pending") and a.kind != "tried_calling" for a in recent_alerts):
                 return skip(f"already alerted within {cooldown_days} days")
 
-        picks = self._picks(phone, wishes, recent, seen, inventory, now)
+        picks = self._picks(phone, wishes, recent, seen, inventory, now, number_id=eff_num)
         if not picks:
             return
-        if self._unanswered(phone, customer) >= self.rules.max_unanswered:
+        if self._unanswered(phone, customer, number_id=eff_num) >= self.rules.max_unanswered:
             return skip(f"{self.rules.max_unanswered} alerts with no reply")
         day = ist_today(self.clock).isoformat()
         if not report.dry_run:
@@ -367,24 +439,38 @@ class AlertEngine:
             self.repo.increment_counter(cid, f"alert_msgs:{phone}", day)
 
         batch = new_id()
-        claimed = [p for p in picks
-                   if self.repo.claim_alert(AlertLog(cid, phone, p.car.id, p.wish.key, p.fit, now, batch_id=batch))]
+        claimed = [
+            p for p in picks
+            if (
+                self.repo.claim_conversation_alert(AlertLog(cid, phone, p.car.id, p.wish.key, p.fit, now, batch_id=batch, number_id=eff_num))
+                if v6
+                else self.repo.claim_alert(AlertLog(cid, phone, p.car.id, p.wish.key, p.fit, now, batch_id=batch))
+            )
+        ]
         if not claimed:
             return skip("already alerted (another run)")
         ids = [p.car.id for p in claimed]
         lines = [car_line(p.car, p.fit, p.wish.want) for p in claimed]
         if report.dry_run:
             for car_id in ids:
-                self.repo.mark_alert(cid, phone, car_id, "dry_run", at=now)
+                if v6:
+                    self.repo.mark_conversation_alert(cid, eff_num, phone, car_id, "dry_run", at=now)
+                else:
+                    self.repo.mark_alert(cid, phone, car_id, "dry_run", at=now)
             report.lines.append(f"{who}: would send {len(ids)} car(s): {', '.join(ids)}")
             return
-        self._send(customer, claimed, lines, batch, now, report)
+        self._send(customer, claimed, lines, batch, now, report, number_id=eff_num)
 
     def _picks(self, phone: str, wishes: list[Wish], recent: list[Car], seen: dict[str, datetime],
-               inventory: InventoryAdapter, now: datetime) -> list[Pick]:
+               inventory: InventoryAdapter, now: datetime, *, number_id: str = "") -> list[Pick]:
         """Best cars for this customer (exact first), at most one near match, still available."""
-        already = self.repo.alerted_car_ids(self.config.client_id, phone)
-        near_allowed = not self._near_recently(phone, now)
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
+        already = (
+            self.repo.alerted_car_ids_for_number(self.config.client_id, phone, number_id)
+            if v6
+            else self.repo.alerted_car_ids(self.config.client_id, phone)
+        )
+        near_allowed = not self._near_recently(phone, now, number_id=number_id)
         best: dict[str, Pick] = {}
         for wish in wishes:
             for car in recent:
@@ -409,26 +495,40 @@ class AlertEngine:
                 break
         return chosen
 
-    def _unanswered(self, phone: str, customer: Customer) -> int:
+    def _unanswered(self, phone: str, customer: Customer, *, number_id: str = "") -> int:
         """Alert messages sent since the customer last wrote to us."""
-        alerts = self.repo.list_alerts(self.config.client_id, phone=phone, since=customer.last_inbound_at)
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
+        alerts = (
+            self.repo.list_conversation_alerts(self.config.client_id, phone=phone, number_id=number_id, since=customer.last_inbound_at)
+            if v6
+            else self.repo.list_alerts(self.config.client_id, phone=phone, since=customer.last_inbound_at)
+        )
         return len({a.batch_id for a in alerts if a.status == "sent" and a.kind != "tried_calling"})
 
-    def _near_recently(self, phone: str, now: datetime) -> bool:
+    def _near_recently(self, phone: str, now: datetime, *, number_id: str = "") -> bool:
         since = now - timedelta(days=self.rules.near_match.max_per_days)
-        return any(a.kind == "near" and a.status == "sent"
-                   for a in self.repo.list_alerts(self.config.client_id, phone=phone, since=since))
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
+        alerts = (
+            self.repo.list_conversation_alerts(self.config.client_id, phone=phone, number_id=number_id, since=since)
+            if v6
+            else self.repo.list_alerts(self.config.client_id, phone=phone, since=since)
+        )
+        return any(a.kind == "near" and a.status == "sent" for a in alerts)
 
     # ------------------------------------------------------------------ sending
 
     def _send(self, customer: Customer, picks: list[Pick], lines: list[str], batch: str, now: datetime,
-              report: AlertReport) -> None:
+              report: AlertReport, *, number_id: str = "") -> None:
         cid, phone, who = self.config.client_id, customer.phone, mask_phone(customer.phone)
         ids = [p.car.id for p in picks]
+        v6 = hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema()
 
         def fail(reason: str) -> None:
             for car_id in ids:
-                self.repo.mark_alert(cid, phone, car_id, "failed", at=now, reason=reason[:300])
+                if v6:
+                    self.repo.mark_conversation_alert(cid, number_id, phone, car_id, "failed", at=now, reason=reason[:300])
+                else:
+                    self.repo.mark_alert(cid, phone, car_id, "failed", at=now, reason=reason[:300])
             report.failed += 1
             report.lines.append(f"{who}: FAILED ({reason[:120]})")
             log.error("Alert to %s failed: %s", who, reason)
@@ -442,23 +542,30 @@ class AlertEngine:
             if photos is None:
                 return fail("photo header needed but ffmpeg is not available")
             try:
-                header = photos.media_id(picks[0].car)
+                with self._use_whatsapp(number_id):
+                    header = photos.media_id(picks[0].car)
             except (ImageError, WhatsAppError) as exc:
                 return fail(f"photo header: {exc}")
         language = self.config.whatsapp.template_languages.get(customer.language, "en")
         try:
-            wamid = self.whatsapp.send_template(phone, template, language, lines, header_image_id=header)
+            with self._use_whatsapp(number_id):
+                wamid = self.whatsapp.send_template(phone, template, language, lines, header_image_id=header)
         except WhatsAppError as exc:
             return fail(str(exc))
 
         for car_id in ids:
-            self.repo.mark_alert(cid, phone, car_id, "sent", at=now, wa_message_id=wamid)
+            if v6:
+                self.repo.mark_conversation_alert(cid, number_id, phone, car_id, "sent", at=now, wa_message_id=wamid)
+            else:
+                self.repo.mark_alert(cid, phone, car_id, "sent", at=now, wa_message_id=wamid)
         # Stored like a reply, so if the customer answers, the agent sees which cars were offered.
         text = "\n".join([f"[Stock alert] {ALERT_INTRO[len(lines)]}", *(f"{i}. {line}" for i, line in
                                                                           enumerate(lines, 1))])
+        meta: dict[str, object] = {"template": template, "cars": ids}
+        if number_id:
+            meta["number_id"] = number_id
         self.repo.add_message(Message(cid, phone, "out", text, now, source="template", id=wamid, alert_id=batch,
-                                      meta={"template": template, "cars": ids}, status="sent", wa_id=wamid,
-                                      sender="system"))
+                                      meta=meta, status="sent", wa_id=wamid, sender="system", number_id=number_id))
         for pick in picks:
             if pick.wish.lead and pick.wish.lead.status == "active":
                 pick.wish.lead.status, pick.wish.lead.updated_at = "notified", now

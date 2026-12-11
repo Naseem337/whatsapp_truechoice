@@ -6,8 +6,12 @@ Meta retries deliveries that aren't acknowledged quickly (retries are deduped an
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
+import socket
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
@@ -76,7 +80,87 @@ async def receive(client_id: str, request: Request, background: BackgroundTasks)
     # Record human mobile-app activity immediately so any concurrent AI turn sees it at once
     for echo in events.echoes:
         if echo.type not in ("edit", "revoke"):
-            client.router.note_human_outbound(echo.phone, echo.timestamp)
+            client.router.note_human_outbound(echo.phone, echo.timestamp, number_id=echo.number_id)
+
+    repo = client.repo
+    cid = client.config.client_id
+    now = client.clock.now()
+    durable_ids: list[str] = []
+    has_durable = hasattr(repo, "enqueue_inbound_webhook_event") and (
+        type(repo).__name__ == "PostgresRepository"
+        or (hasattr(repo, "has_durable_webhook_table") and repo.has_durable_webhook_table())
+    )
+    if has_durable:
+        raw_body = body.decode("utf-8", errors="replace")
+        try:
+            for echo in events.echoes:
+                eid = f"echo:{echo.id}:{echo.type}"
+                if repo.enqueue_inbound_webhook_event(
+                    cid,
+                    event_id=eid,
+                    event_kind="echo",
+                    number_id=echo.number_id or "",
+                    phone=echo.phone,
+                    payload_json=raw_body,
+                    now=now,
+                ):
+                    durable_ids.append(eid)
+            for msg in events.messages:
+                eid = f"msg:{msg.id}"
+                if repo.enqueue_inbound_webhook_event(
+                    cid,
+                    event_id=eid,
+                    event_kind="message",
+                    number_id=msg.number_id or "",
+                    phone=msg.phone,
+                    payload_json=raw_body,
+                    now=now,
+                ):
+                    durable_ids.append(eid)
+            for st in events.statuses:
+                eid = f"status:{st.id}:{st.status}"
+                if repo.enqueue_inbound_webhook_event(
+                    cid,
+                    event_id=eid,
+                    event_kind="status",
+                    phone="",
+                    payload_json=raw_body,
+                    now=now,
+                ):
+                    durable_ids.append(eid)
+            if events.history:
+                h_hash = hashlib.sha256(
+                    "|".join(sorted(h.id for h in events.history)).encode()
+                ).hexdigest()[:16]
+                eid = f"history:{h_hash}"
+                if repo.enqueue_inbound_webhook_event(
+                    cid,
+                    event_id=eid,
+                    event_kind="history",
+                    payload_json=raw_body,
+                    now=now,
+                ):
+                    durable_ids.append(eid)
+            if events.contacts:
+                c_hash = hashlib.sha256(
+                    "|".join(sorted(c.phone for c in events.contacts)).encode()
+                ).hexdigest()[:16]
+                eid = f"contacts:{c_hash}"
+                if repo.enqueue_inbound_webhook_event(
+                    cid,
+                    event_id=eid,
+                    event_kind="contacts",
+                    payload_json=raw_body,
+                    now=now,
+                ):
+                    durable_ids.append(eid)
+        except Exception as exc:
+            log.exception("Failed to persist durable inbound webhook events for %s", cid)
+            raise HTTPException(503, "durable event persistence unavailable") from exc
+
+        if durable_ids:
+            background.add_task(_drain_durable_events, client, durable_ids)
+        return {"received": len(events.messages)}
 
     for echo in events.echoes:
         background.add_task(_handle_echo, client, echo)
@@ -91,12 +175,80 @@ async def receive(client_id: str, request: Request, background: BackgroundTasks)
     return {"received": len(events.messages)}
 
 
+def _lease_owner() -> str:
+    return f"{socket.gethostname()}:{os.getpid()}"
+
+
+def _process_single_durable_event(client: ClientRuntime, row: dict[str, Any]) -> None:
+    cid = client.config.client_id
+    eid = str(row["event_id"])
+    kind = str(row["event_kind"])
+    payload = json.loads(row["payload_json"])
+    events = parse_webhook_events(payload, client.config.whatsapp.number_ids())
+    if kind == "message":
+        target_id = eid.split(":", 1)[1]
+        for msg in events.messages:
+            if msg.id == target_id:
+                with client.whatsapp.use(msg.number_id):
+                    _tag_showroom(client, msg.phone, msg.number_id, msg.timestamp)
+                    client.router.handle(msg)
+    elif kind == "echo":
+        _, target_id, target_type = eid.split(":", 2)
+        for echo in events.echoes:
+            if echo.id == target_id and echo.type == target_type:
+                _handle_echo(client, echo, raise_on_error=True)
+    elif kind == "status":
+        _, target_id, target_status = eid.split(":", 2)
+        for st in events.statuses:
+            if st.id == target_id and st.status == target_status:
+                _handle_status(client, st, raise_on_error=True)
+    elif kind == "history" and events.history:
+        _handle_history(client, events.history, raise_on_error=True)
+    elif kind == "contacts" and events.contacts:
+        _handle_contacts(client, events.contacts, raise_on_error=True)
+
+
+def _drain_durable_events(client: ClientRuntime, event_ids: list[str]) -> int:
+    repo = client.repo
+    cid = client.config.client_id
+    owner = _lease_owner()
+    processed = 0
+    for eid in event_ids:
+        now = client.clock.now()
+        claimed = repo.claim_inbound_webhook_event(cid, event_id=eid, lease_owner=owner, now=now)
+        if not claimed:
+            continue
+        try:
+            _process_single_durable_event(client, claimed)
+            repo.complete_inbound_webhook_event(cid, event_id=eid, now=client.clock.now())
+            processed += 1
+        except Exception as exc:
+            log.exception("Durable webhook event %s failed for %s", eid, cid)
+            repo.fail_inbound_webhook_event(cid, event_id=eid, error=str(exc), now=client.clock.now())
+    return processed
+
+
+def recover_pending_webhook_events(client: ClientRuntime, *, limit: int = 25) -> int:
+    """Recover pending retries or lease-expired inbound webhook events."""
+    repo = client.repo
+    if not hasattr(repo, "list_due_inbound_webhook_events"):
+        return 0
+    cid = client.config.client_id
+    due = repo.list_due_inbound_webhook_events(cid, now=client.clock.now(), limit=limit)
+    if not due:
+        return 0
+    return _drain_durable_events(client, [str(r["event_id"]) for r in due])
+
+
 def _tag_showroom(client: ClientRuntime, phone: str, number_id: str, ts) -> None:
-    """A chat on a showroom's own number is filed under that showroom, unless a car already named one."""
+    """Record receiving number conversation in v2+, or tag legacy showroom in v1."""
+    repo, cid = client.repo, client.config.client_id
+    if number_id and hasattr(repo, "has_v2_schema") and repo.has_v2_schema():
+        repo.get_or_create_conversation(cid, number_id, phone, ts)
+        return
     number = client.config.whatsapp.number(number_id)
     if not (number and number.showroom):
         return
-    repo, cid = client.repo, client.config.client_id
     rating = repo.get_rating(cid, phone)
     if rating is None:
         repo.save_rating(Rating(cid, phone, ts, "cold", "Enquiry", "auto", number.showroom, ts))
@@ -136,7 +288,7 @@ def _media_meta(kind: str, media_id: str | None, mime_type: str | None, filename
     return meta
 
 
-def _handle_echo(client: ClientRuntime, echo: OutboundEcho) -> None:
+def _handle_echo(client: ClientRuntime, echo: OutboundEcho, *, raise_on_error: bool = False) -> None:
     """Process a message sent/edited/deleted by staff from the WhatsApp Business mobile app."""
     try:
         cid, now = client.config.client_id, client.clock.now()
@@ -159,7 +311,7 @@ def _handle_echo(client: ClientRuntime, echo: OutboundEcho) -> None:
         if client.repo.get_message(cid, echo.id) is not None:
             return
 
-        client.router.note_human_outbound(echo.phone, echo.timestamp)
+        client.router.note_human_outbound(echo.phone, echo.timestamp, number_id=echo.number_id)
         meta = _media_meta(echo.type, echo.media_id, echo.mime_type, echo.filename,
                            echo.caption, echo.voice, echo.number_id)
         client.repo.add_message(Message(
@@ -174,6 +326,7 @@ def _handle_echo(client: ClientRuntime, echo: OutboundEcho) -> None:
             status="sent",
             sender="whatsapp_app",
             meta=meta,
+            number_id=echo.number_id or "",
         ))
         client.repo.add_activity(LeadActivity(
             cid, echo.phone, "staff_reply", "whatsapp_app", echo.timestamp,
@@ -182,9 +335,11 @@ def _handle_echo(client: ClientRuntime, echo: OutboundEcho) -> None:
         log.info("Recorded WhatsApp Business App echo %s to %s", echo.id, mask_phone(echo.phone))
     except Exception:
         log.exception("Failed to handle coexistence echo %s for %s", echo.id, client.config.client_id)
+        if raise_on_error:
+            raise
 
 
-def _handle_status(client: ClientRuntime, st: StatusEvent) -> None:
+def _handle_status(client: ClientRuntime, st: StatusEvent, *, raise_on_error: bool = False) -> None:
     """Update delivery / read / failed status on an existing outbound message."""
     try:
         cid, now = client.config.client_id, client.clock.now()
@@ -194,9 +349,11 @@ def _handle_status(client: ClientRuntime, st: StatusEvent) -> None:
         client.repo.update_message_delivery(cid, st.id, status=st.status, wa_id=st.id, error=st.error)
     except Exception:
         log.exception("Failed to handle status %s (%s) for %s", st.id, st.status, client.config.client_id)
+        if raise_on_error:
+            raise
 
 
-def _handle_history(client: ClientRuntime, items: list[HistoryItem]) -> None:
+def _handle_history(client: ClientRuntime, items: list[HistoryItem], *, raise_on_error: bool = False) -> None:
     """Persist historical messages from Coexistence `history` sync without triggering AI replies."""
     try:
         cid, now = client.config.client_id, client.clock.now()
@@ -234,9 +391,11 @@ def _handle_history(client: ClientRuntime, items: list[HistoryItem]) -> None:
             log.info("Synced %d historical Coexistence message(s) for %s", added, cid)
     except Exception:
         log.exception("Failed to process coexistence history sync for %s", client.config.client_id)
+        if raise_on_error:
+            raise
 
 
-def _handle_contacts(client: ClientRuntime, contacts: list[ContactSyncEvent]) -> None:
+def _handle_contacts(client: ClientRuntime, contacts: list[ContactSyncEvent], *, raise_on_error: bool = False) -> None:
     """Sync contact names from `smb_app_state_sync` for existing customers without creating fake chats."""
     try:
         cid = client.config.client_id
@@ -249,3 +408,5 @@ def _handle_contacts(client: ClientRuntime, contacts: list[ContactSyncEvent]) ->
                 client.repo.save_customer(customer)
     except Exception:
         log.exception("Failed to process coexistence contact sync for %s", client.config.client_id)
+        if raise_on_error:
+            raise

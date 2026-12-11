@@ -20,8 +20,40 @@ from app.storage.backup import run_daily_backup
 log = logging.getLogger(__name__)
 
 
+_SCHEDULER_LOCK_KEY = 918273645
+
+
 def run_jobs_once(runtime: Runtime) -> None:
+    pool_mgr = getattr(runtime.repo, "_pool", None)
+    if pool_mgr is not None and hasattr(pool_mgr, "connection"):
+        with pool_mgr.connection() as conn:
+            row = conn.execute("SELECT pg_try_advisory_lock(%s) AS locked", (_SCHEDULER_LOCK_KEY,)).fetchone()
+            conn.commit()
+            if not row or not row.get("locked"):
+                log.info("Skipping overlapping scheduler tick (PostgreSQL advisory lock held elsewhere)")
+                return
+            try:
+                _run_jobs_once_inner(runtime)
+            finally:
+                try:
+                    conn.execute("SELECT pg_advisory_unlock(%s)", (_SCHEDULER_LOCK_KEY,))
+                    conn.commit()
+                except Exception:
+                    pass
+        return
+    _run_jobs_once_inner(runtime)
+
+
+def _run_jobs_once_inner(runtime: Runtime) -> None:
+    from app.whatsapp.webhook import recover_pending_webhook_events
+
     for client_id, client in runtime.clients.items():
+        try:
+            recovered = recover_pending_webhook_events(client)
+            if recovered:
+                log.info("Recovered %d durable webhook event(s) for %s", recovered, client_id)
+        except Exception:
+            log.exception("Durable webhook recovery for %s crashed", client_id)
         try:
             report = client.alerts.run()
             if report.aborted or report.sent or report.failed:
@@ -47,12 +79,61 @@ def run_jobs_once(runtime: Runtime) -> None:
                 log.info("Expired %d reserved yard car(s) for %s", expired_res, client_id)
         except Exception:
             log.exception("Yard car reservation expiry for %s crashed", client_id)
+        try:
+            rem_fn = getattr(client.repo, "generate_due_internal_reminders", None)
+            if rem_fn is not None:
+                rem_cnt = rem_fn(client_id, now=client.clock.now())
+                if rem_cnt:
+                    log.info("Generated %d internal reminder notification(s) for %s", rem_cnt, client_id)
+        except Exception:
+            log.exception("Internal reminder sweep for %s crashed", client_id)
+        try:
+            eval_fn = getattr(client.repo, "evaluate_operational_alerts", None)
+            if eval_fn is not None:
+                alert_res = eval_fn(client_id, now=client.clock.now())
+                if alert_res.get("created") or alert_res.get("resolved"):
+                    log.info("Operational alerts for %s: %s", client_id, alert_res)
+        except Exception:
+            log.exception("Operational alert sweep for %s crashed", client_id)
     try:
+        import os
+
         settings = get_settings()
-        if settings.storage_backend == "sqlite" and settings.sqlite_path and settings.sqlite_path.exists():
+        if (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and settings.database_backend == "sqlite"
+            and settings.storage_backend == "sqlite"
+            and settings.sqlite_path
+            and settings.sqlite_path.exists()
+        ):
             backed_up = run_daily_backup(settings.sqlite_path, settings.data_dir, keep_days=14)
             if backed_up is not None:
                 log.info("Daily SQLite backup created at %s", backed_up)
+        elif (
+            not os.environ.get("PYTEST_CURRENT_TEST")
+            and settings.database_backend == "postgresql"
+            and settings.database_url
+        ):
+            import json
+            from datetime import datetime, timezone
+            from app.storage.pg_backup import create_encrypted_pg_backup
+
+            pg_bak_dir = settings.data_dir / "pg_backups"
+            latest_file = pg_bak_dir / "latest_backup.json"
+            today_str = datetime.now(timezone.utc).date().isoformat()
+            already_today = False
+            if latest_file.exists():
+                try:
+                    meta = json.loads(latest_file.read_text(encoding="utf-8"))
+                    already_today = str(meta.get("created_at") or "").startswith(today_str)
+                except Exception:
+                    already_today = False
+            if not already_today:
+                enc_key = os.environ.get("BACKUP_ENCRYPTION_KEY") or settings.session_secret
+                res = create_encrypted_pg_backup(
+                    settings.database_url, pg_bak_dir, encryption_key=enc_key, keep_days=14
+                )
+                log.info("Daily encrypted PostgreSQL backup created: %s", res.get("backup_file"))
     except Exception:
         log.exception("Daily SQLite backup failed")
 

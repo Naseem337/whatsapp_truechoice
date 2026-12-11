@@ -1,0 +1,12 @@
+{
+  "measured_at": "2026-12-11T13:51:21.727034+00:00",
+  "pg_server_version": "17.12",
+  "cutover_migration_ms": 1313.73,
+  "dr_backup_ms": 450.44,
+  "dr_verify_ms": 1.95,
+  "dr_restore_ms": 1138.68,
+  "dr_total_exercise_ms": 4696.23,
+  "raw_dump_bytes": 141151,
+  "archive_size_bytes": 141373,
+  "encryption_format": "AES-256-GCM-CHUNKED-V2"
+}

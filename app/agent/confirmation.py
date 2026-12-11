@@ -16,10 +16,18 @@ from app.core.language import classify_confirmation
 
 def resolve_pending(ctx: ToolContext, text: str) -> str | None:
     """Handle a waiting read-back. Returns a note for the model's turn context, or None."""
-    action = ctx.repo.get_pending_action(ctx.config.client_id, ctx.phone)
+    nid = getattr(ctx, "number_id", "") or None
+    action = (
+        ctx.repo.get_pending_action(ctx.config.client_id, ctx.phone, number_id=nid)
+        if nid
+        else ctx.repo.get_pending_action(ctx.config.client_id, ctx.phone)
+    )
     if action is None:
         return None
-    ctx.repo.clear_pending_action(ctx.config.client_id, ctx.phone)
+    if nid:
+        ctx.repo.clear_pending_action(ctx.config.client_id, ctx.phone, number_id=nid)
+    else:
+        ctx.repo.clear_pending_action(ctx.config.client_id, ctx.phone)
     details = json.dumps(action.args, ensure_ascii=False)
     answer = classify_confirmation(text)
     if answer == "yes":

@@ -95,8 +95,15 @@ class CompositeInventoryAdapter(InventoryAdapter):
         base_cars = self._base.list_all_cars()
         sold_fn = getattr(self._repo, "list_sold_registrations", None)
         sold_regs = {r.strip().upper() for r in sold_fn(self._client_id)} if sold_fn else set()
-        if sold_regs:
-            base_cars = [c for c in base_cars if c.registration.strip().upper() not in sold_regs]
+        claim_fn = getattr(self._repo, "list_claimed_sold_vehicle_ids", None)
+        claimed_ids = set(claim_fn(self._client_id)) if claim_fn else set()
+        if sold_regs or claimed_ids:
+            base_cars = [
+                c for c in base_cars
+                if c.registration.strip().upper() not in sold_regs
+                and c.id not in claimed_ids
+                and (getattr(c, "source_id", "") or "") not in claimed_ids
+            ]
         list_yard = getattr(self._repo, "list_yard_cars", None)
         if not list_yard:
             return base_cars
@@ -105,6 +112,8 @@ class CompositeInventoryAdapter(InventoryAdapter):
         merged = list(base_cars)
         for yc in list_yard(self._client_id):
             if (yc.status or "").strip().lower() != "available":
+                continue
+            if yc.car_id in claimed_ids or f"yard:{yc.car_id}" in claimed_ids:
                 continue
             car = yard_car_to_car(yc)
             reg = car.registration.strip().upper()
@@ -118,14 +127,21 @@ class CompositeInventoryAdapter(InventoryAdapter):
         return merged
 
     def get_car(self, car_id: str) -> Car | None:
+        claim_fn = getattr(self._repo, "list_claimed_sold_vehicle_ids", None)
+        claimed_ids = set(claim_fn(self._client_id)) if claim_fn else set()
         if car_id.startswith("yard:"):
             get_yard = getattr(self._repo, "get_yard_car", None)
             if not get_yard:
                 return None
-            yc = get_yard(self._client_id, car_id.removeprefix("yard:"))
+            vid = car_id.removeprefix("yard:")
+            yc = get_yard(self._client_id, vid)
+            if yc and (vid in claimed_ids or car_id in claimed_ids):
+                yc.status = "sold"
             return yard_car_to_car(yc) if yc else None
         car = self._base.get_car(car_id)
         if car is None:
+            return None
+        if car.id in claimed_ids or (getattr(car, "source_id", "") or "") in claimed_ids:
             return None
         sold_fn = getattr(self._repo, "list_sold_registrations", None)
         if sold_fn:

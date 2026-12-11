@@ -36,9 +36,13 @@ def sanitize_cell(value: Any) -> Any:
     return text
 
 
+from app.dashboard.authz import AuthPolicy
+
+
 def export_phone(phone: str, user: StaffUser) -> str:
-    """Only boss/sales_manager/marketing_manager export full phone numbers; others get masked."""
-    if user.role in ("admin", "boss", "sales_manager", "marketing_manager"):
+    """Only admin/marketing_manager export full phone numbers; others get masked."""
+    ctx = AuthPolicy.context_from_user(user)
+    if AuthPolicy.can_export_full_phone(ctx, user.client_id):
         return phone
     return mask_phone(phone)
 

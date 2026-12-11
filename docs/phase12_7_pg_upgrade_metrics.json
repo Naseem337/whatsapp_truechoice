@@ -1,0 +1,19 @@
+{
+  "measured_at": "2026-12-11T10:00:27.945666+00:00",
+  "pre_upgrade_version": "17.2",
+  "post_upgrade_version": "17.12",
+  "pre_size_bytes": 10701971,
+  "pre_tables": 56,
+  "post_tables": 56,
+  "pre_indexes": 155,
+  "post_indexes": 155,
+  "pre_constraints": 745,
+  "post_constraints": 745,
+  "migration_checksums_match": true,
+  "pre_upgrade_backup_ms": 564.55,
+  "logical_upgrade_restore_ms": 1314.47,
+  "post_write_rollback_restore_ms": 1212.77,
+  "runtime_role_ddl_blocked": true,
+  "restore_ok": true,
+  "rollback_ok": true
+}

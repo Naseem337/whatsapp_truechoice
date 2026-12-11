@@ -41,7 +41,9 @@ class MultiWhatsApp:
 
     @contextlib.contextmanager
     def use(self, number_id: str | None):
-        token = self._current.set(number_id if number_id in self._clients else None)
+        if not number_id or number_id not in self._clients:
+            raise WhatsAppError(f"Unknown or missing WhatsApp number_id: {number_id!r}")
+        token = self._current.set(number_id)
         try:
             yield self
         finally:

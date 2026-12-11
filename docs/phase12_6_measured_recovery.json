@@ -1,0 +1,10 @@
+{
+  "measured_at": "2026-12-11T13:51:12.944884+00:00",
+  "backup_duration_ms": 1829.27,
+  "verify_duration_ms": 2789.57,
+  "restore_duration_ms": 1092.38,
+  "raw_dump_bytes": 138038,
+  "archive_size_bytes": 138262,
+  "schema_version": 2,
+  "table_count": 56
+}

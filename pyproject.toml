@@ -16,13 +16,16 @@ dependencies = [
     "jinja2>=3.1",
     "itsdangerous>=2.2",
     "python-multipart>=0.0.9",
+    "openpyxl>=3.1",
+    "psycopg[binary]==3.3.10",
+    "psycopg-pool==3.3.4",
+    "cryptography==51.0.1",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.2",
     "respx>=0.21",
-    "openpyxl>=3.1",  # scripts/export_db.py
 ]
 
 [build-system]

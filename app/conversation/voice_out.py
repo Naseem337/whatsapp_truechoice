@@ -83,12 +83,54 @@ class VoiceOut:
         if not self.repo.increment_counter(cid, CHAR_COUNTER, day, by=len(text), cap=self.config.voice.daily_char_cap):
             log.warning("Daily TTS character cap reached for %s; sending text only", cid)
             return None
-        for tts in self.voices:
+        for idx, tts in enumerate(self.voices, start=1):
+            import time as _time
+            t0 = _time.monotonic()
             try:
                 wav = tts.synthesize(text, language_code)
             except TTSError as exc:
+                lat_ms = int((_time.monotonic() - t0) * 1000)
+                rec_fn = getattr(self.repo, "record_ai_usage_event", None)
+                if rec_fn is not None and hasattr(self.repo, "has_v11_schema") and self.repo.has_v11_schema():
+                    try:
+                        rec_fn(
+                            client_id=cid,
+                            provider=getattr(tts, "name", "tts"),
+                            model=getattr(tts, "model", ""),
+                            request_type="tts",
+                            attempt_number=idx,
+                            is_fallback=(idx > 1),
+                            status="failed",
+                            error=f"voice tts failed: {exc}",
+                            billable_units=len(text),
+                            billable_unit_type="chars",
+                            latency_ms=lat_ms,
+                            now=self.clock.now(),
+                        )
+                    except Exception:
+                        pass
                 log.warning("Voice %s/%s failed (%s); trying the next voice", tts.model, tts.speaker, exc)
                 continue
+            lat_ms = int((_time.monotonic() - t0) * 1000)
+            rec_fn = getattr(self.repo, "record_ai_usage_event", None)
+            if rec_fn is not None and hasattr(self.repo, "has_v11_schema") and self.repo.has_v11_schema():
+                try:
+                    rec_fn(
+                        client_id=cid,
+                        provider=getattr(tts, "name", "tts"),
+                        model=getattr(tts, "model", ""),
+                        request_type="tts",
+                        attempt_number=idx,
+                        is_fallback=(idx > 1),
+                        recovered_by_fallback=(idx > 1),
+                        status="success",
+                        billable_units=len(text),
+                        billable_unit_type="chars",
+                        latency_ms=lat_ms,
+                        now=self.clock.now(),
+                    )
+                except Exception:
+                    pass
             media_id = self.whatsapp.upload_media(wav_to_ogg_opus(wav, self.ffmpeg), "audio/ogg")
             self.repo.put_cached_media(cid, self._cache_key(tts, text, language_code), media_id,
                                        now + timedelta(days=CACHE_DAYS))

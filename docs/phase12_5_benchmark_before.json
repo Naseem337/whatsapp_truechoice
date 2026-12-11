@@ -1,0 +1,180 @@
+{
+  "dataset": {
+    "messages_seeded": 100000,
+    "messages_final": 100310,
+    "webhook_events": 155,
+    "db_size_bytes": 107916435,
+    "seed10_s": 1.87,
+    "seed100_s": 12.97
+  },
+  "explain_10k": {
+    "messages_page": {
+      "uses_index": true,
+      "execution_time": "Execution Time: 0.088 ms",
+      "plan_head": [
+        "Limit  (cost=0.29..15.38 rows=5 width=357) (actual time=0.032..0.039 rows=5 loops=1)",
+        "  Buffers: shared hit=7",
+        "  ->  Index Scan using messages_by_customer on messages  (cost=0.29..15.39 rows=5 width=357) (actual time=0.031..0.037 rows=5 loops=1)",
+        "        Index Cond: ((client_id = 'truechoice'::text) AND (phone = '+919847000010'::text))",
+        "        Buffers: shared hit=7"
+      ]
+    },
+    "conv_messages": {
+      "uses_index": true,
+      "execution_time": "Execution Time: 0.107 ms",
+      "plan_head": [
+        "Limit  (cost=0.29..15.38 rows=5 width=357) (actual time=0.079..0.087 rows=5 loops=1)",
+        "  Buffers: shared hit=7",
+        "  ->  Index Scan using messages_by_client_conv_ts on messages  (cost=0.29..15.39 rows=5 width=357) (actual time=0.078..0.085 rows=5 loops=1)",
+        "        Index Cond: ((client_id = 'truechoice'::text) AND (conversation_id = 'conv_bench_10'::text))",
+        "        Buffers: shared hit=7"
+      ]
+    },
+    "opps_by_branch_status": {
+      "uses_index": false,
+      "execution_time": "Execution Time: 0.126 ms",
+      "plan_head": [
+        "Limit  (cost=0.01..0.02 rows=1 width=1440) (actual time=0.039..0.040 rows=0 loops=1)",
+        "  ->  Sort  (cost=0.01..0.02 rows=1 width=1440) (actual time=0.039..0.039 rows=0 loops=1)",
+        "        Sort Key: updated_at DESC",
+        "        Sort Method: quicksort  Memory: 25kB",
+        "        ->  Seq Scan on sales_opportunities  (cost=0.00..0.00 rows=1 width=1440) (actual time=0.009..0.009 rows=0 loops=1)"
+      ]
+    },
+    "notifications_unread": {
+      "uses_index": false,
+      "execution_time": "Execution Time: 0.032 ms",
+      "plan_head": [
+        "Limit  (cost=0.01..0.02 rows=1 width=360) (actual time=0.015..0.016 rows=0 loops=1)",
+        "  ->  Sort  (cost=0.01..0.02 rows=1 width=360) (actual time=0.014..0.015 rows=0 loops=1)",
+        "        Sort Key: created_at DESC",
+        "        Sort Method: quicksort  Memory: 25kB",
+        "        ->  Seq Scan on notifications  (cost=0.00..0.00 rows=1 width=360) (actual time=0.003..0.004 rows=0 loops=1)"
+      ]
+    }
+  },
+  "explain_100k": {
+    "messages_page": {
+      "uses_index": true,
+      "execution_time": "Execution Time: 0.255 ms",
+      "plan_head": [
+        "Limit  (cost=0.42..95.73 rows=50 width=359) (actual time=0.046..0.112 rows=50 loops=1)",
+        "  Buffers: shared hit=53",
+        "  ->  Index Scan using messages_by_customer on messages  (cost=0.42..95.73 rows=50 width=359) (actual time=0.044..0.107 rows=50 loops=1)",
+        "        Index Cond: ((client_id = 'truechoice'::text) AND (phone = '+919847000010'::text))",
+        "        Buffers: shared hit=53"
+      ]
+    },
+    "conv_messages": {
+      "uses_index": true,
+      "execution_time": "Execution Time: 0.097 ms",
+      "plan_head": [
+        "Limit  (cost=0.42..95.73 rows=50 width=359) (actual time=0.037..0.079 rows=50 loops=1)",
+        "  Buffers: shared hit=53",
+        "  ->  Index Scan using messages_by_client_conv_ts on messages  (cost=0.42..95.73 rows=50 width=359) (actual time=0.036..0.075 rows=50 loops=1)",
+        "        Index Cond: ((client_id = 'truechoice'::text) AND (conversation_id = 'conv_bench_10'::text))",
+        "        Buffers: shared hit=53"
+      ]
+    },
+    "opps_by_branch_status": {
+      "uses_index": false,
+      "execution_time": "Execution Time: 0.101 ms",
+      "plan_head": [
+        "Limit  (cost=0.01..0.02 rows=1 width=1440) (actual time=0.028..0.028 rows=0 loops=1)",
+        "  ->  Sort  (cost=0.01..0.02 rows=1 width=1440) (actual time=0.027..0.027 rows=0 loops=1)",
+        "        Sort Key: updated_at DESC",
+        "        Sort Method: quicksort  Memory: 25kB",
+        "        ->  Seq Scan on sales_opportunities  (cost=0.00..0.00 rows=1 width=1440) (actual time=0.006..0.006 rows=0 loops=1)"
+      ]
+    },
+    "notifications_unread": {
+      "uses_index": false,
+      "execution_time": "Execution Time: 0.031 ms",
+      "plan_head": [
+        "Limit  (cost=0.01..0.02 rows=1 width=360) (actual time=0.013..0.014 rows=0 loops=1)",
+        "  ->  Sort  (cost=0.01..0.02 rows=1 width=360) (actual time=0.013..0.013 rows=0 loops=1)",
+        "        Sort Key: created_at DESC",
+        "        Sort Method: quicksort  Memory: 25kB",
+        "        ->  Seq Scan on notifications  (cost=0.00..0.00 rows=1 width=360) (actual time=0.003..0.003 rows=0 loops=1)"
+      ]
+    }
+  },
+  "progressive_load": [
+    {
+      "concurrency": 1,
+      "total_ops": 25,
+      "ok": 25,
+      "errors": 0,
+      "duration_s": 172.446,
+      "rps": 0.14,
+      "p50_ms": 254.55,
+      "p95_ms": 33838.09,
+      "p99_ms": 34127.45
+    },
+    {
+      "concurrency": 5,
+      "total_ops": 100,
+      "ok": 100,
+      "errors": 0,
+      "duration_s": 447.482,
+      "rps": 0.22,
+      "p50_ms": 1069.43,
+      "p95_ms": 106557.89,
+      "p99_ms": 116906.29
+    },
+    {
+      "concurrency": 10,
+      "total_ops": 150,
+      "ok": 150,
+      "errors": 0,
+      "duration_s": 791.99,
+      "rps": 0.19,
+      "p50_ms": 2308.43,
+      "p95_ms": 305107.37,
+      "p99_ms": 305133.31
+    },
+    {
+      "concurrency": 25,
+      "total_ops": 250,
+      "ok": 250,
+      "errors": 0,
+      "duration_s": 1381.513,
+      "rps": 0.18,
+      "p50_ms": 5840.15,
+      "p95_ms": 726993.71,
+      "p99_ms": 727012.2
+    },
+    {
+      "concurrency": 50,
+      "total_ops": 400,
+      "ok": 400,
+      "errors": 0,
+      "duration_s": 2230.554,
+      "rps": 0.18,
+      "p50_ms": 9559.67,
+      "p95_ms": 1140422.65,
+      "p99_ms": 1140479.24
+    }
+  ],
+  "endurance": {
+    "duration_s": 435.54,
+    "rounds": 1,
+    "total_ops": 100,
+    "total_errors": 0,
+    "avg_rps": 0.23,
+    "max_p95_ms": 216593.96
+  },
+  "pool_stats_after": {
+    "requests_num": 1384453,
+    "requests_queued": 23,
+    "connections_num": 21,
+    "connections_ms": 380,
+    "requests_wait_ms": 45,
+    "usage_ms": 4521894,
+    "pool_min": 2,
+    "pool_max": 10,
+    "pool_size": 5,
+    "pool_available": 5,
+    "requests_waiting": 0
+  }
+}

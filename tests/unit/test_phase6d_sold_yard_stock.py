@@ -212,7 +212,7 @@ def test_undo_restores_car_and_lead(tmp_path: Path, monkeypatch):
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6d-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se1", "Exec1", "2222", "Cochin", role="sales_executive")
 
         phone = "+919877730031"
@@ -323,7 +323,7 @@ def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_p
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6d-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se1", "Exec1", "2222", "Cochin", role="sales_executive")
         svc.add_salesman(boss, "se2", "Exec2", "3333", "Cochin", role="sales_executive")
 
@@ -405,7 +405,7 @@ def test_other_car_requires_registration_suppresses_sheet_and_undo_restores(tmp_
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6d-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se1", "Exec1", "2222", "Cochin", role="sales_executive")
 
         phone = "+919877730071"

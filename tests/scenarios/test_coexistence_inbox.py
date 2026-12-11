@@ -22,6 +22,10 @@ from app.providers.llm import MockLLM
 from app.providers.stt import MockSTT, Transcript
 from app.runtime import Runtime
 from app.settings import SecretNotFound
+from datetime import timedelta
+
+from app.storage.migrations_v2 import run_v2_migrations
+from app.storage.migrations_v3 import run_v3_migrations
 from app.storage.models import StaffUser
 from app.storage.sqlite_repo import SQLiteRepository
 
@@ -127,9 +131,24 @@ def inbox_env(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, tmp_path: Path
     monkeypatch.setattr("app.settings.Settings.sqlite_path", tmp_path / "app.sqlite3", raising=False)
 
     config = load_client_config(CID, clients_dir)
-    repo = SQLiteRepository(tmp_path / "inbox.db")
-    for username, name, room in (("anil", "Anil Kumar", "Pattambi"), ("ben", "Ben Varghese", "Cochin")):
-        repo.save_staff(StaffUser(CID, username, name, clock.now(), pin_hash=hash_pin("4821"), showroom=room))
+    db_path = tmp_path / "inbox.db"
+    repo = SQLiteRepository(db_path)
+    repo.save_staff(StaffUser(CID, "anil", "Anil Kumar", clock.now(), role="marketing_manager", pin_hash=hash_pin("4821"), showroom="Pattambi", capabilities=("whatsapp_reply", "view_leads")))
+    repo.save_staff(StaffUser(CID, "ben", "Ben Varghese", clock.now(), role="sales_executive", pin_hash=hash_pin("4821"), showroom="Cochin"))
+    repo.save_staff(StaffUser(CID, "bm_cochin", "Rajan BM", clock.now(), role="branch_manager", pin_hash=hash_pin("4821"), showroom="Cochin"))
+    repo.close()
+    run_v2_migrations(
+        db_path,
+        configured_numbers={CID: [{"number_id": PHONE_ID, "phone_number_id": PHONE_ID, "display_phone": "+919645846463", "showroom": "Pattambi"}]},
+        configured_branches={CID: [{"name": "Pattambi", "is_main": False}, {"name": "Cochin", "is_main": True}]},
+    )
+    run_v3_migrations(db_path)
+    repo = SQLiteRepository(db_path)
+    anil_u = repo.get_staff(CID, "anil")
+    repo.assign_whatsapp_number(
+        CID, PHONE_ID, employee_id=anil_u.employee_id, username="anil",
+        authorized_by_employee_id="emp_admin", at=clock.now() - timedelta(days=1),
+    )
 
     llm = MockLLM()
     stt = MockSTT()
@@ -187,6 +206,12 @@ def test_inbox_auth_and_csrf_protection(inbox_env) -> None:
         headers={"X-CSRF-Token": "forged-token"},
     ).status_code == 403
     assert csrf
+
+    # Sales Executive and Branch Manager are denied private Marketing Manager WhatsApp inboxes (403)
+    for denied_user in ("ben", "bm_cochin"):
+        assert client.post(f"{BASE}/login", data={"username": denied_user, "pin": "4821"}).status_code == 303
+        assert client.get(f"{BASE}/inbox").status_code == 403
+        assert client.get(f"{BASE}/api/conversations").status_code == 403
 
 
 def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> None:

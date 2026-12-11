@@ -21,6 +21,7 @@ from app.core.clock import IST, Clock, next_call_window, to_ist
 from app.core.client_config import ClientConfig
 from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
+from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.inventory.aliases import ModelAliases
 from app.inventory.composite_adapter import yard_car_to_car
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
@@ -211,12 +212,23 @@ class DashboardService:
 
     @staticmethod
     def _visible(user: StaffUser, r: Rating) -> bool:
-        if user.role == "sales_executive":
-            return r.assigned_to == user.username
-        if user.role == "branch_manager":
+        if not user.active:
+            return False
+        role = normalize_role(user.role)
+        if role == "admin":
+            return True
+        if role == "marketing_manager":
+            return r.forwarded_by == user.username or (not r.forwarded_by and not r.assigned_to)
+        if role == "branch_manager":
+            if getattr(user, "requires_branch_assignment", False):
+                return False
             branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
-            return not r.showroom or r.showroom in branches or r.assigned_to == user.username
-        return True  # admin, marketing_manager, crm, sales_manager, legacy salesman
+            if not branches:
+                return False
+            return r.showroom in branches
+        if role == "sales_executive":
+            return r.assigned_to == user.username
+        return False
 
     @staticmethod
     def _sla_breach(r: Rating, now: datetime) -> str:
@@ -276,7 +288,7 @@ class DashboardService:
         last = max([t for t in (customer.last_inbound_at if customer else None, r.updated_at, r.created_at) if t],
                    default=None)
         due = to_ist(r.follow_up_at).date() if r.follow_up_at else None
-        shown = r.phone if user.role == "admin" else mask_phone(r.phone)
+        shown = r.phone if self._visible(user, r) else mask_phone(r.phone)
         preview = " ".join((recent[0].text or "").split())[:90] if recent else ""
         if staff_names is None:
             staff_names = {u.username: u.name for u in self.repo.list_staff(self.cid, active_only=False)}
@@ -344,7 +356,7 @@ class DashboardService:
 
         manager_usernames = {
             u.username for u in self.repo.list_staff(self.cid, active_only=False)
-            if u.role in ("sales_manager", "admin")
+            if normalize_role(u.role) in ("branch_manager", "admin")
         }
         groups = {
             "hot": [r for r in open_ if r.temp == "hot"],
@@ -372,13 +384,19 @@ class DashboardService:
         tomorrow_start_ist = today_start_ist + timedelta(days=1)
         managers = tuple(
             u.username for u in self.repo.list_staff(self.cid, active_only=False)
-            if u.role in ("sales_manager", "admin")
+            if normalize_role(u.role) in ("branch_manager", "admin")
         )
-        vis_assigned = user.username if user.role == "sales_executive" else None
+        role = normalize_role(user.role)
+        vis_assigned = user.username if role == "sales_executive" else None
         vis_branches = None
         vis_user = None
-        if user.role == "branch_manager":
-            vis_branches = tuple(sorted(set(user.assigned_branches) | ({user.showroom} if user.showroom else set())))
+        if not user.active or role not in CANONICAL_ROLES:
+            vis_branches = ()
+        elif role == "branch_manager":
+            if getattr(user, "requires_branch_assignment", False):
+                vis_branches = ()
+            else:
+                vis_branches = tuple(sorted(set(user.assigned_branches) | ({user.showroom} if user.showroom else set())))
             vis_user = user.username
         return {
             "today": today,
@@ -691,9 +709,13 @@ class DashboardService:
     ) -> None:
         self._admin(user)
         username, name, showroom = username.strip().lower(), name.strip(), showroom.strip()
-        role = (role or "salesman").strip().lower()
-        if not re.fullmatch(r"[a-z0-9_.-]{2,30}", role) or role == ADMIN_USERNAME:
-            raise DashboardError("Role key must be 2-30 letters, digits, or underscores.")
+        clean_role = (role or "").strip().lower()
+        if clean_role == "sales_manager":
+            raise DashboardError("Sales Manager role has been consolidated into Branch Manager.")
+        norm = normalize_role(clean_role)
+        if norm not in ("marketing_manager", "branch_manager", "sales_executive"):
+            raise DashboardError("Role must be marketing_manager, branch_manager, or sales_executive.")
+        role = norm
         if username == ADMIN_USERNAME or not re.fullmatch(r"[a-z0-9_.-]{2,30}", username):
             raise DashboardError("Username: 2-30 letters or digits, and not 'admin'.")
         if not name or not showroom:
@@ -766,8 +788,12 @@ class DashboardService:
         self._admin(user)
         target = self._salesman(username)
         clean_role = (role or "").strip().lower()
-        if not re.fullmatch(r"[a-z0-9_.-]{2,30}", clean_role) or clean_role == ADMIN_USERNAME:
+        if clean_role == "sales_manager":
+            raise DashboardError("Sales Manager role has been consolidated into Branch Manager.")
+        norm_role = normalize_role(clean_role)
+        if norm_role not in ("marketing_manager", "branch_manager", "sales_executive"):
             raise DashboardError("Please pick a valid role.")
+        clean_role = norm_role
         role_cfg = self.config.organization.role_config(clean_role)
         target.role = clean_role
         if role_cfg:
@@ -780,6 +806,8 @@ class DashboardService:
             target.showroom = showroom.strip()
             target.assigned_branches = (showroom.strip(),)
         self.repo.save_staff(target)
+        if hasattr(self.repo, "bump_auth_version"):
+            self.repo.bump_auth_version(self.cid, username)
 
     def _salesman(self, username: str) -> StaffUser:
         target = self.repo.get_staff(self.cid, username)
@@ -792,6 +820,8 @@ class DashboardService:
         target = self._salesman(username)
         target.active = active
         self.repo.save_staff(target)
+        if hasattr(self.repo, "bump_auth_version"):
+            self.repo.bump_auth_version(self.cid, username)
 
     def reset_pin(self, user: StaffUser, username: str, pin: str) -> None:
         self._admin(user)
@@ -800,6 +830,8 @@ class DashboardService:
             raise DashboardError("The PIN must be at least 4 characters.")
         target.pin_hash = hash_pin(pin)
         self.repo.save_staff(target)
+        if hasattr(self.repo, "bump_auth_version"):
+            self.repo.bump_auth_version(self.cid, username)
 
     # ------------------------------------------------------------------ one lead
 
@@ -847,6 +879,15 @@ class DashboardService:
         r = self._rating_for(key)
         if not r or not self._visible(user, r):
             raise DashboardError("Lead not found.")
+        if (
+            hasattr(self.repo, "has_v2_schema")
+            and self.repo.has_v2_schema()
+            and normalize_role(user.role) == "sales_executive"
+        ):
+            emp_id = getattr(user, "employee_id", "") or ""
+            exec_ids = self.repo.list_opportunity_exec_ids_for_phone(self.cid, r.phone)
+            if exec_ids and not any(emp_id and eid == emp_id for eid in exec_ids):
+                raise DashboardError("Lead not found.")
         return r
 
     def _log(self, r: Rating, user: StaffUser, kind: str, text: str) -> None:
@@ -1250,41 +1291,17 @@ class DashboardService:
         temp: str | None = None,
         forward_type: str = "",
     ) -> StaffUser | None:
-        if not user.has_capability("edit") and not user.has_capability("call"):
-            raise DashboardError("You do not have permission to forward leads.")
-        r = self._owned(user, key)
-        now = self.clock.now()
-        clean_note = note.strip()[:500]
-        clean_type = forward_type.strip().lower()
-        if showroom.strip():
-            r.showroom = showroom.strip()
-        if temp and temp in TEMPERATURES:
-            r.temp = temp
-        if clean_type in FORWARD_TYPES:
-            r.forward_type = clean_type
-            if r.stage not in CLOSED_STAGES:
-                r.stage = "visit_booked" if clean_type in ("converted", "office_visit") else "follow_up"
-        if follow_up is not None and follow_up.strip():
-            r.follow_up_at = self._follow_up(follow_up)
-            if r.stage not in CLOSED_STAGES and r.stage == "new":
-                r.stage = "follow_up"
-        elif r.stage == "new":
-            r.stage = "contacted"
-        r.forwarded_at = now
-        r.forwarded_by = user.username
-        if clean_note:
-            r.forward_note = clean_note
-        kind_label = FORWARD_LABELS.get(r.forward_type, "")
-        prefix = f"Forwarded ({kind_label}) to Sales Manager" if kind_label else "Forwarded to Sales Manager"
-        msg = f"{prefix} by {user.name}" + (f": {clean_note}" if clean_note else "")
-        self._log(r, user, "assign", msg)
-        r.updated_at = now
-        self._save_rating(r)
-        return None
+        raise DashboardError(
+            "Forwarding to Sales Manager is retired. Marketing Managers assign hot leads directly to Sales Executives."
+        )
 
     @staticmethod
-    def can_manage_stock(user: StaffUser) -> bool:
-        return user.is_admin or user.role in ("sales_executive", "branch_manager", "sales_manager", "salesman")
+    def can_manage_stock(user: StaffUser, *, v2_active: bool = False) -> bool:
+        if normalize_role(user.role) == "admin":
+            return True
+        if v2_active:
+            return False
+        return user.role in ("sales_executive", "salesman")
 
     def count_matching_requirements(self, make: str, model: str, year: int, fuel: str, price: int) -> int:
         from app.inventory.base import Car
@@ -1334,7 +1351,7 @@ class DashboardService:
             exp_fn(self.cid, self.clock.now())
         all_cars = self.repo.list_yard_cars(self.cid)
         candidates = [yc for yc in all_cars if yc.status in ("available", "reserved")]
-        if user.role not in ("admin", "boss", "sales_manager"):
+        if normalize_role(user.role) not in ("admin", "branch_manager"):
             branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
             if branches:
                 candidates = [yc for yc in candidates if yc.branch in branches]
@@ -1356,6 +1373,10 @@ class DashboardService:
     ) -> Rating:
         if not user.has_capability("edit"):
             raise DashboardError("You do not have permission to edit leads.")
+        if hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            raise DashboardError(
+                "Legacy direct sale completion is disabled when canonical CRM is active; submit and verify sales through canonical conversions."
+            )
         r = self._owned(user, key)
         if sold_price is None or sold_price <= 0:
             raise DashboardError("Please enter a valid final sale price.")
@@ -1372,7 +1393,7 @@ class DashboardService:
         else:
             sold_at = now
         clean_car_id = (car_id or "").strip()
-        allow_override = user.role in ("admin", "boss", "sales_manager")
+        allow_override = normalize_role(user.role) in ("admin", "branch_manager")
         sold_reg = ""
         if clean_car_id == "__other__":
             norm_reg = "".join((other_reg or "").upper().split())
@@ -1392,7 +1413,7 @@ class DashboardService:
                 raise DashboardError("Selected yard car not found.")
             if yc.status not in ("available", "reserved"):
                 raise DashboardError("This car was already sold or is no longer available.")
-            if user.role not in ("admin", "boss", "sales_manager"):
+            if normalize_role(user.role) not in ("admin", "branch_manager"):
                 branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
                 if branches and yc.branch not in branches:
                     raise DashboardError("You can only sell yard cars from your own branch.")
@@ -1417,8 +1438,12 @@ class DashboardService:
         return self.repo.get_rating(self.cid, r.phone) or r
 
     def undo_sale(self, user: StaffUser, key: str, *, reason: str) -> Rating:
-        if user.role not in ("admin", "boss", "sales_manager"):
-            raise DashboardError("Only Boss or Sales Manager can undo a sale.")
+        if normalize_role(user.role) not in ("admin", "branch_manager"):
+            raise DashboardError("Only Admin or Branch Manager can undo a sale.")
+        if hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            raise DashboardError(
+                "Legacy undo_sale is disabled when canonical CRM is active; manage verified conversions through canonical audit workflows."
+            )
         clean_reason = (reason or "").strip()[:500]
         if not clean_reason:
             raise DashboardError("Please provide a reason to undo the sale.")
@@ -1458,13 +1483,13 @@ class DashboardService:
         yc = self.repo.get_yard_car(self.cid, (car_id or "").strip())
         if not yc:
             raise DashboardError("Selected yard car not found.")
-        if user.role not in ("admin", "boss", "sales_manager"):
+        if normalize_role(user.role) not in ("admin", "branch_manager"):
             branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
             if branches and yc.branch not in branches:
                 raise DashboardError("You can only reserve yard cars from your own branch.")
         until = now + timedelta(days=3)
         lead_key = r.lead_key or self.key(r.phone)
-        allow_override = user.role in ("admin", "boss", "sales_manager")
+        allow_override = normalize_role(user.role) in ("admin", "branch_manager")
         try:
             self.repo.reserve_yard_car(
                 self.cid,
@@ -1498,7 +1523,8 @@ class DashboardService:
         price: int,
         body_type: str = "",
     ) -> tuple[YardCar, int]:
-        if not self.can_manage_stock(user):
+        v2_on = hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema()
+        if not self.can_manage_stock(user, v2_active=v2_on):
             raise DashboardError("You do not have permission to add yard cars.")
         save_fn = getattr(self.repo, "save_yard_car", None)
         if not save_fn:
@@ -1534,7 +1560,8 @@ class DashboardService:
 
     def update_yard_car(self, user: StaffUser, car_id: str, *, price: int | None = None,
                         status: str = "") -> tuple[YardCar, int, bool]:
-        if not self.can_manage_stock(user):
+        v2_on = hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema()
+        if not self.can_manage_stock(user, v2_active=v2_on):
             raise DashboardError("You do not have permission to update yard cars.")
         get_fn = getattr(self.repo, "get_yard_car", None)
         save_fn = getattr(self.repo, "save_yard_car", None)
@@ -1543,6 +1570,9 @@ class DashboardService:
         car = get_fn(self.cid, car_id)
         if not car:
             raise DashboardError("Car not found.")
+        claim_fn = getattr(self.repo, "list_claimed_sold_vehicle_ids", None)
+        if claim_fn is not None and car.car_id in claim_fn(self.cid):
+            raise DashboardError("This vehicle is protected by an active canonical sale claim and cannot be modified.")
         old_status = (car.status or "").strip().lower()
         price_dropped = False
         if price is not None and price > 0 and price != car.price:
@@ -1554,6 +1584,18 @@ class DashboardService:
         became_available = old_status != "available" and car.status == "available"
         car.updated_at = self.clock.now()
         save_fn(car)
+        if hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema() and hasattr(self.repo, "_record_audit"):
+            self.repo._record_audit(
+                self.cid,
+                actor_username=user.username,
+                actor_employee_id=getattr(user, "employee_id", "") or "",
+                action="admin_inventory_correction",
+                entity_type="yard_car",
+                entity_id=car.car_id,
+                before_data={"status": old_status},
+                after_data={"status": car.status, "price": car.price},
+                created_at=car.updated_at.isoformat(),
+            )
         should_trigger = car.status == "available" and (price_dropped or became_available)
         matched = 0
         if should_trigger:
@@ -1562,7 +1604,7 @@ class DashboardService:
 
     @staticmethod
     def can_view_reports(user: StaffUser) -> bool:
-        return user.role in ("admin", "boss", "sales_manager", "marketing_manager")
+        return normalize_role(user.role) in ("admin", "marketing_manager")
 
     def record_export_audit(
         self, user: StaffUser, *, what: str, fmt: str, filters: str, row_count: int

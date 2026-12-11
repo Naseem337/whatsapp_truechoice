@@ -47,6 +47,9 @@ AUDIO_MIMES = frozenset({
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\d+)\s*\}\}")
 
 
+from app.dashboard.authz import AuthContext, AuthPolicy, normalize_role
+
+
 class WindowClosedError(DashboardError):
     """Raised when attempting a free-form send outside Meta's 24-hour customer service window."""
 
@@ -365,16 +368,124 @@ class InboxService:
         search: str = "",
         limit: int = 80,
         offset: int = 0,
+        number_id: str | None = None,
     ) -> dict[str, Any]:
-        """Return filtered/searched conversations ordered by recent activity.
-
-        Note: Uses SQL LIMIT/OFFSET; the current UI only fetches page 1 (offset=0, limit=80).
-        Direct API callers passing offset>0 may observe row shifts if a new message arrives
-        between page requests.
-        """
+        """Return filtered/searched conversations ordered by recent activity."""
         now = self.clock.now()
         filter_name = filter_name if filter_name in INBOX_FILTERS else "all"
+        empty_counts = {"all": 0, "unread": 0, "read": 0, "ai_active": 0, "ai_paused": 0, "handoff": 0}
+        if normalize_role(user.role) not in ("admin", "marketing_manager"):
+            return {
+                "conversations": [],
+                "total": 0,
+                "counts": empty_counts,
+                "total_unread_messages": 0,
+                "filter": filter_name,
+                "search": search,
+            }
+        ctx = self._auth_context(user)
+        if ctx.role == "marketing_manager":
+            if number_id and number_id not in ctx.assigned_number_ids:
+                raise PermissionDeniedError("You are not authorized to access this WhatsApp account.")
+            if not ctx.assigned_number_ids:
+                return {
+                    "conversations": [],
+                    "total": 0,
+                    "counts": empty_counts,
+                    "total_unread_messages": 0,
+                    "filter": filter_name,
+                    "search": search,
+                    "account_unassigned": True,
+                }
+
         cutoff = now - timedelta(hours=self.config.business_rules.bot.auto_resume_hours)
+        if hasattr(self.repo, "list_inbox_conversations_v2") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            v2_rows, total_filtered, counts = self.repo.list_inbox_conversations_v2(
+                ctx,
+                self.cid,
+                filter_name=filter_name,
+                search=search,
+                number_id=number_id or "",
+                limit=limit,
+                offset=offset,
+                auto_resume_cutoff=cutoff,
+                manual_reasons=MANUAL_PAUSE_REASONS,
+            )
+            self._cache_phones([r["phone"] for r in v2_rows])
+            v2_items: list[dict[str, Any]] = []
+            total_unread_v2 = 0
+            for r in v2_rows:
+                phone = r["phone"]
+                cust: Customer | None = r["customer"]
+                unread = r["unread_count"]
+                total_unread_v2 += unread
+                last_msg: Message | None = r["last_message"]
+                profile_hint = (last_msg.meta or {}).get("profile_name") if last_msg else None
+                display_name = (
+                    (cust.name if cust and cust.name else None)
+                    or profile_hint
+                    or format_phone_display(phone)
+                )
+                last_at = (
+                    (last_msg.ts if last_msg else None)
+                    or (cust.last_inbound_at if cust else None)
+                    or (cust.last_outbound_at if cust else None)
+                    or (cust.created_at if cust else None)
+                )
+                preview = ""
+                msg_origin = None
+                msg_status = None
+                msg_media_type = None
+                if last_msg is not None:
+                    msg_origin = last_msg.origin
+                    msg_status = last_msg.status
+                    msg_media_type = (last_msg.meta or {}).get("media_type") or (
+                        "audio" if last_msg.source == "voice" else ("image" if (last_msg.meta or {}).get("photo") else None)
+                    )
+                    clean_text = " ".join((last_msg.text or "").split())[:95]
+                    preview = f"{self._short_origin_prefix(last_msg)}{clean_text}"
+                initials_src = display_name if not display_name.startswith("+") else "WA"
+                words = [w for w in initials_src.replace(".", " ").split() if w[:1].isalpha()]
+                initials = ("".join(w[0] for w in words[:2]) or "WA").upper()
+                hue = sum(ord(c) * (i + 1) for i, c in enumerate(display_name)) % 360
+                qual = (
+                    self.repo.get_conversation_qualification_for_user(ctx, self.cid, r["number_id"], phone)
+                    if hasattr(self.repo, "get_conversation_qualification_for_user")
+                    else None
+                )
+                v2_items.append({
+                    "key": self.key(phone),
+                    "conversation_id": r["conversation_id"],
+                    "number_id": r["number_id"],
+                    "phone": phone,
+                    "phone_display": format_phone_display(phone),
+                    "name": display_name,
+                    "initials": initials,
+                    "hue": hue,
+                    "preview": preview,
+                    "last_at": last_at.isoformat() if last_at else None,
+                    "last_at_label": self._smart_time(last_at, now),
+                    "unread_count": unread,
+                    "window_open": in_service_window(cust, now),
+                    "ai_state": "handoff" if r["handoff"] else ("ai_paused" if r["bot_paused"] else "ai_active"),
+                    "bot_paused": r["bot_paused"],
+                    "paused_reason": r["paused_reason"],
+                    "handoff": r["handoff"],
+                    "msg_origin": msg_origin,
+                    "msg_status": msg_status,
+                    "msg_media_type": msg_media_type,
+                    "temperature": qual["temperature"] if qual else None,
+                    "qualification_reason": qual["reason"] if qual else None,
+                })
+            return {
+                "conversations": v2_items,
+                "total": total_filtered,
+                "counts": counts,
+                "total_unread_messages": total_unread_v2,
+                "filter": filter_name,
+                "search": search,
+            }
+
         counts = self.repo.inbox_filter_counts(
             self.cid, auto_resume_cutoff=cutoff, manual_reasons=MANUAL_PAUSE_REASONS,
         )
@@ -387,8 +498,30 @@ class InboxService:
             auto_resume_cutoff=cutoff,
             manual_reasons=MANUAL_PAUSE_REASONS,
         )
-        if user.role in ("sales_executive", "branch_manager"):
-            matched_rows = [r for r in matched_rows if self._can_access_phone(user, r["phone"])]
+        if ctx.role == "marketing_manager":
+            matched_rows = [
+                r for r in matched_rows
+                if r.get("customer") and AuthPolicy.can_access_whatsapp_inbox(ctx, self.cid, r["customer"].number_id)
+            ]
+            # Filter out any restricted historical last_message snippets/previews
+            for r in matched_rows:
+                lm = r.get("last_message")
+                if lm is not None and not self._filter_messages_for_user(user, [lm]):
+                    r["last_message"] = None
+            total_filtered = len(matched_rows)
+            counts = {
+                "all": total_filtered,
+                "unread": sum(1 for r in matched_rows if r.get("unread_count", 0) > 0),
+                "read": sum(1 for r in matched_rows if r.get("unread_count", 0) == 0),
+                "ai_active": sum(1 for r in matched_rows if self._ai_state(r.get("customer"), now)[0] == "ai_active"),
+                "ai_paused": sum(1 for r in matched_rows if self._ai_state(r.get("customer"), now)[0] == "ai_paused"),
+                "handoff": sum(1 for r in matched_rows if self._ai_state(r.get("customer"), now)[0] == "handoff"),
+            }
+        elif number_id:
+            matched_rows = [
+                r for r in matched_rows
+                if r.get("customer") and r["customer"].number_id == number_id
+            ]
             total_filtered = len(matched_rows)
         self._cache_phones([r["phone"] for r in matched_rows])
 
@@ -428,7 +561,7 @@ class InboxService:
                 )
                 clean_text = " ".join((last_msg.text or "").split())[:95]
                 preview = f"{self._short_origin_prefix(last_msg)}{clean_text}"
-            elif r["rating_reason"]:
+            elif r["rating_reason"] and ctx.role != "marketing_manager":
                 preview = r["rating_reason"]
 
             initials_src = display_name if not display_name.startswith("+") else "WA"
@@ -475,17 +608,58 @@ class InboxService:
 
     # ------------------------------------------------------------------ messages & header
 
+    def _auth_context(self, user: StaffUser) -> AuthContext:
+        assigned_nums: list[str] = []
+        if hasattr(self.repo, "get_assigned_number_ids"):
+            assigned_nums = self.repo.get_assigned_number_ids(
+                self.cid,
+                username=user.username,
+                employee_id=getattr(user, "employee_id", "") or "",
+            )
+        return AuthPolicy.context_from_user(user, assigned_number_ids=assigned_nums)
+
+    def _filter_messages_for_user(self, user: StaffUser, msgs: list[Message]) -> list[Message]:
+        ctx = self._auth_context(user)
+        if ctx.role == "admin":
+            return msgs
+        if ctx.role != "marketing_manager":
+            return []
+        periods = (
+            self.repo.list_whatsapp_assignment_periods(self.cid)
+            if hasattr(self.repo, "list_whatsapp_assignment_periods")
+            else []
+        )
+        handovers = (
+            self.repo.list_historical_handovers(self.cid, active_only=True)
+            if hasattr(self.repo, "list_historical_handovers")
+            else []
+        )
+        out: list[Message] = []
+        for m in msgs:
+            row = {
+                "client_id": m.client_id,
+                "phone": m.phone,
+                "conversation_id": getattr(m, "conversation_id", ""),
+                "number_id": m.number_id or (m.meta or {}).get("number_id", ""),
+                "ts": m.ts.isoformat() if hasattr(m.ts, "isoformat") else str(m.ts),
+                "number_attribution_status": getattr(m, "number_attribution_status", "resolved"),
+                "meta": m.meta,
+            }
+            if AuthPolicy.can_access_message(ctx, self.cid, row, assignment_periods=periods, handovers=handovers):
+                out.append(m)
+        return out
+
     def _can_access_phone(self, user: StaffUser, phone: str) -> bool:
-        if user.role == "sales_executive":
-            r = self.repo.get_rating(self.cid, phone)
-            return bool(r and r.assigned_to == user.username)
-        if user.role == "branch_manager":
-            r = self.repo.get_rating(self.cid, phone)
-            if r is None or not r.showroom:
-                return True
-            branches = set(user.assigned_branches) | ({user.showroom} if user.showroom else set())
-            return r.showroom in branches or r.assigned_to == user.username
-        return True
+        ctx = self._auth_context(user)
+        if not ctx.is_valid:
+            return False
+        if ctx.role == "admin":
+            return True
+        if ctx.role != "marketing_manager":
+            return False
+        cust = self.repo.get_customer(self.cid, phone)
+        nid = cust.number_id if cust else None
+        return AuthPolicy.can_access_whatsapp_inbox(ctx, self.cid, nid)
 
     def _require_phone(self, key: str, user: StaffUser | None = None) -> str:
         phone = self.resolve_phone(key)
@@ -496,16 +670,21 @@ class InboxService:
         return phone
 
     def _pause_ai_on_reply(self, phone: str, cust: Customer | None, now: datetime) -> None:
+        if cust and cust.number_id and hasattr(self.repo, "set_conversation_paused_v2") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            conv = self.repo.get_or_create_conversation(self.cid, cust.number_id, phone, now)
+            if not conv.get("bot_paused") or conv.get("paused_reason") == "dashboard_reply":
+                self.repo.set_conversation_paused_v2(self.cid, cust.number_id, phone, True, at=now, reason="dashboard_reply")
+            return
         if cust is None or not cust.bot_paused or cust.paused_reason == "dashboard_reply":
             self.repo.set_bot_paused(self.cid, phone, True, at=now, reason="dashboard_reply")
 
-    def _handoff_and_staff_details(self, phone: str) -> dict[str, str | None]:
-        """Extract latest handoff summary, staff notification status, and latest staff sender from real records."""
+    def _handoff_and_staff_details(self, phone: str, user: StaffUser | None = None) -> dict[str, str | None]:
+        """Extract latest handoff summary, staff notification status, and latest staff sender from authorized records."""
         handoffs = self.repo.list_activity(self.cid, phone, limit=1, kind="handoff")
 
         handoff_summary: str | None = None
         staff_notify: str | None = None
-        if handoffs:
+        if handoffs and (user is None or normalize_role(user.role) == "admin"):
             act = handoffs[0]
             m = re.search(r"\[([^\]]+)\]\s*$", act.text)
             if m:
@@ -515,10 +694,21 @@ class InboxService:
                 handoff_summary = s.group(1).strip()
 
         if not handoff_summary:
-            handoff_summary = self.repo.latest_handoff_summary_message(self.cid, phone)
+            if user is not None and normalize_role(user.role) == "marketing_manager":
+                auth_msgs = self._filter_messages_for_user(user, self.repo.list_messages(self.cid, phone, limit=50))
+                for am in reversed(auth_msgs):
+                    hs = (am.meta or {}).get("handoff_summary")
+                    if hs:
+                        handoff_summary = str(hs)
+                        break
+            else:
+                handoff_summary = self.repo.latest_handoff_summary_message(self.cid, phone)
 
         latest_staff_sender: str | None = None
         latest_staff_msg = self.repo.latest_staff_outbound_message(self.cid, phone)
+        if latest_staff_msg is not None and user is not None and normalize_role(user.role) == "marketing_manager":
+            if not self._filter_messages_for_user(user, [latest_staff_msg]):
+                latest_staff_msg = None
         if latest_staff_msg is not None:
             if latest_staff_msg.source == "whatsapp_business_app":
                 latest_staff_sender = "WhatsApp Business App"
@@ -555,8 +745,16 @@ class InboxService:
         initials = ("".join(w[0] for w in words[:2]) or "WA").upper()
         hue = sum(ord(c) * (i + 1) for i, c in enumerate(display_name)) % 360
 
-        ai_state, paused, paused_reason, resume_at = self._ai_state(cust, now)
-        extra = self._handoff_and_staff_details(phone)
+        eff_cust = cust
+        if cust and cust.number_id and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            conv = self.repo.get_or_create_conversation(self.cid, cust.number_id, phone, now)
+            if conv.get("bot_paused"):
+                from dataclasses import replace as _dc_replace
+                p_at_raw = conv.get("paused_at")
+                p_at = datetime.fromisoformat(str(p_at_raw)) if isinstance(p_at_raw, str) and p_at_raw else cust.paused_at
+                eff_cust = _dc_replace(cust, bot_paused=True, paused_at=p_at, paused_reason=conv.get("paused_reason"))
+        ai_state, paused, paused_reason, resume_at = self._ai_state(eff_cust, now)
+        extra = self._handoff_and_staff_details(phone, user=user)
         return {
             "key": self.key(phone),
             "phone": phone,
@@ -596,6 +794,7 @@ class InboxService:
         msgs, has_more = self.repo.list_messages_page(
             self.cid, phone, limit=limit, before_seq=before_seq, after_seq=after_seq,
         )
+        msgs = self._filter_messages_for_user(user, msgs)
         serialized = [self._serialize_message(m, now) for m in msgs]
         return {
             "conversation": self.conversation_header(user, phone),
@@ -607,6 +806,21 @@ class InboxService:
 
     # ------------------------------------------------------------------ sending messages, templates & media
 
+    def _resolve_send_number_id(self, ctx: AuthContext, cust: Customer | None, selected_number_id: str | None = None) -> str:
+        if selected_number_id:
+            if not AuthPolicy.can_send_whatsapp(ctx, self.cid, selected_number_id):
+                raise PermissionDeniedError("You are not authorized to send messages on this WhatsApp number.")
+            return selected_number_id
+        number_id = cust.number_id if cust else None
+        if not number_id:
+            # Never guess a default number in multi-number environments; only allow single-number legacy fallback for Admin.
+            configured_nids = self.runtime.config.whatsapp.number_ids()
+            if ctx.role == "admin" and len(configured_nids) <= 1:
+                number_id = self.runtime.config.whatsapp.phone_number_id
+        if not AuthPolicy.can_send_whatsapp(ctx, self.cid, number_id):
+            raise PermissionDeniedError("You are not authorized to send messages on this WhatsApp number.")
+        return str(number_id)
+
     def send_message(
         self,
         user: StaffUser,
@@ -614,6 +828,7 @@ class InboxService:
         text: str,
         *,
         client_msg_id: str = "",
+        number_id: str | None = None,
     ) -> dict[str, Any]:
         if not (user.has_section("whatsapp") or user.has_section("inbox")) or not user.has_capability("whatsapp_reply"):
             raise PermissionDeniedError("You do not have permission to send WhatsApp replies.")
@@ -637,10 +852,11 @@ class InboxService:
         source = "dashboard_admin" if user.is_admin else "dashboard_salesman"
         self.runtime.router.note_human_outbound(phone, now)
         self._pause_ai_on_reply(phone, cust, now)
-        number_id = cust.number_id if cust else None
+        ctx = self._auth_context(user)
+        eff_nid = self._resolve_send_number_id(ctx, cust, number_id)
 
         try:
-            with self.runtime.whatsapp.use(number_id):
+            with self.runtime.whatsapp.use(eff_nid):
                 wamid = self.runtime.whatsapp.send_text(phone, body)
         except WhatsAppError as exc:
             if exc.code == 131047:
@@ -663,13 +879,13 @@ class InboxService:
             "department": user.department,
             "section": "whatsapp",
         }
-        if number_id:
-            out_meta["number_id"] = number_id
+        if eff_nid:
+            out_meta["number_id"] = eff_nid
         msg = Message(
             client_id=self.cid, phone=phone, direction="out", text=body, ts=now,
             source=source,  # type: ignore[arg-type]
             id=wamid, wa_id=wamid, status="sent", sender=user.username,
-            meta=out_meta,
+            meta=out_meta, number_id=eff_nid,
         )
         self.repo.add_message(msg)
         self.repo.add_activity(LeadActivity(
@@ -747,7 +963,8 @@ class InboxService:
                 raise DashboardError("This template message was already submitted.")
 
         cust = self.repo.get_customer(self.cid, phone)
-        number_id = cust.number_id if cust else None
+        ctx = self._auth_context(user)
+        eff_nid = self._resolve_send_number_id(ctx, cust, None)
         self.runtime.router.note_human_outbound(phone, now)
         self._pause_ai_on_reply(phone, cust, now)
 
@@ -764,7 +981,7 @@ class InboxService:
             meta["header_image_id"] = header_image_id
 
         try:
-            with self.runtime.whatsapp.use(number_id):
+            with self.runtime.whatsapp.use(eff_nid):
                 wamid = self.runtime.whatsapp.send_template(
                     phone, template_name, language, cleaned_params, header_image_id=header_image_id,
                 )
@@ -777,9 +994,12 @@ class InboxService:
             self.repo.add_message(failed)
             raise DashboardError(f"Could not send template: {exc}") from exc
 
+        if eff_nid:
+            meta["number_id"] = eff_nid
         msg = Message(
             client_id=self.cid, phone=phone, direction="out", text=rendered, ts=now,
-            source="template", id=wamid, wa_id=wamid, status="sent", sender=user.username, meta=meta,
+            source="template", id=wamid, wa_id=wamid, status="sent", sender=user.username,
+            meta=meta, number_id=eff_nid,
         )
         self.repo.add_message(msg)
         self.repo.add_activity(LeadActivity(
@@ -811,7 +1031,8 @@ class InboxService:
         caption = caption.strip()[:1024]
         filename = (filename or "attachment").strip()[:240]
         ffmpeg = self.runtime._ffmpeg or find_ffmpeg()
-        number_id = cust.number_id if cust else None
+        ctx = self._auth_context(user)
+        eff_nid = self._resolve_send_number_id(ctx, cust, None)
         source = "dashboard_admin" if user.is_admin else "dashboard_salesman"
 
         upload_bytes = data
@@ -873,7 +1094,7 @@ class InboxService:
         self.runtime.router.note_human_outbound(phone, now)
         self._pause_ai_on_reply(phone, cust, now)
         try:
-            with self.runtime.whatsapp.use(number_id):
+            with self.runtime.whatsapp.use(eff_nid):
                 media_id = self.runtime.whatsapp.upload_media(upload_bytes, upload_mime, filename)
                 if media_kind == "image":
                     wamid = self.runtime.whatsapp.send_image(phone, media_id, caption)
@@ -906,11 +1127,14 @@ class InboxService:
             meta["voice"] = True
         if duration_s is not None:
             meta["duration_s"] = round(duration_s, 1)
+        if eff_nid:
+            meta["number_id"] = eff_nid
 
         msg = Message(
             client_id=self.cid, phone=phone, direction="out", text=display_text, ts=now,
             source=source,  # type: ignore[arg-type]
-            id=wamid, wa_id=wamid, status="sent", sender=user.username, meta=meta,
+            id=wamid, wa_id=wamid, status="sent", sender=user.username,
+            meta=meta, number_id=eff_nid,
         )
         self.repo.add_message(msg)
         self.repo.add_activity(LeadActivity(
@@ -929,12 +1153,13 @@ class InboxService:
 
         now = self.clock.now()
         cust = self.repo.get_customer(self.cid, phone)
-        number_id = cust.number_id if cust else None
+        ctx = self._auth_context(user)
+        eff_nid = self._resolve_send_number_id(ctx, cust, (msg.meta or {}).get("number_id") or getattr(msg, "number_id", None))
         meta = msg.meta or {}
         self.runtime.router.note_human_outbound(phone, now)
 
         try:
-            with self.runtime.whatsapp.use(number_id):
+            with self.runtime.whatsapp.use(eff_nid):
                 if msg.source == "template" or meta.get("retry_kind") == "template":
                     wamid = self.runtime.whatsapp.send_template(
                         phone,
@@ -954,11 +1179,12 @@ class InboxService:
         updated = self.repo.update_message_delivery(self.cid, msg.id, status="sent", wa_id=wamid, error=None)
         return self._serialize_message(updated or msg, now)
 
-    def fetch_media(self, media_id: str, *, by_message_id: bool = False) -> tuple[bytes, str, str]:
-        """Download media bytes safely scoped to this tenant."""
+    def fetch_media(self, media_id: str, *, by_message_id: bool = False, user: StaffUser | None = None) -> tuple[bytes, str, str]:
+        """Download media bytes safely scoped to this tenant and authorized inbox/period."""
         now = self.clock.now()
         number_id: str | None = None
         filename = ""
+        msg: Message | None = None
         if by_message_id:
             msg = self.repo.get_message(self.cid, media_id)
             if msg is None:
@@ -968,7 +1194,7 @@ class InboxService:
                 raise DashboardError("Voice media has expired.")
             media_id = cached
             cust = self.repo.get_customer(self.cid, msg.phone)
-            number_id = cust.number_id if cust else None
+            number_id = (msg.meta or {}).get("number_id") or (cust.number_id if cust else None)
             filename = "voice.ogg"
         else:
             msg = self.repo.find_message_by_media(self.cid, media_id)
@@ -980,13 +1206,35 @@ class InboxService:
                 cust = self.repo.get_customer(self.cid, msg.phone)
                 number_id = cust.number_id if cust else None
 
+        eff_nid = number_id or self.runtime.config.whatsapp.phone_number_id
+        if user is not None:
+            ctx = self._auth_context(user)
+            if ctx.role not in ("admin", "marketing_manager"):
+                raise PermissionDeniedError("You are not authorized to access WhatsApp media.")
+            if ctx.role == "marketing_manager":
+                periods = (
+                    self.repo.list_whatsapp_assignment_periods(self.cid)
+                    if hasattr(self.repo, "list_whatsapp_assignment_periods")
+                    else []
+                )
+                row = {
+                    "client_id": msg.client_id,
+                    "number_id": number_id or "",
+                    "ts": msg.ts.isoformat() if hasattr(msg.ts, "isoformat") else str(msg.ts),
+                    "number_attribution_status": getattr(msg, "number_attribution_status", "resolved"),
+                    "meta": msg.meta,
+                }
+                if not AuthPolicy.can_access_message(ctx, self.cid, row, assignment_periods=periods):
+                    raise PermissionDeniedError("You are not authorized to access this WhatsApp attachment.")
+            eff_nid = number_id or (self.runtime.config.whatsapp.phone_number_id if ctx.role == "admin" else None)
+
         local = self._read_local_media(media_id)
         if local is not None:
             data, mime, cached_name = local
             return data, mime, (filename or cached_name)
 
         try:
-            with self.runtime.whatsapp.use(number_id):
+            with self.runtime.whatsapp.use(eff_nid):
                 data, mime = self.runtime.whatsapp.download_media(media_id, max_bytes=MAX_DOCUMENT_BYTES)
         except WhatsAppError as exc:
             raise DashboardError(f"Media unavailable from WhatsApp: {exc}") from exc
@@ -1001,18 +1249,39 @@ class InboxService:
         phone = self._require_phone(key, user)
         now = self.clock.now()
         cust = self.repo.get_or_create_customer(self.cid, phone, now)
-        if cust.bot_paused != paused:
+        v2_conv = (
+            self.repo.get_or_create_conversation(self.cid, cust.number_id, phone, now)
+            if (cust.number_id and hasattr(self.repo, "set_conversation_paused_v2") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema())
+            else None
+        )
+        currently_paused = bool(v2_conv.get("bot_paused")) if v2_conv is not None else cust.bot_paused
+        if currently_paused != paused:
             reason = "dashboard" if paused else "dashboard_resume"
-            self.repo.set_bot_paused(self.cid, phone, paused, at=now, reason=reason)
+            if v2_conv is not None and cust.number_id:
+                self.repo.set_conversation_paused_v2(self.cid, cust.number_id, phone, paused, at=now, reason=reason)
+            else:
+                self.repo.set_bot_paused(self.cid, phone, paused, at=now, reason=reason)
             self.repo.add_activity(LeadActivity(
                 self.cid, phone, "ai", user.username, now,
                 f"AI {'paused' if paused else 'resumed'} by {user.name}",
             ))
         return self.conversation_header(user, phone)
 
-    def mark_read(self, user: StaffUser, key: str) -> dict[str, Any]:
+    def mark_read(self, user: StaffUser, key: str, *, number_id: str = "") -> dict[str, Any]:
         phone = self._require_phone(key, user)
-        cleared = self.repo.mark_conversation_read(self.cid, phone, self.clock.now())
+        now = self.clock.now()
+        cleared = self.repo.mark_conversation_read(self.cid, phone, now)
+        if hasattr(self.repo, "mark_conversation_read_v2") and hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema():
+            eff_num = (number_id or "").strip()
+            if not eff_num:
+                ctx = self._auth_context(user)
+                if ctx.role == "marketing_manager" and len(ctx.assigned_number_ids) == 1:
+                    eff_num = next(iter(ctx.assigned_number_ids))
+                else:
+                    cust = self.repo.get_customer(self.cid, phone)
+                    eff_num = (cust.number_id if cust else "") or ""
+            if eff_num:
+                self.repo.mark_conversation_read_v2(self.cid, eff_num, phone, now)
         return {"key": key, "cleared": cleared, "unread_count": 0}
 
     # ------------------------------------------------------------------ right panel: profile, notes, activity

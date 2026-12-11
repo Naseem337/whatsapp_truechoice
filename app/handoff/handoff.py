@@ -38,18 +38,22 @@ class HandoffService:
         self.whatsapp = whatsapp
         self.clock = clock
 
-    def handle(self, customer: Customer, request: HandoffRequest, profile_name: str | None = None) -> bool:
-        """Pause (unless system/staff) and notify staff. Returns True if the chat was paused."""
+    def handle(self, customer: Customer, request: HandoffRequest, profile_name: str | None = None,
+               *, number_id: str = "") -> bool:
+        """Pause (unless system/staff) and notify authorized recipients. Returns True if the chat was paused."""
         now, cid = self.clock.now(), self.config.client_id
         system = request.reason in SYSTEM_REASONS
         pause = not system and not self.config.is_staff(customer.phone)
         if pause:
-            self.repo.set_bot_paused(cid, customer.phone, True, at=now, reason=request.reason)
+            if number_id and hasattr(self.repo, "set_conversation_paused_v2") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+                self.repo.set_conversation_paused_v2(cid, number_id, customer.phone, True, at=now, reason=request.reason)
+            else:
+                self.repo.set_bot_paused(cid, customer.phone, True, at=now, reason=request.reason)
         notify_status = "throttled (already notified today)"
         # An outage would otherwise alert staff on every message: one notice per customer per day.
         if not system or self.repo.increment_counter(cid, f"system_notice:{request.reason}:{customer.phone}",
                                                      ist_today(self.clock).isoformat(), cap=1):
-            notify_status = self.notify_staff(customer, request, profile_name, paused=pause)
+            notify_status = self.notify_staff(customer, request, profile_name, paused=pause, number_id=number_id)
         summary_part = f" — {request.summary}" if request.summary else ""
         self.repo.add_activity(LeadActivity(
             cid, customer.phone, "handoff", "bot", now,
@@ -59,10 +63,27 @@ class HandoffService:
         return pause
 
     def notify_staff(self, customer: Customer, request: HandoffRequest, profile_name: str | None,
-                     *, paused: bool) -> str:
-        if not self.config.staff_numbers:
-            return "no staff numbers configured"
-        now = self.clock.now()
+                     *, paused: bool, number_id: str = "") -> str:
+        cid, now = self.config.client_id, self.clock.now()
+        recipient_phones: list[str] = []
+        if hasattr(self.repo, "resolve_and_record_handoff") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            routing = self.repo.resolve_and_record_handoff(
+                client_id=cid,
+                number_id=number_id,
+                phone=customer.phone,
+                reason=request.reason,
+                summary=request.summary,
+                now=now,
+            )
+            status = routing.get("routing_status", "")
+            recipient_phones = [str(r["phone"]) for r in routing.get("recipients", []) if r.get("phone")]
+            if not recipient_phones:
+                return f"handoff queued ({status or 'admin_review'})"
+        else:
+            if not self.config.staff_numbers:
+                return "no staff numbers configured"
+            recipient_phones = list(self.config.staff_numbers)
+
         who = customer.name or profile_name or "customer"
         lines = [f"🔔 {who} ({customer.phone}) needs the team.",
                  f"Reason: {request.reason}"]
@@ -75,8 +96,8 @@ class HandoffService:
         sent_ok = 0
         failed = 0
         skipped_window = 0
-        for staff in self.config.staff_numbers:
-            staff_record = self.repo.get_customer(self.config.client_id, staff)
+        for staff in recipient_phones:
+            staff_record = self.repo.get_customer(cid, staff)
             try:
                 if in_service_window(staff_record, now):
                     self.whatsapp.send_text(staff, text)
@@ -94,7 +115,7 @@ class HandoffService:
                 failed += 1
                 log.error("Staff notification to %s failed (template needed until approved): %s",
                           mask_phone(staff), exc)
-        total = len(self.config.staff_numbers)
+        total = len(recipient_phones)
         if sent_ok == total:
             return f"staff notified ({sent_ok}/{total})"
         if sent_ok > 0:
@@ -105,11 +126,22 @@ class HandoffService:
             return "staff outside 24h window"
         return "not sent"
 
-    def resume_if_due(self, customer: Customer, now: datetime) -> bool:
+    def resume_if_due(self, customer: Customer, now: datetime, *, number_id: str = "") -> bool:
         """Auto-resume a paused chat after `bot.auto_resume_hours`. Returns True if resumed."""
         hours = self.config.business_rules.bot.auto_resume_hours
+        cid = self.config.client_id
+        if number_id and hasattr(self.repo, "get_or_create_conversation") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            conv = self.repo.get_or_create_conversation(cid, number_id, customer.phone, now)
+            paused = bool(conv.get("bot_paused"))
+            paused_at_raw = conv.get("paused_at")
+            if paused and paused_at_raw:
+                paused_at = datetime.fromisoformat(str(paused_at_raw)) if isinstance(paused_at_raw, str) else paused_at_raw
+                if now - paused_at >= timedelta(hours=hours):
+                    self.repo.set_conversation_paused_v2(cid, number_id, customer.phone, False, at=now, reason="auto_resume")
+                    return True
+            return False
         if customer.bot_paused and customer.paused_at and now - customer.paused_at >= timedelta(hours=hours):
-            self.repo.set_bot_paused(self.config.client_id, customer.phone, False, at=now, reason="auto_resume")
+            self.repo.set_bot_paused(cid, customer.phone, False, at=now, reason="auto_resume")
             customer.bot_paused = False
             log.info("Auto-resumed bot for %s after %d h", mask_phone(customer.phone), hours)
             return True
@@ -117,5 +149,12 @@ class HandoffService:
 
     def auto_resume_all(self) -> int:
         """For a scheduled sweep (AWS, step 13): resume every chat paused for too long."""
-        now = self.clock.now()
-        return sum(self.resume_if_due(c, now) for c in self.repo.list_paused_customers(self.config.client_id))
+        now, cid = self.clock.now(), self.config.client_id
+        resumed = 0
+        if hasattr(self.repo, "list_paused_conversations_v2") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            for cv in self.repo.list_paused_conversations_v2(cid):
+                cust = self.repo.get_customer(cid, cv["phone"])
+                if cust and self.resume_if_due(cust, now, number_id=cv["number_id"]):
+                    resumed += 1
+        resumed += sum(self.resume_if_due(c, now) for c in self.repo.list_paused_customers(cid))
+        return resumed

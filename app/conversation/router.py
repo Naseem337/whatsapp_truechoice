@@ -100,11 +100,11 @@ class CustomerCoordinator:
 
     def __init__(self) -> None:
         self._guard = Lock()
-        self._locks: dict[tuple[str, str], RLock] = {}
-        self._human_activity: dict[tuple[str, str], tuple[datetime, float]] = {}
+        self._locks: dict[tuple[str, str, str], RLock] = {}
+        self._human_activity: dict[tuple[str, str, str], tuple[datetime, float]] = {}
 
-    def lock_for(self, client_id: str, phone: str) -> RLock:
-        key = (client_id, phone)
+    def lock_for(self, client_id: str, phone: str, number_id: str = "") -> RLock:
+        key = (client_id, number_id or "", phone)
         with self._guard:
             lock = self._locks.get(key)
             if lock is None:
@@ -112,8 +112,8 @@ class CustomerCoordinator:
                 self._locks[key] = lock
             return lock
 
-    def note_human_outbound(self, client_id: str, phone: str, ts: datetime) -> None:
-        key = (client_id, phone)
+    def note_human_outbound(self, client_id: str, phone: str, ts: datetime, *, number_id: str = "") -> None:
+        key = (client_id, number_id or "", phone)
         now_mono = time.monotonic()
         with self._guard:
             prev = self._human_activity.get(key)
@@ -121,8 +121,9 @@ class CustomerCoordinator:
             self._human_activity[key] = (best_ts, now_mono)
 
     def human_replied_since(self, repo: Repository, client_id: str, phone: str,
-                            inbound_ts: datetime, started_mono: float | None = None) -> bool:
-        key = (client_id, phone)
+                            inbound_ts: datetime, started_mono: float | None = None,
+                            *, number_id: str = "") -> bool:
+        key = (client_id, number_id or "", phone)
         with self._guard:
             mem = self._human_activity.get(key)
         if mem is not None:
@@ -130,7 +131,10 @@ class CustomerCoordinator:
                 return True
             if started_mono is not None and mem[1] >= started_mono:
                 return True
-        db_ts = repo.latest_human_outbound_at(client_id, phone)
+        if number_id and hasattr(repo, "latest_human_outbound_at_for_number"):
+            db_ts = repo.latest_human_outbound_at_for_number(client_id, phone, number_id)
+        else:
+            db_ts = repo.latest_human_outbound_at(client_id, phone)
         return bool(db_ts is not None and db_ts >= inbound_ts)
 
 
@@ -156,12 +160,12 @@ class MessageRouter:
         self._photos = photos  # returns None without ffmpeg
         self.coordinator = coordinator or CustomerCoordinator()
 
-    def note_human_outbound(self, phone: str, ts: datetime) -> None:
-        self.coordinator.note_human_outbound(self.config.client_id, phone, ts)
+    def note_human_outbound(self, phone: str, ts: datetime, *, number_id: str = "") -> None:
+        self.coordinator.note_human_outbound(self.config.client_id, phone, ts, number_id=number_id)
 
     def handle(self, msg: InboundMessage) -> Outcome:
         cid, phone = self.config.client_id, msg.phone
-        with self.coordinator.lock_for(cid, phone):
+        with self.coordinator.lock_for(cid, phone, msg.number_id or ""):
             return self._handle_locked(msg)
 
     def _handle_locked(self, msg: InboundMessage) -> Outcome:
@@ -181,11 +185,21 @@ class MessageRouter:
                 return "staff_command" if self._send(phone, staff_reply, store=True, source="system") else "send_failed"
 
         customer = self.repo.get_or_create_customer(cid, phone, now)
+        conv_paused = False
+        conv_id = ""
+        if msg.number_id and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            conv = self.repo.get_or_create_conversation(cid, msg.number_id, phone, now)
+            conv_paused = bool(conv.get("bot_paused"))
+            conv_id = str(conv.get("conversation_id") or "")
         self._reopen_nurture_if_needed(cid, phone, now)
         in_meta = _inbound_meta(msg)
         body_fallback = msg.text or msg.caption or (msg.filename if msg.type == "document" and msg.filename else f"[{msg.type}]")
 
-        pending = self.repo.get_pending_action(cid, phone) if msg.is_text else None
+        pending = (
+            self.repo.get_pending_action(cid, phone, number_id=msg.number_id)
+            if (msg.is_text and msg.number_id)
+            else (self.repo.get_pending_action(cid, phone) if msg.is_text else None)
+        )
         if msg.is_text and (outcome := self._try_template_yes_intercept(
             customer, msg.text, msg.id, now, "customer", in_meta, msg.context_id
         )):
@@ -193,37 +207,68 @@ class MessageRouter:
         if msg.type in SILENT_TYPES or (msg.is_text and is_emoji_only(msg.text) and not pending):
             # A reaction, sticker or lone emoji needs no answer (user, 2026-10-21): keep a record, say nothing.
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
-                                          id=msg.id, wa_id=msg.id, meta=in_meta))
+                                          id=msg.id, wa_id=msg.id, meta=in_meta,
+                                          number_id=msg.number_id or "", conversation_id=conv_id))
             return "ignored"
         if msg.is_text and is_closer(msg.text) and not pending \
-                and not self._we_asked_something(cid, phone):
+                and not self._we_asked_something(cid, phone, number_id=msg.number_id):
             # "ok" / "thanks" after our answer just ends the chat (user, 2026-10-31): no bot-like reply.
             self.repo.add_message(Message(cid, phone, "in", msg.text, now, source="customer",
-                                          id=msg.id, wa_id=msg.id, meta=in_meta))
+                                          id=msg.id, wa_id=msg.id, meta=in_meta,
+                                          number_id=msg.number_id or "", conversation_id=conv_id))
             return "ignored"
         if msg.is_text and (outcome := self._keywords(customer, msg.text, msg.id, now, "customer", in_meta)):
             return outcome
-        if customer.bot_paused and not (self.handoff and self.handoff.resume_if_due(customer, now)):
+        is_paused = conv_paused if (msg.number_id and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema()) else customer.bot_paused
+        if is_paused and not (self.handoff and self.handoff.resume_if_due(customer, now, number_id=msg.number_id or "")):
             # A salesperson owns this chat; keep the message for the dashboard only.
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now,
                                           source="voice" if msg.type == "audio" else "customer",
-                                          id=msg.id, wa_id=msg.id, meta=in_meta))
+                                          id=msg.id, wa_id=msg.id, meta=in_meta,
+                                          number_id=msg.number_id or "", conversation_id=conv_id))
             return "paused"
 
         # Coexistence coordination: if a staff member already replied at/after this inbound message's timestamp
         # (e.g. out-of-order webhook delivery from WhatsApp Business App), store the customer message without double-replying.
-        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp):
+        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp, number_id=msg.number_id or ""):
             log.info("Skipping AI reply for %s (%s): human staff already replied", mask_phone(phone), msg.id)
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now,
                                           source="voice" if msg.type == "audio" else "customer",
-                                          id=msg.id, wa_id=msg.id, meta=in_meta))
+                                          id=msg.id, wa_id=msg.id, meta=in_meta,
+                                          number_id=msg.number_id or "", conversation_id=conv_id))
             return "staff_replied"
 
         text, source = msg.text, "text"
         if msg.type == "audio":
             self.whatsapp.mark_read(msg.id, typing=True)
             voice = self._voice_in()
+            import time as _time
+            t0_stt = _time.monotonic()
             result = voice.process(msg.media_id) if voice else None
+            stt_lat = int((_time.monotonic() - t0_stt) * 1000)
+            if voice is not None:
+                rec_fn = getattr(self.repo, "record_ai_usage_event", None)
+                if rec_fn is not None and hasattr(self.repo, "has_v11_schema") and self.repo.has_v11_schema():
+                    try:
+                        dur_s = getattr(result, "duration_s", None) if result else None
+                        stt_ok = bool(result and result.text is not None)
+                        rec_fn(
+                            client_id=cid,
+                            provider=getattr(voice.stt, "name", "stt"),
+                            model=getattr(voice.stt, "model", ""),
+                            request_type="stt",
+                            number_id=msg.number_id or "",
+                            conversation_id=f"{msg.number_id}:{phone}" if msg.number_id else "",
+                            request_id=msg.id,
+                            status="success" if stt_ok else "failed",
+                            error="" if stt_ok else f"voice stt {getattr(result, 'problem', 'failed')}",
+                            billable_units=int(round(dur_s)) if dur_s is not None else None,
+                            billable_unit_type="seconds",
+                            latency_ms=stt_lat,
+                            now=now,
+                        )
+                    except Exception:
+                        pass
             if result is None or result.text is None:
                 problem = result.problem if result else "failed"
                 log.info("Voice note from %s not used: %s %s", mask_phone(phone), problem,
@@ -253,7 +298,7 @@ class MessageRouter:
                                      inbound_meta=in_meta)
 
         # Check again right after LLM completion in case staff replied via Mobile App or Dashboard while AI was thinking
-        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp, started_mono=started_mono):
+        if self.coordinator.human_replied_since(self.repo, cid, phone, msg.timestamp, started_mono=started_mono, number_id=msg.number_id or ""):
             log.info("Suppressing in-flight AI reply for %s (%s): human staff replied during turn", mask_phone(phone), msg.id)
             if reply.message_id:
                 self.repo.apply_echo_mutation(cid, reply.message_id, action="revoke", at=self.clock.now())
@@ -261,7 +306,7 @@ class MessageRouter:
 
         if reply.handoff:
             if self.handoff:
-                self.handoff.handle(customer, reply.handoff, msg.profile_name)
+                self.handoff.handle(customer, reply.handoff, msg.profile_name, number_id=msg.number_id or "")
             else:
                 log.warning("Handoff requested for %s but no handoff service: %s", mask_phone(phone),
                             reply.handoff.reason)
@@ -273,9 +318,13 @@ class MessageRouter:
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
         return outcome
 
-    def _we_asked_something(self, cid: str, phone: str) -> bool:
+    def _we_asked_something(self, cid: str, phone: str, *, number_id: str | None = None) -> bool:
         """Did our last message end with a question? Then a short 'ok' is an answer, not a goodbye."""
-        last = self.repo.list_messages(cid, phone, limit=1)
+        last = (
+            self.repo.list_messages(cid, phone, limit=1, number_id=number_id)
+            if number_id
+            else self.repo.list_messages(cid, phone, limit=1)
+        )
         if not last or last[-1].direction != "out":
             return True  # no recent message from us to close: let the agent handle it
         return "?" in last[-1].text[-160:]
@@ -304,11 +353,18 @@ class MessageRouter:
 
         if " ".join(text.lower().split()).strip(" .!") in RESTART_WORDS:
             store_in()
-            self.repo.clear_pending_action(cid, phone)
+            nid = str((in_meta or {}).get("number_id") or "")
+            if nid:
+                self.repo.clear_pending_action(cid, phone, number_id=nid)
+            else:
+                self.repo.clear_pending_action(cid, phone)
             self.repo.set_bot_paused(cid, phone, False, at=now, reason="restart")
+            restart_meta: dict[str, Any] = {"restart": True}
+            if nid:
+                restart_meta["number_id"] = nid
             self.repo.add_message(Message(cid, phone, "out", "— conversation restarted —", now, source="system",
-                                          meta={"restart": True}))
-            self._send(phone, RESTART_REPLY.get(language, RESTART_REPLY["en"]), store=True, source="ai_agent")
+                                          meta=restart_meta, number_id=nid))
+            self._send(phone, RESTART_REPLY.get(language, RESTART_REPLY["en"]), store=True, source="ai_agent", number_id=nid)
             log.info("Conversation restarted by %s", mask_phone(phone))
             return "restarted"
         if is_opt_out(text, self.config.business_rules.opt_out_extra_phrases):
@@ -468,7 +524,7 @@ class MessageRouter:
             ))
 
     def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,
-              source: str = "ai_agent") -> bool:
+              source: str = "ai_agent", number_id: str = "") -> bool:
         cid = self.config.client_id
         try:
             wamid = self.whatsapp.send_text(phone, text)
@@ -478,11 +534,13 @@ class MessageRouter:
                 self.repo.update_message_delivery(cid, message_id, status="failed", error=str(exc))
             return False
         if store:  # agent replies are stored by the agent itself
+            meta = {"number_id": number_id} if number_id else {}
             self.repo.add_message(Message(
                 cid, phone, "out", text, self.clock.now(),
                 source=source,  # type: ignore[arg-type]
                 id=wamid, wa_id=wamid, status="sent",
                 sender="ai" if source == "ai_agent" else "system",
+                meta=meta, number_id=number_id,
             ))
         elif message_id:
             self.repo.update_message_delivery(cid, message_id, status="sent", wa_id=wamid)

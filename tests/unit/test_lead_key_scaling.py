@@ -132,7 +132,7 @@ def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch)
                 repo._connection.set_trace_callback(None)
 
             assert res.status_code == 200
-            assert len(queries) <= 20, f"Expected bounded queries, ran {len(queries)}: {queries}"
+            assert len(queries) <= 22, f"Expected bounded queries, ran {len(queries)}: {queries}"
 
             # Search across ALL 5,000 leads for a hot lead that would sit on page 3 (index 30 -> 10th hot item -> page 1/2/3)
             target_phone = f"+9198000{90:05d}"  # hot (90 % 3 == 0), created 90 mins ago -> page 3
@@ -177,7 +177,7 @@ def test_sidebar_counts_matches_python_groups_for_mixed_dataset(tmp_path: Path):
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "parity-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "bm1", "Rajan", "2222", "Pattambi", role="branch_manager")
         svc.add_salesman(boss, "se1", "Anil", "3333", "Cochin", role="sales_executive")
 

@@ -6,6 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import sqlite3
 from collections.abc import Callable
@@ -39,6 +40,7 @@ from app.storage.models import (
     new_id,
 )
 from app.storage.repository import NotFound
+from app.storage.sqlite_repo_v2 import SQLiteV2Mixin
 
 log = logging.getLogger(__name__)
 EventCallback = Callable[[str, str, dict[str, Any]], None]
@@ -319,7 +321,7 @@ def _read_dt(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value) if value is not None else None
 
 
-class SQLiteRepository:
+class SQLiteRepository(SQLiteV2Mixin):
     """Tenant-scoped SQLite storage with atomic alert, counter and dedupe writes."""
 
     def __init__(
@@ -331,6 +333,20 @@ class SQLiteRepository:
         lead_key_fn: Callable[[str], str] | None = None,
     ) -> None:
         self._database = str(database)
+        if (
+            os.environ.get("PYTEST_CURRENT_TEST")
+            and os.environ.get("ALLOW_DEFAULT_SQLITE_IN_TESTS") != "1"
+            and self._database != ":memory:"
+            and "mode=memory" not in self._database
+        ):
+            default_db = (Path(__file__).resolve().parents[2] / "data" / "app.sqlite3").resolve()
+            try:
+                if Path(self._database).resolve() == default_db:
+                    raise RuntimeError(
+                        "Refusing to open default data/app.sqlite3 inside pytest; use an isolated tmp_path database."
+                    )
+            except OSError:
+                pass
         self._lock = RLock()
         self._on_event: EventCallback | None = on_event
         if lead_key_fn is not None:
@@ -564,19 +580,26 @@ class SQLiteRepository:
             sender=row["sender"] if "sender" in keys else None,
             error=row["error"] if "error" in keys else None,
             seq=int(row["seq"]) if "seq" in keys and row["seq"] is not None else None,
+            number_id=row["number_id"] if "number_id" in keys and row["number_id"] else "",
+            conversation_id=row["conversation_id"] if "conversation_id" in keys and row["conversation_id"] else "",
+            number_attribution_status=row["number_attribution_status"] if "number_attribution_status" in keys and row["number_attribution_status"] else "resolved",
         )
 
     @staticmethod
     def _enquiry(row: sqlite3.Row) -> Enquiry:
+        keys = row.keys()
         return Enquiry(
             client_id=row["client_id"], phone=row["phone"], created_at=_read_dt(row["created_at"]),
             id=row["id"], name=row["name"], interest=row["interest"], budget=row["budget"],
             notes=row["notes"], status=row["status"], source=row["source"],
             updated_at=_read_dt(row["updated_at"]),
+            number_id=row["number_id"] if "number_id" in keys and row["number_id"] else "",
+            conversation_id=row["conversation_id"] if "conversation_id" in keys and row["conversation_id"] else "",
         )
 
     @staticmethod
     def _requirement(row: sqlite3.Row) -> Requirement:
+        keys = row.keys()
         return Requirement(
             client_id=row["client_id"], phone=row["phone"], created_at=_read_dt(row["created_at"]),
             expires_at=_read_dt(row["expires_at"]), id=row["id"], budget_max=row["budget_max"],
@@ -586,16 +609,21 @@ class SQLiteRepository:
             still_looking_sent_at=_read_dt(row["still_looking_sent_at"]),
             last_near_match_at=_read_dt(row["last_near_match_at"]),
             updated_at=_read_dt(row["updated_at"]),
+            number_id=row["number_id"] if "number_id" in keys and row["number_id"] else "",
+            conversation_id=row["conversation_id"] if "conversation_id" in keys and row["conversation_id"] else "",
         )
 
     @staticmethod
     def _alert(row: sqlite3.Row) -> AlertLog:
+        keys = row.keys()
         return AlertLog(
             client_id=row["client_id"], phone=row["phone"], car_id=row["car_id"],
             requirement_id=row["requirement_id"], kind=row["kind"],
             created_at=_read_dt(row["created_at"]), status=row["status"], batch_id=row["batch_id"],
             wa_message_id=row["wa_message_id"], reason=row["reason"],
             updated_at=_read_dt(row["updated_at"]),
+            number_id=row["number_id"] if "number_id" in keys and row["number_id"] else "",
+            conversation_id=row["conversation_id"] if "conversation_id" in keys and row["conversation_id"] else "",
         )
 
     def get_customer(self, client_id: str, phone: str) -> Customer | None:
@@ -741,19 +769,37 @@ class SQLiteRepository:
         seq_val: int | None = None
         media_id = message.meta.get("media_id") if message.meta else None
         history_read = 1 if (message.meta and message.meta.get("history_read")) else 0
+        eff_nid = message.number_id or (str(message.meta.get("number_id") or "") if message.meta else "")
         with self._lock:
-            cursor = self._connection.execute(
-                """INSERT INTO messages (
-                    client_id, id, phone, direction, text, ts, source, alert_id, meta,
-                    status, wa_id, sender, error, media_id, history_read
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT (client_id, id) DO NOTHING""",
-                (message.client_id, message.id, message.phone, message.direction, message.text,
-                 ts_str, message.source, message.alert_id,
-                 json.dumps(message.meta, separators=(",", ":")),
-                 message.status, message.wa_id, message.sender, message.error,
-                 media_id, history_read),
-            )
+            has_v2_cols = self._table_has_col("messages", "number_id")
+            if has_v2_cols:
+                cursor = self._connection.execute(
+                    """INSERT INTO messages (
+                        client_id, id, phone, direction, text, ts, source, alert_id, meta,
+                        status, wa_id, sender, error, media_id, history_read,
+                        number_id, conversation_id, number_attribution_status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (client_id, id) DO NOTHING""",
+                    (message.client_id, message.id, message.phone, message.direction, message.text,
+                     ts_str, message.source, message.alert_id,
+                     json.dumps(message.meta, separators=(",", ":")),
+                     message.status, message.wa_id, message.sender, message.error,
+                     media_id, history_read,
+                     eff_nid, message.conversation_id, message.number_attribution_status),
+                )
+            else:
+                cursor = self._connection.execute(
+                    """INSERT INTO messages (
+                        client_id, id, phone, direction, text, ts, source, alert_id, meta,
+                        status, wa_id, sender, error, media_id, history_read
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (client_id, id) DO NOTHING""",
+                    (message.client_id, message.id, message.phone, message.direction, message.text,
+                     ts_str, message.source, message.alert_id,
+                     json.dumps(message.meta, separators=(",", ":")),
+                     message.status, message.wa_id, message.sender, message.error,
+                     media_id, history_read),
+                )
             if cursor.rowcount:
                 inserted = True
                 seq_val = cursor.lastrowid
@@ -796,13 +842,31 @@ class SQLiteRepository:
         )
         return self._message(row) if row else None
 
-    def list_messages(self, client_id: str, phone: str, limit: int = 50) -> list[Message]:
+    def list_messages(self, client_id: str, phone: str, limit: int = 50, *, number_id: str | None = None) -> list[Message]:
         with self._lock:
-            rows = self._connection.execute(
-                """SELECT * FROM (SELECT rowid AS seq, * FROM messages WHERE client_id=? AND phone=?
-                ORDER BY ts DESC, seq DESC LIMIT ?) ORDER BY ts ASC, seq ASC""",
-                (client_id, phone, limit),
-            ).fetchall()
+            if number_id:
+                if self._table_has_col("messages", "number_id"):
+                    rows = self._connection.execute(
+                        """SELECT * FROM (SELECT rowid AS seq, * FROM messages
+                           WHERE client_id=? AND phone=?
+                             AND COALESCE(number_attribution_status, 'resolved') NOT IN ('unresolved', 'conflicting')
+                             AND (number_id=? OR (number_id='' AND json_extract(meta, '$.number_id')=?))
+                           ORDER BY ts DESC, seq DESC LIMIT ?) AS sub ORDER BY ts ASC, seq ASC""",
+                        (client_id, phone, number_id, number_id, limit),
+                    ).fetchall()
+                else:
+                    rows = self._connection.execute(
+                        """SELECT * FROM (SELECT rowid AS seq, * FROM messages
+                           WHERE client_id=? AND phone=? AND json_extract(meta, '$.number_id')=?
+                           ORDER BY ts DESC, seq DESC LIMIT ?) AS sub ORDER BY ts ASC, seq ASC""",
+                        (client_id, phone, number_id, limit),
+                    ).fetchall()
+            else:
+                rows = self._connection.execute(
+                    """SELECT * FROM (SELECT rowid AS seq, * FROM messages WHERE client_id=? AND phone=?
+                    ORDER BY ts DESC, seq DESC LIMIT ?) AS sub ORDER BY ts ASC, seq ASC""",
+                    (client_id, phone, limit),
+                ).fetchall()
         return [self._message(row) for row in rows]
 
     def list_messages_page(self, client_id: str, phone: str, *, limit: int = 50,
@@ -1356,7 +1420,18 @@ class SQLiteRepository:
             })
         return results
 
-    def set_pending_action(self, action: PendingAction) -> None:
+    def set_pending_action(self, action: PendingAction, *, number_id: str | None = None) -> None:
+        with self._lock:
+            if number_id and self._table_exists("conversation_pending_actions"):
+                self._connection.execute(
+                    """INSERT INTO conversation_pending_actions VALUES (?, ?, ?, ?, ?, ?)
+                       ON CONFLICT (client_id, number_id, phone) DO UPDATE SET
+                         tool=excluded.tool, args=excluded.args, created_at=excluded.created_at""",
+                    (action.client_id, number_id, action.phone, action.tool,
+                     json.dumps(action.args, separators=(",", ":")), _dt(action.created_at)),
+                )
+                self._connection.commit()
+                return
         self._execute(
             """INSERT INTO pending_actions VALUES (?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone) DO UPDATE SET
@@ -1365,17 +1440,46 @@ class SQLiteRepository:
              json.dumps(action.args, separators=(",", ":")), _dt(action.created_at)),
         )
 
-    def get_pending_action(self, client_id: str, phone: str) -> PendingAction | None:
+    def get_pending_action(self, client_id: str, phone: str, *, number_id: str | None = None) -> PendingAction | None:
+        with self._lock:
+            if number_id and self._table_exists("conversation_pending_actions"):
+                row = self._connection.execute(
+                    "SELECT * FROM conversation_pending_actions WHERE client_id=? AND number_id=? AND phone=?",
+                    (client_id, number_id, phone),
+                ).fetchone()
+                return PendingAction(client_id=row["client_id"], phone=row["phone"], tool=row["tool"],
+                                     args=json.loads(row["args"]), created_at=_read_dt(row["created_at"])) if row else None
         row = self._one(
             "SELECT * FROM pending_actions WHERE client_id=? AND phone=?", (client_id, phone)
         )
         return PendingAction(client_id=row["client_id"], phone=row["phone"], tool=row["tool"],
                              args=json.loads(row["args"]), created_at=_read_dt(row["created_at"])) if row else None
 
-    def clear_pending_action(self, client_id: str, phone: str) -> None:
+    def clear_pending_action(self, client_id: str, phone: str, *, number_id: str | None = None) -> None:
+        with self._lock:
+            if number_id and self._table_exists("conversation_pending_actions"):
+                self._connection.execute(
+                    "DELETE FROM conversation_pending_actions WHERE client_id=? AND number_id=? AND phone=?",
+                    (client_id, number_id, phone),
+                )
+                self._connection.commit()
+                return
         self._execute("DELETE FROM pending_actions WHERE client_id=? AND phone=?", (client_id, phone))
 
     def create_enquiry(self, enquiry: Enquiry) -> None:
+        with self._lock:
+            if self._table_has_col("enquiries", "number_id"):
+                self._connection.execute(
+                    """INSERT INTO enquiries (
+                        client_id, id, phone, created_at, name, interest, budget, notes,
+                        status, source, updated_at, number_id, conversation_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (enquiry.client_id, enquiry.id, enquiry.phone, _dt(enquiry.created_at), enquiry.name, enquiry.interest,
+                     enquiry.budget, enquiry.notes, enquiry.status, enquiry.source, _dt(enquiry.updated_at),
+                     enquiry.number_id, enquiry.conversation_id),
+                )
+                self._connection.commit()
+                return
         self._execute(
             "INSERT INTO enquiries VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (enquiry.client_id, enquiry.id, enquiry.phone, _dt(enquiry.created_at), enquiry.name, enquiry.interest,
@@ -1396,7 +1500,7 @@ class SQLiteRepository:
             raise NotFound(enquiry_id)
 
     def list_enquiries(self, client_id: str, status: EnquiryStatus | None = None,
-                   limit: int = 200, phone: str | None = None) -> list[Enquiry]:
+                   limit: int = 200, phone: str | None = None, *, number_id: str | None = None) -> list[Enquiry]:
         sql = "SELECT * FROM enquiries WHERE client_id=?"
         values: tuple = (client_id,)
         if status is not None:
@@ -1405,6 +1509,9 @@ class SQLiteRepository:
         if phone is not None:
             sql += " AND phone=?"
             values += (phone,)
+        if number_id and self._table_has_col("enquiries", "number_id"):
+            sql += " AND number_id=?"
+            values += (number_id,)
         sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
         with self._lock:
             rows = self._connection.execute(sql, values + (limit,)).fetchall()
@@ -1482,6 +1589,21 @@ class SQLiteRepository:
             AND status IN ('pending_consent', 'active')""", (_dt(now), client_id, _dt(now))).rowcount
 
     def create_requirement(self, req: Requirement) -> None:
+        with self._lock:
+            if self._table_has_col("requirements", "number_id"):
+                self._connection.execute(
+                    """INSERT INTO requirements (
+                        client_id, id, phone, created_at, expires_at, budget_max, min_year,
+                        make, model, fuel, max_km, notes, status, source, unanswered_alerts,
+                        still_looking_sent_at, last_near_match_at, updated_at, number_id, conversation_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (req.client_id, req.id, req.phone, _dt(req.created_at), _dt(req.expires_at),
+                     req.budget_max, req.min_year, req.make, req.model, req.fuel, req.max_km, req.notes,
+                     req.status, req.source, req.unanswered_alerts, _dt(req.still_looking_sent_at),
+                     _dt(req.last_near_match_at), _dt(req.updated_at), req.number_id, req.conversation_id),
+                )
+                self._connection.commit()
+                return
         self._execute(
             """INSERT INTO requirements (
                 client_id, id, phone, created_at, expires_at, budget_max, min_year,
@@ -1512,7 +1634,7 @@ class SQLiteRepository:
             raise NotFound(req.id)
 
     def list_requirements(self, client_id: str, status: RequirementStatus | None = None,
-                          phone: str | None = None) -> list[Requirement]:
+                          phone: str | None = None, *, number_id: str | None = None) -> list[Requirement]:
         sql = "SELECT * FROM requirements WHERE client_id=?"
         values: tuple = (client_id,)
         if status is not None:
@@ -1521,6 +1643,9 @@ class SQLiteRepository:
         if phone is not None:
             sql += " AND phone=?"
             values += (phone,)
+        if number_id and self._table_has_col("requirements", "number_id"):
+            sql += " AND number_id=?"
+            values += (number_id,)
         sql += " ORDER BY created_at DESC, id DESC"
         with self._lock:
             rows = self._connection.execute(sql, values).fetchall()
@@ -1611,6 +1736,25 @@ class SQLiteRepository:
             self._connection.commit()
 
     def claim_alert(self, alert: AlertLog) -> bool:
+        with self._lock:
+            if self._table_has_col("alerts", "number_id"):
+                cursor = self._connection.execute(
+                    """INSERT INTO alerts (
+                        client_id, phone, car_id, requirement_id, kind, created_at, status,
+                        batch_id, wa_message_id, reason, updated_at, number_id, conversation_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT (client_id, phone, car_id) DO UPDATE SET
+                      requirement_id=excluded.requirement_id, kind=excluded.kind,
+                      created_at=excluded.created_at, status='pending', batch_id=excluded.batch_id,
+                      wa_message_id=NULL, reason=NULL, updated_at=excluded.updated_at,
+                      number_id=excluded.number_id, conversation_id=excluded.conversation_id
+                    WHERE alerts.status IN ('failed', 'dry_run')""",
+                    (alert.client_id, alert.phone, alert.car_id, alert.requirement_id, alert.kind,
+                     _dt(alert.created_at), "pending", alert.batch_id, alert.wa_message_id,
+                     alert.reason, _dt(alert.updated_at), alert.number_id, alert.conversation_id),
+                )
+                self._connection.commit()
+                return cursor.rowcount == 1
         cursor = self._execute(
             """INSERT INTO alerts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, phone, car_id) DO UPDATE SET
@@ -1910,8 +2054,8 @@ class SQLiteRepository:
         if visible_branches is not None:
             if visible_branches:
                 ph = ",".join("?" for _ in visible_branches)
-                return f" AND (showroom IS NULL OR showroom='' OR showroom IN ({ph}) OR assigned_to=?)", [*visible_branches, visible_user or ""]
-            return " AND (showroom IS NULL OR showroom='' OR assigned_to=?)", [visible_user or ""]
+                return f" AND showroom IN ({ph})", list(visible_branches)
+            return " AND 1=0", []
         return "", []
 
     def rating_board_counts(
@@ -2537,6 +2681,10 @@ class SQLiteRepository:
             role_label=row["role_label"] if "role_label" in keys and row["role_label"] else "",
             allowed_sections=SQLiteRepository._json_tuple(row["allowed_sections"]) if "allowed_sections" in keys else (),
             capabilities=SQLiteRepository._json_tuple(row["capabilities"]) if "capabilities" in keys else (),
+            employee_id=row["employee_id"] if "employee_id" in keys and row["employee_id"] else "",
+            branch_id=row["branch_id"] if "branch_id" in keys and row["branch_id"] else "",
+            requires_branch_assignment=bool(row["requires_branch_assignment"]) if "requires_branch_assignment" in keys else False,
+            auth_version=int(row["auth_version"]) if "auth_version" in keys and row["auth_version"] is not None else 1,
         )
 
     def get_staff(self, client_id: str, username: str) -> StaffUser | None:
@@ -2680,3 +2828,130 @@ class SQLiteRepository:
                     counts[table] = cursor.rowcount
             self._connection.commit()
         return DeletionReport(counts)
+
+    # ── Durable Inbound Webhook Queue (Stage 12.5) ────────────────────────
+
+    def has_durable_webhook_table(self) -> bool:
+        with self._lock:
+            return self._table_exists("inbound_webhook_events")
+
+    def enqueue_inbound_webhook_event(
+        self,
+        client_id: str,
+        *,
+        event_id: str,
+        event_kind: str,
+        number_id: str = "",
+        phone: str = "",
+        payload_json: str,
+        now: datetime,
+        max_attempts: int = 5,
+    ) -> bool:
+        """Persist an inbound webhook event durably before HTTP 200 acknowledgement."""
+        ts = _dt(now) or ""
+        with self._lock, self._connection:
+            cur = self._connection.execute(
+                """INSERT INTO inbound_webhook_events (
+                    client_id, event_id, event_kind, number_id, phone, payload_json,
+                    status, attempt_count, max_attempts, next_retry_at,
+                    lease_owner, lease_expires_at, last_error, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, '', '', '', ?, ?)
+                ON CONFLICT (client_id, event_id) DO NOTHING""",
+                (client_id, event_id, event_kind, number_id, phone, payload_json, max_attempts, ts, ts, ts),
+            )
+            return bool(cur.rowcount)
+
+    def claim_inbound_webhook_event(
+        self,
+        client_id: str,
+        *,
+        event_id: str,
+        lease_owner: str,
+        lease_seconds: int = 60,
+        now: datetime,
+    ) -> dict[str, Any] | None:
+        """Atomically claim a pending or lease-expired inbound webhook event."""
+        ts = _dt(now) or ""
+        lease_exp = _dt(now + timedelta(seconds=max(5, int(lease_seconds)))) or ""
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                """SELECT * FROM inbound_webhook_events
+                   WHERE client_id=? AND event_id=?
+                     AND ((status='pending' AND next_retry_at <= ?)
+                       OR (status='processing' AND lease_expires_at <= ?))""",
+                (client_id, event_id, ts, ts),
+            ).fetchone()
+            if not row:
+                return None
+            cur = self._connection.execute(
+                """UPDATE inbound_webhook_events
+                   SET status='processing',
+                       attempt_count=attempt_count + 1,
+                       lease_owner=?,
+                       lease_expires_at=?,
+                       updated_at=?
+                   WHERE client_id=? AND event_id=? AND status=?""",
+                (lease_owner, lease_exp, ts, client_id, event_id, row["status"]),
+            )
+            if not cur.rowcount:
+                return None
+            updated = self._connection.execute(
+                "SELECT * FROM inbound_webhook_events WHERE client_id=? AND event_id=?",
+                (client_id, event_id),
+            ).fetchone()
+            return dict(updated) if updated else None
+
+    def complete_inbound_webhook_event(self, client_id: str, *, event_id: str, now: datetime) -> None:
+        ts = _dt(now) or ""
+        with self._lock, self._connection:
+            self._connection.execute(
+                """UPDATE inbound_webhook_events
+                   SET status='processed', lease_owner='', lease_expires_at='',
+                       processed_at=?, updated_at=?
+                   WHERE client_id=? AND event_id=?""",
+                (ts, ts, client_id, event_id),
+            )
+
+    def fail_inbound_webhook_event(
+        self,
+        client_id: str,
+        *,
+        event_id: str,
+        error: str,
+        now: datetime,
+        backoff_seconds: int = 30,
+    ) -> str:
+        ts = _dt(now) or ""
+        next_at = _dt(now + timedelta(seconds=max(1, int(backoff_seconds)))) or ""
+        clean_err = (error or "")[:500]
+        with self._lock, self._connection:
+            row = self._connection.execute(
+                "SELECT attempt_count, max_attempts FROM inbound_webhook_events WHERE client_id=? AND event_id=?",
+                (client_id, event_id),
+            ).fetchone()
+            if not row:
+                return "missing"
+            new_status = "dead_letter" if int(row["attempt_count"]) >= int(row["max_attempts"]) else "pending"
+            self._connection.execute(
+                """UPDATE inbound_webhook_events
+                   SET status=?, next_retry_at=?, lease_owner='', lease_expires_at='',
+                       last_error=?, updated_at=?
+                   WHERE client_id=? AND event_id=?""",
+                (new_status, next_at, clean_err, ts, client_id, event_id),
+            )
+            return new_status
+
+    def list_due_inbound_webhook_events(
+        self, client_id: str, *, now: datetime, limit: int = 25
+    ) -> list[dict[str, Any]]:
+        ts = _dt(now) or ""
+        with self._lock:
+            rows = self._connection.execute(
+                """SELECT * FROM inbound_webhook_events
+                   WHERE client_id=?
+                     AND ((status='pending' AND next_retry_at <= ?)
+                       OR (status='processing' AND lease_expires_at <= ?))
+                   ORDER BY created_at ASC LIMIT ?""",
+                (client_id, ts, ts, max(1, min(limit, 200))),
+            ).fetchall()
+            return [dict(r) for r in rows]

@@ -23,6 +23,7 @@ from app.core.clock import to_ist
 from app.core.money import format_lakh
 from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
+from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
 from app.dashboard.service import (
     PIPELINE_COLUMNS, REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
@@ -144,6 +145,25 @@ def _page(request: Request, name: str, client_id: str, **context) -> HTMLRespons
     return templates.TemplateResponse(request, name, context)
 
 
+def _resolve_user(service: DashboardService, sessions: Sessions, token: str | None, client_id: str) -> StaffUser | None:
+    parsed = sessions.read_session(token, client_id)
+    if not parsed:
+        return None
+    username, token_ver = parsed
+    user = service.user(username)
+    if user is None or not user.active:
+        return None
+    if normalize_role(user.role) not in CANONICAL_ROLES:
+        return None
+    get_ver = getattr(service.repo, "get_auth_version", None)
+    if callable(get_ver) and get_ver(client_id, user.username) != token_ver:
+        return None
+    is_revoked = getattr(service.repo, "is_session_revoked", None)
+    if token and callable(is_revoked) and is_revoked(token):
+        return None
+    return user
+
+
 def _current(request: Request, client_id: str):
     """(service, user) for a logged-in request, or (service, None)."""
     service, sessions = _service(request, client_id)
@@ -152,8 +172,7 @@ def _current(request: Request, client_id: str):
         auth = request.headers.get("authorization") or ""
         if auth.lower().startswith("bearer "):
             token = auth[7:].strip() or None
-    username = sessions.read(token, client_id)
-    return service, service.user(username)
+    return service, _resolve_user(service, sessions, token, client_id)
 
 
 def _api_auth(
@@ -167,12 +186,13 @@ def _api_auth(
     """Authenticate an Inbox API request, enforce CSRF protection, and check section/capability access."""
     service, sessions = _service(request, client_id)
     token = request.cookies.get(COOKIE)
-    username = sessions.read(token, client_id)
-    user = service.user(username)
+    user = _resolve_user(service, sessions, token, client_id)
     if not user:
         raise HTTPException(401, "Authentication required.")
     if sections and not any(user.has_section(s) for s in sections):
         raise HTTPException(403, "Section access denied.")
+    if ("inbox" in sections or "whatsapp" in sections) and normalize_role(user.role) not in ("admin", "marketing_manager"):
+        raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
     if capability and not user.has_capability(capability):
         raise HTTPException(403, "Permission denied.")
     if require_csrf:
@@ -282,13 +302,25 @@ def login(request: Request, client_id: str, username: str = Form(""), pin: str =
     throttle.ok(key)
     response = RedirectResponse(f"/d/{client_id}/", status_code=303)
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
-    response.set_cookie(COOKIE, sessions.make(client_id, username), max_age=30 * 86400, httponly=True,
+    auth_ver = runtime.repo.get_auth_version(client_id, username) if hasattr(runtime.repo, "get_auth_version") else 1
+    response.set_cookie(COOKIE, sessions.make(client_id, username, auth_version=auth_ver), max_age=30 * 86400, httponly=True,
                         samesite="lax", secure=secure, path=f"/d/{client_id}")
     return response
 
 
 @router.post("/logout", dependencies=[Depends(verify_form_csrf)])
-def logout(client_id: str):
+def logout(request: Request, client_id: str):
+    token = request.cookies.get(COOKIE)
+    if token:
+        try:
+            service, sessions = _service(request, client_id)
+            parsed = sessions.read_session(token, client_id)
+            username = parsed[0] if parsed else ""
+            revoke_fn = getattr(service.repo, "revoke_session_token", None)
+            if callable(revoke_fn):
+                revoke_fn(client_id, token, username=username)
+        except Exception:
+            pass
     response = _login_redirect(client_id)
     response.delete_cookie(COOKIE, path=f"/d/{client_id}")
     return response
@@ -505,8 +537,12 @@ def stock_export(request: Request, client_id: str, format: str = "csv", showroom
     needle = q.strip().lower()
     if needle:
         cars = [c for c in cars if needle in f"{c.id} {c.title} {c.color} {c.fuel} {c.location}".lower()]
-    if user.role in ("branch_manager", "sales_executive") and user.showroom:
-        cars = [c for c in cars if not c.location or c.location == user.showroom]
+    if normalize_role(user.role) in ("branch_manager", "sales_executive"):
+        if not user.showroom:
+            raise HTTPException(403, "Branch assignment required.")
+        if showroom and showroom.strip().lower() != user.showroom.strip().lower():
+            raise HTTPException(403, "Forbidden")
+        cars = [c for c in cars if (c.location or "").strip().lower() == user.showroom.strip().lower()]
 
     def _rows():
         for c in cars:
@@ -795,7 +831,7 @@ def lead(request: Request, client_id: str, key: str, stage: str = "", msg: str |
                  yard_choices=service.selectable_yard_cars_for_lead(user, detail.card.showroom),
                  today_ist=to_ist(service.clock.now()).strftime("%Y-%m-%d"),
                  stage_param=stage,
-                 can_undo_sale=(user.role in ("admin", "boss", "sales_manager")),
+                 can_undo_sale=(normalize_role(user.role) in ("admin", "branch_manager")),
                  tomorrow=quick_follow_up(service.clock, 1), in3=quick_follow_up(service.clock, 3),
                  in7=quick_follow_up(service.clock, 7),
                  follow_value=(to_ist(detail.card.follow_up_at).strftime("%Y-%m-%d")
@@ -840,7 +876,7 @@ def lead_undo_sale(request: Request, client_id: str, key: str, reason: str = For
     service, user = _current(request, client_id)
     if not user:
         return _login_redirect(client_id)
-    if user.role not in ("admin", "boss", "sales_manager"):
+    if normalize_role(user.role) not in ("admin", "branch_manager"):
         raise HTTPException(403, "Only Boss or Sales Manager can undo a sale.")
     try:
         service.undo_sale(user, key, reason=reason)
@@ -1178,10 +1214,11 @@ def chats_alias(client_id: str):
 def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "all", q: str = ""):
     service, sessions = _service(request, client_id)
     cookie = request.cookies.get(COOKIE) or ""
-    username = sessions.read(cookie, client_id)
-    user = service.user(username)
+    user = _resolve_user(service, sessions, cookie, client_id)
     if not user:
         return _login_redirect(client_id)
+    if normalize_role(user.role) not in ("admin", "marketing_manager"):
+        raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
     if redir := _require_section(client_id, user, "inbox", "whatsapp"):
         return redir
     inbox = _inbox_service(request, client_id)
@@ -1211,18 +1248,43 @@ def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "a
 
 @router.get("/api/events")
 async def inbox_events(request: Request, client_id: str, last_event_id: int | None = None, once: int = 0):
-    _, user, _, _ = _api_auth(request, client_id, require_csrf=False)
+    inbox, user, sessions, token = _api_auth(request, client_id, require_csrf=False)
     header_id = request.headers.get("last-event-id")
     if last_event_id is None and header_id and header_id.isdigit():
         last_event_id = int(header_id)
     bus = request.app.state.runtime.events
-    return StreamingResponse(
-        bus.stream(
+    service, _ = _service(request, client_id)
+
+    async def _guarded_stream():
+        async for chunk in bus.stream(
             client_id,
             last_event_id=last_event_id,
             is_disconnected=request.is_disconnected,
             once=bool(once),
-        ),
+        ):
+            # Re-validate live user session/auth_version on each event frame
+            live_user = _resolve_user(service, sessions, token, client_id)
+            if live_user is None or normalize_role(live_user.role) not in ("admin", "marketing_manager"):
+                break
+            if normalize_role(live_user.role) == "marketing_manager":
+                # Parse data: line from single- or multi-line SSE frame
+                data_line = next((ln for ln in chunk.splitlines() if ln.startswith("data:")), None)
+                if data_line is not None:
+                    try:
+                        payload = json.loads(data_line[5:].strip())
+                        ev_phone = payload.get("phone")
+                        ev_nid = payload.get("number_id")
+                        ctx = inbox._auth_context(live_user)
+                        if ev_nid and not AuthPolicy.can_access_whatsapp_inbox(ctx, client_id, ev_nid):
+                            continue
+                        if ev_phone and not inbox._can_access_phone(live_user, ev_phone):
+                            continue
+                    except Exception:
+                        continue
+            yield chunk
+
+    return StreamingResponse(
+        _guarded_stream(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -1240,9 +1302,15 @@ def api_list_conversations(
     q: str = "",
     limit: int = 80,
     offset: int = 0,
+    number_id: str = "",
 ):
     inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
-    return JSONResponse(inbox.list_conversations(user, filter_name=filter, search=q, limit=limit, offset=max(0, offset)))
+    try:
+        return JSONResponse(inbox.list_conversations(
+            user, filter_name=filter, search=q, limit=limit, offset=max(0, offset), number_id=number_id or None,
+        ))
+    except PermissionDeniedError as exc:
+        raise HTTPException(403, str(exc)) from exc
 
 
 @router.get("/api/conversations/{key}/messages")
@@ -1455,29 +1523,40 @@ def api_conversation_activity(request: Request, client_id: str, key: str, limit:
 
 @router.get("/api/media/msg/{message_id}")
 def api_media_by_message(request: Request, client_id: str, message_id: str):
-    inbox, _, _, _ = _api_auth(request, client_id, require_csrf=False)
+    if ".." in message_id or "/" in message_id or "\\" in message_id:
+        raise HTTPException(400, "Invalid media reference")
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
     try:
-        data, mime, filename = inbox.fetch_media(message_id, by_message_id=True)
+        data, mime, filename = inbox.fetch_media(message_id, by_message_id=True, user=user)
+    except PermissionDeniedError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except DashboardError as exc:
         raise HTTPException(404, str(exc)) from exc
-    headers = {"Cache-Control": "private, max-age=3600"}
-    if filename:
-        safe = quote(filename)
-        headers["Content-Disposition"] = f"inline; filename*=UTF-8''{safe}"
+    is_active_content = any(x in (mime or "").lower() for x in ("html", "svg", "xml", "javascript"))
+    headers = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
+    if filename or is_active_content:
+        disp = "attachment" if is_active_content else "inline"
+        safe = quote(filename or "attachment")
+        headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{safe}"
     return Response(content=data, media_type=mime, headers=headers)
 
 
 @router.get("/api/media/{media_id}")
 def api_media_by_id(request: Request, client_id: str, media_id: str, download: int = 0):
-    inbox, _, _, _ = _api_auth(request, client_id, require_csrf=False)
+    if ".." in media_id or "/" in media_id or "\\" in media_id:
+        raise HTTPException(400, "Invalid media reference")
+    inbox, user, _, _ = _api_auth(request, client_id, require_csrf=False)
     try:
-        data, mime, filename = inbox.fetch_media(media_id, by_message_id=False)
+        data, mime, filename = inbox.fetch_media(media_id, by_message_id=False, user=user)
+    except PermissionDeniedError as exc:
+        raise HTTPException(403, str(exc)) from exc
     except DashboardError as exc:
         raise HTTPException(404, str(exc)) from exc
-    headers = {"Cache-Control": "private, max-age=3600"}
-    if filename:
-        disp = "attachment" if download else "inline"
-        safe = quote(filename)
+    is_active_content = any(x in (mime or "").lower() for x in ("html", "svg", "xml", "javascript"))
+    headers = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
+    if filename or is_active_content:
+        disp = "attachment" if (download or is_active_content) else "inline"
+        safe = quote(filename or "attachment")
         headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{safe}"
     return Response(content=data, media_type=mime, headers=headers)
 
@@ -1485,7 +1564,7 @@ def api_media_by_id(request: Request, client_id: str, media_id: str, download: i
 @router.get("/api/coexistence-status")
 def api_coexistence_status(request: Request, client_id: str):
     _, user, _, _ = _api_auth(request, client_id, require_csrf=False)
-    if user.role != "admin":
+    if normalize_role(user.role) != "admin":
         raise HTTPException(403, "Admin access required.")
     runtime = _client(request, client_id)
     try:

@@ -1,0 +1,28 @@
+name: truechoice-pg-dev
+
+services:
+  postgres:
+    image: postgres:17.2-alpine
+    container_name: truechoice-postgres-dev
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DEV_DB:-truechoice_dev}
+      POSTGRES_USER: ${POSTGRES_DEV_USER:-tc_migrator}
+      POSTGRES_PASSWORD: ${POSTGRES_DEV_PASSWORD:?Set POSTGRES_DEV_PASSWORD in .env.postgres.dev}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${POSTGRES_DEV_PORT:-5439}:5432"
+    volumes:
+      - truechoice_pg_dev_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  truechoice_pg_dev_data:
+    name: truechoice_pg_dev_data
+

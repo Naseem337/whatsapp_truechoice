@@ -16,7 +16,7 @@ from app.agent import prompts
 from app.agent.confirmation import resolve_pending
 from app.agent.prefetch import stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
-from app.leads.rating import update_rating
+from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import TOOL_SPECS, HandoffRequest, ToolContext, run_tool
 from app.core.client_config import ClientConfig
@@ -143,17 +143,69 @@ class AgentReply:
 class _Meter:
     """Wraps the LLM for one customer turn and adds up what every call cost."""
 
-    def __init__(self, llm: LLMProvider) -> None:
+    def __init__(self, llm: LLMProvider, *, on_event: Any = None) -> None:
         self.llm = llm
         self.name = getattr(llm, "name", "llm")
         self.totals = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "tokens_cached": 0}
+        self._on_event = on_event
 
     def complete(self, system, messages, tools=None, max_tokens=1024) -> LLMResponse:
-        response = self.llm.complete(system, messages, tools, max_tokens)
+        import time as _time
+        from app.providers.llm.fallback import FallbackLLM, reset_fallback_observer, set_fallback_observer
+
+        is_chain = isinstance(self.llm, FallbackLLM)
+        if is_chain and self._on_event is not None:
+            tok = set_fallback_observer(self._on_event)
+            try:
+                response = self.llm.complete(system, messages, tools, max_tokens)
+            finally:
+                reset_fallback_observer(tok)
+            self.totals["calls"] += 1
+            u = getattr(response, "usage", None)
+            if u is not None:
+                self.totals["tokens_in"] += int(getattr(u, "input_tokens", 0) or 0)
+                self.totals["tokens_out"] += int(getattr(u, "output_tokens", 0) or 0)
+                self.totals["tokens_cached"] += int(getattr(u, "cached_input_tokens", 0) or 0)
+            return response
+
+        t0 = _time.monotonic()
+        try:
+            response = self.llm.complete(system, messages, tools, max_tokens)
+        except LLMError as exc:
+            if self._on_event is not None:
+                try:
+                    self._on_event(
+                        provider=getattr(exc, "provider", self.name) or self.name,
+                        model="",
+                        status="failed",
+                        error=str(exc),
+                        latency_ms=int((_time.monotonic() - t0) * 1000),
+                        attempt_number=self.totals["calls"] + 1,
+                    )
+                except Exception:
+                    pass
+            raise
+        lat_ms = int((_time.monotonic() - t0) * 1000)
         self.totals["calls"] += 1
-        self.totals["tokens_in"] += response.usage.input_tokens
-        self.totals["tokens_out"] += response.usage.output_tokens
-        self.totals["tokens_cached"] += response.usage.cached_input_tokens
+        u = getattr(response, "usage", None)
+        if u is not None:
+            self.totals["tokens_in"] += int(getattr(u, "input_tokens", 0) or 0)
+            self.totals["tokens_out"] += int(getattr(u, "output_tokens", 0) or 0)
+            self.totals["tokens_cached"] += int(getattr(u, "cached_input_tokens", 0) or 0)
+        if self._on_event is not None:
+            try:
+                self._on_event(
+                    provider=getattr(response, "provider", "") or self.name,
+                    model=getattr(response, "model", "") or "",
+                    status="success",
+                    input_tokens=int(u.input_tokens) if u is not None else None,
+                    output_tokens=int(u.output_tokens) if u is not None else None,
+                    cached_input_tokens=int(u.cached_input_tokens) if u is not None else None,
+                    latency_ms=lat_ms,
+                    attempt_number=self.totals["calls"],
+                )
+            except Exception:
+                pass
         return response
 
 
@@ -189,8 +241,47 @@ class Agent:
         if profile_name and not re.search(r"[A-Za-zഀ-ൿ]", profile_name):
             profile_name = None  # '~', emoji or digits only: WhatsApp's 'no name', so no clue about gender
         customer = self.repo.get_or_create_customer(cid, phone, now)
+        number_id = str((inbound_meta or {}).get("number_id") or "")
         history_limit = self.config.business_rules.bot.history_messages
-        raw_history = self.repo.list_messages(cid, phone, limit=history_limit)
+        raw_history = (
+            self.repo.list_messages(cid, phone, limit=history_limit, number_id=number_id)
+            if number_id
+            else self.repo.list_messages(cid, phone, limit=history_limit)
+        )
+        if number_id and hasattr(self.repo, "list_whatsapp_assignment_periods") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
+            periods = self.repo.list_whatsapp_assignment_periods(cid, number_id)
+            active_periods = [p for p in periods if p.get("ended_at") is None]
+            if active_periods:
+                cur_p = active_periods[-1]
+                cur_emp = str(cur_p.get("employee_id") or "")
+                handovers = (
+                    self.repo.list_historical_handovers(cid, number_id, active_only=True)
+                    if hasattr(self.repo, "list_historical_handovers")
+                    else []
+                )
+                emp_handovers = [h for h in handovers if cur_emp and h.get("to_employee_id") == cur_emp]
+                if not cur_p.get("allow_historical_handover"):
+                    started_at = str(cur_p.get("started_at") or "")
+                    if started_at:
+                        def _allowed_for_ai(m: Message) -> bool:
+                            m_ts = m.ts.isoformat() if hasattr(m.ts, "isoformat") else str(m.ts)
+                            if m_ts >= started_at:
+                                return True
+                            for ho in emp_handovers:
+                                d_from = ho.get("date_from")
+                                d_to = ho.get("date_to")
+                                if d_from and m_ts < str(d_from):
+                                    continue
+                                if d_to and m_ts > str(d_to):
+                                    continue
+                                scope = ho.get("scope_type") or "period"
+                                if scope == "conversation":
+                                    if (ho.get("phone") and m.phone == ho.get("phone")) or (ho.get("conversation_id") and m.conversation_id == ho.get("conversation_id")):
+                                        return True
+                                elif scope in ("period", "date_range"):
+                                    return True
+                            return False
+                        raw_history = [m for m in raw_history if _allowed_for_ai(m)]
         history = self._since_restart(raw_history)
 
         language = detect_language(text, default=customer.language)  # type: ignore[arg-type]
@@ -203,13 +294,14 @@ class Agent:
             source="voice" if source == "voice" else "customer",
             meta=clean_in_meta,
             wa_id=message_id,
+            number_id=number_id,
         )
         if message_id:
             inbound.id = message_id
         self.repo.add_message(inbound)
         self.repo.reset_unanswered(cid, phone, now)
 
-        ctx = ToolContext(self.config, self.repo, self.inventory, phone, now, language, source)
+        ctx = ToolContext(self.config, self.repo, self.inventory, phone, now, language, source, number_id=number_id)
         # A new customer's "Hi" doesn't show their language yet, so the reply language is only
         # enforced once this message or an earlier one does.
         ctx.enforce_language = not is_language_neutral(text) or any(m.direction == "in" for m in history)
@@ -227,6 +319,13 @@ class Agent:
         stock = stock_note(ctx, text, self.config.business_rules.model_aliases) if source != "voice" or text else None
         if stock:
             notes.append(stock[0])
+        facts_fn = getattr(self.repo, "get_customer_facing_opportunity_facts", None)
+        if facts_fn is not None:
+            opp_facts = facts_fn(cid, phone, number_id=number_id)
+            if opp_facts:
+                notes.append(
+                    f"Active opportunity facts (only state confirmed/available facts; never promise unconfirmed appointments, reservations, or discounts): {opp_facts}"
+                )
         context = prompts.turn_context(self.config, language=language, now=now,
                                        customer_name=customer.name, source=source, notes=notes,
                                        profile_name=profile_name)
@@ -244,7 +343,19 @@ class Agent:
         facts = facts_from(texts=[m.text for m in history] + [text] + notes,
                            years=[now.year, now.year - 1])
 
-        meter = _Meter(self.llm)
+        def _record_usage(**ev: Any) -> None:
+            rec_fn = getattr(self.repo, "record_ai_usage_event", None)
+            if rec_fn is not None and hasattr(self.repo, "has_v11_schema") and self.repo.has_v11_schema():
+                rec_fn(
+                    client_id=cid,
+                    number_id=number_id or "",
+                    conversation_id=f"{number_id}:{phone}" if number_id else "",
+                    request_id=message_id or "",
+                    now=self.clock.now(),
+                    **ev,
+                )
+
+        meter = _Meter(self.llm, on_event=_record_usage)
         reply = self._run(messages, ctx, facts, language, meter)
         # User rules: never the customer's name; always sir/madam (user, 2026-10-27).
         reply.text = without_names(reply.text, [customer.name, profile_name])
@@ -253,8 +364,23 @@ class Agent:
         if stock and stock[1] and "search_cars" not in reply.tools_used:
             reply.tools_used.append("search_cars")  # the stock was searched in code: the car list goes out as usual
         reply.saved = list(ctx.saved)
-        rating = update_rating(self.repo, cid, phone, now, text, reply.tools_used,
-                               reply.handoff.reason if reply.handoff else None, ctx.showroom)
+        reply.saved = list(ctx.saved)
+        if number_id and hasattr(self.repo, "has_v6_schema") and self.repo.has_v6_schema():
+            temp, q_reason = classify_turn(text, reply.tools_used, reply.handoff.reason if reply.handoff else None)
+            self.repo.upsert_conversation_qualification(
+                client_id=cid,
+                number_id=number_id,
+                phone=phone,
+                temperature=temp,
+                reason=q_reason,
+                now=now,
+                supporting_event_id=message_id or "",
+                interested_vehicle_id=ctx.interested_vehicle_id,
+                recommended_vehicle_ids=ctx.recommended_vehicle_ids,
+            )
+        else:
+            update_rating(self.repo, cid, phone, now, text, reply.tools_used,
+                          reply.handoff.reason if reply.handoff else None, ctx.showroom)
         reply.photos = list(ctx.photos) if reply.guardrail in ("ok", "rewritten") else []
         if want_voice and not reply.has_car_details:  # car details go as text only, so no voice is made for them
             spoken = self._spoken(reply, facts, meter)
@@ -277,8 +403,10 @@ class Agent:
         }
         if reply.handoff and reply.handoff.summary:
             out_meta["handoff_summary"] = reply.handoff.summary
+        if number_id:
+            out_meta["number_id"] = number_id
         out_msg = Message(cid, phone, "out", reply.text, self.clock.now(), source="ai_agent",
-                          sender="ai", meta=out_meta)
+                          sender="ai", meta=out_meta, number_id=number_id)
         self.repo.add_message(out_msg)
         reply.message_id = out_msg.id
         return reply

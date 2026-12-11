@@ -38,6 +38,24 @@ log = logging.getLogger(__name__)
 
 
 def build_repository(settings: Settings) -> Repository:
+    settings.validate_database_config()
+    if settings.database_backend == "postgresql":
+        from app.storage.pg_repo import PostgresRepository
+
+        repo = PostgresRepository(
+            settings.database_url,
+            lead_key_secret=settings.session_secret,
+            min_size=settings.db_pool_min_size,
+            max_size=settings.db_pool_max_size,
+        )
+        try:
+            if not repo.ping():
+                raise RuntimeError("PostgreSQL health ping failed.")
+            repo.require_schema()
+        except Exception:
+            repo.close()
+            raise
+        return repo
     if settings.storage_backend == "sqlite":
         from app.storage.sqlite_repo import SQLiteRepository
 
@@ -163,6 +181,7 @@ class Runtime:
                  stt: STTProvider | None = None, tts: TTSProvider | None = None,
                  ffmpeg: str | None = None, http: httpx.Client | None = None,
                  events: EventBus | None = None) -> None:
+        self.repo = repo
         self.events = events or EventBus()
         self.clients = {
             cid: ClientRuntime(cfg, repo, secrets, clock or SystemClock(), llm=llm, stt=stt, tts=tts,

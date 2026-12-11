@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     clients_dir: Path = PROJECT_ROOT / "clients"
     storage_backend: Literal["sqlite", "dynamodb"] = "sqlite"
+    database_backend: Literal["sqlite", "postgresql"] = "sqlite"
+    database_url: str = ""
+    db_pool_min_size: int = 1
+    db_pool_max_size: int = 5
+    db_connect_timeout: int = 10
+    db_statement_timeout_ms: int = 15000
+    db_lock_timeout_ms: int = 5000
+    db_tls_mode: str = "prefer"
     data_dir: Path = DEFAULT_DATA_DIR
     sqlite_path: Path | None = None
     session_secret: str = "change-me"
@@ -71,6 +79,18 @@ class Settings(BaseSettings):
             msg = f"Refusing to start in production: DATA_DIR '{self.data_dir}' is not writable ({exc})."
             log.error(msg)
             raise RuntimeError(msg) from exc
+
+    def validate_database_config(self) -> None:
+        """Fail closed if PostgreSQL is selected without valid DSN (never fall back to SQLite)."""
+        if self.database_backend == "sqlite":
+            return
+        if not self.database_url.strip():
+            raise RuntimeError("DATABASE_BACKEND=postgresql requires DATABASE_URL to be configured.")
+        if not self.database_url.strip().startswith(("postgresql://", "postgres://")):
+            raise RuntimeError("DATABASE_URL must use postgresql:// or postgres:// scheme.")
+        if self.is_production and "sslmode=require" not in self.database_url and "sslmode=verify" not in self.database_url:
+            if self.db_tls_mode not in ("require", "verify-ca", "verify-full"):
+                raise RuntimeError("Production PostgreSQL requires TLS (sslmode=require/verify-full).")
 
 
 @lru_cache(maxsize=1)

@@ -1,0 +1,27 @@
+name: truechoice-pg-staging
+
+services:
+  postgres-staging:
+    image: postgres:17.12-alpine@sha256:69bacad2d537e24ac7f3e54cf875c3f0c2e8a985a40db3f63d27ab777748cd67
+    container_name: truechoice-postgres-staging
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${POSTGRES_STAGING_DB:-truechoice_staging}
+      POSTGRES_USER: ${POSTGRES_DEV_USER:-tc_migrator}
+      POSTGRES_PASSWORD: ${POSTGRES_DEV_PASSWORD:?Set POSTGRES_DEV_PASSWORD in .env.postgres.dev}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${POSTGRES_STAGING_PORT:-5440}:5432"
+    volumes:
+      - truechoice_pg_staging_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_STAGING_DB:-truechoice_staging}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+volumes:
+  truechoice_pg_staging_data:
+    name: truechoice_pg_staging_data

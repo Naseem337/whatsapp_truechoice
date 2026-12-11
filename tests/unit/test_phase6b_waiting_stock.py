@@ -126,7 +126,7 @@ def test_waiting_stock_and_auto_match_role_access_403_for_executive(tmp_path: Pa
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6b-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
         svc.add_salesman(boss, "mm1", "Maya", "1111", "Cochin", role="marketing_manager")
-        svc.add_salesman(boss, "sm1", "Fariz", "2222", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "2222", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se1", "Anil", "3333", "Cochin", role="sales_executive")
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))

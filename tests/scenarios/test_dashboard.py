@@ -103,36 +103,66 @@ def test_lockout_after_five_wrong_pins(env) -> None:
 
 
 def test_everyone_sees_every_lead_but_salesmen_see_masked_numbers(env) -> None:
-    client, _, service = env
-    sign_in(client)
+    client, repo, service = env
+    # Assign HOT_PHONE to anil (Pattambi); keep FREE_PHONE unassigned (Cochin)
+    r_hot = repo.get_rating(CID, HOT_PHONE)
+    r_hot.assigned_to = "anil"
+    r_hot.showroom = "Pattambi"
+    repo.save_rating(r_hot)
+
+    sign_in(client)  # anil (sales_executive)
     page = client.get(f"{BASE}/?tab=hot").text
-    assert "Wants to talk to a salesman" in page and HOT_PHONE not in page and "+91" in page  # masked
-    assert FREE_PHONE[-4:] in client.get(f"{BASE}/?tab=cold").text
-    sign_in(client, "ben")  # a different showroom still sees and opens the same lead
-    assert "Wants to talk to a salesman" in client.get(f"{BASE}/?tab=hot").text
-    assert client.get(f"{BASE}/lead/{service.key(HOT_PHONE)}").status_code == 200
+    assert "Wants to talk to a salesman" in page and HOT_PHONE in page  # full phone on assigned lead (Section 6)
+    assert FREE_PHONE[-4:] not in client.get(f"{BASE}/?tab=cold").text  # unassigned lead hidden
+    assert client.get(f"{BASE}/lead/{service.key(FREE_PHONE)}").status_code == 404
+
+    sign_in(client, "ben")  # different executive cannot see or open anil's lead
+    assert "Wants to talk to a salesman" not in client.get(f"{BASE}/?tab=hot").text
+    assert client.get(f"{BASE}/lead/{service.key(HOT_PHONE)}").status_code == 404
 
 
 def test_anyone_can_call_any_lead_and_the_call_is_logged(env) -> None:
     client, repo, service = env
+    r_hot = repo.get_rating(CID, HOT_PHONE)
+    r_hot.assigned_to = "anil"
+    r_hot.showroom = "Pattambi"
+    repo.save_rating(r_hot)
+
     key = service.key(HOT_PHONE)
+    # Unauthorized executive (ben) cannot view or call anil's lead
     sign_in(client, "ben")
+    assert client.get(f"{BASE}/lead/{key}").status_code == 404
+    denied_call = client.post(f"{BASE}/lead/{key}/call")
+    assert denied_call.status_code in (303, 403, 404)
+    assert repo.get_rating(CID, HOT_PHONE).stage == "new" and repo.get_rating(CID, HOT_PHONE).last_call_at is None
+
+    # Assigned executive (anil) sees full phone and logs the call
+    sign_in(client, "anil")
     page = client.get(f"{BASE}/lead/{key}").text
-    assert "Call now" in page and HOT_PHONE not in page
+    assert "Call now" in page and HOT_PHONE in page
     called = client.post(f"{BASE}/lead/{key}/call")
     assert f"tel:{HOT_PHONE}" in called.text
     assert repo.get_rating(CID, HOT_PHONE).stage == "contacted" and repo.get_rating(CID, HOT_PHONE).last_call_at
     last = repo.list_activity(CID, HOT_PHONE)[0]
-    assert (last.kind, last.by) == ("call", "ben")
-    sign_in(client, "anil")
-    assert "Ben" in client.get(f"{BASE}/lead/{key}").text  # who called last, so nobody calls twice
-    free = client.post(f"{BASE}/lead/{service.key(FREE_PHONE)}/call")
-    assert f"tel:{FREE_PHONE}" in free.text
+    assert (last.kind, last.by) == ("call", "anil")
+    sign_in(client, "admin", "boss-pass")
+    assert "Anil" in client.get(f"{BASE}/lead/{key}").text
 
 
 def test_salesman_changes_rating_stage_followup_and_comment(env) -> None:
     client, repo, service = env
+    r_hot = repo.get_rating(CID, HOT_PHONE)
+    r_hot.assigned_to = "anil"
+    r_hot.showroom = "Pattambi"
+    repo.save_rating(r_hot)
+
     key = service.key(HOT_PHONE)
+    # Other executive cannot modify anil's lead
+    sign_in(client, "ben")
+    denied_upd = client.post(f"{BASE}/lead/{key}/update", data={"stage": "lost", "comment": "hijack"})
+    assert denied_upd.status_code in (303, 403, 404)
+    assert repo.get_rating(CID, HOT_PHONE).stage == "new"
+
     sign_in(client)
     done = client.post(f"{BASE}/lead/{key}/update", data={
         "temp": "warm", "stage": "follow_up", "follow_up": "2026-10-20", "comment": "Will decide after Onam bonus"})
@@ -209,7 +239,9 @@ def test_manager_manages_the_team(env) -> None:
 
 def test_salesman_adds_a_lead_with_consent(env) -> None:
     client, repo, service = env
-    sign_in(client)
+    # Branch Manager adds a walk-in lead in Pattambi -> visible to Pattambi BM, hidden from Cochin executive
+    repo.save_staff(StaffUser(CID, "bm_p", "BM Pattambi", service.clock.now(), role="branch_manager", pin_hash=hash_pin("4821"), showroom="Pattambi"))
+    sign_in(client, "bm_p")
     assert client.get(f"{BASE}/new-lead").status_code == 200
     done = client.post(f"{BASE}/new-lead", data={
         "name": "Rashid", "phone": "98470 55512", "models": "swift", "budget": "6.5", "fuel": "petrol", "consent": "1"})
@@ -220,6 +252,9 @@ def test_salesman_adds_a_lead_with_consent(env) -> None:
     rating = repo.get_rating(CID, "+919847055512")
     assert rating.assigned_to is None and rating.temp == "warm" and rating.showroom == "Pattambi"
     assert client.get(done.headers["location"]).status_code == 200
+    # Unassigned branch lead is not directly accessible to another executive
+    sign_in(client, "ben")
+    assert client.get(done.headers["location"].split("?")[0]).status_code == 404
 
 
 def test_new_lead_needs_phone_and_a_need(env) -> None:
@@ -252,6 +287,11 @@ def test_list_links_open_the_lead_and_the_bot_made_lead_works(env) -> None:
 
 def test_pause_and_resume_the_ai_from_the_dashboard(env) -> None:
     client, repo, service = env
+    r_hot = repo.get_rating(CID, HOT_PHONE)
+    r_hot.assigned_to = "anil"
+    r_hot.showroom = "Pattambi"
+    repo.save_rating(r_hot)
+
     key = service.key(HOT_PHONE)
     sign_in(client)
     repo.get_or_create_customer(CID, HOT_PHONE, service.clock.now())
@@ -279,8 +319,19 @@ def test_stock_page_and_paging(env) -> None:
 
 def test_bulk_update_from_the_leads_table(env) -> None:
     client, repo, service = env
-    sign_in(client)
+    for p in (HOT_PHONE, FREE_PHONE):
+        r = repo.get_rating(CID, p)
+        r.assigned_to = "anil"
+        r.showroom = "Pattambi"
+        repo.save_rating(r)
+
     keys = [service.key(HOT_PHONE), service.key(FREE_PHONE)]
+    # Other executive cannot bulk-update anil's leads
+    sign_in(client, "ben")
+    unauth = client.post(f"{BASE}/leads/bulk", data={"keys": keys, "temp": "cold", "back": f"{BASE}/leads?tab=hot"})
+    assert "Pick at least one" in unquote(unauth.headers["location"])
+
+    sign_in(client)
     done = client.post(f"{BASE}/leads/bulk", data={"keys": keys, "temp": "cold", "back": f"{BASE}/leads?tab=hot"})
     assert done.status_code == 303 and "Updated 2 leads" in unquote(done.headers["location"])
     assert repo.get_rating(CID, HOT_PHONE).temp == "cold" and repo.get_rating(CID, FREE_PHONE).temp == "cold"

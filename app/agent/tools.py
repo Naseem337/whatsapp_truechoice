@@ -44,6 +44,9 @@ class ToolContext:
     photos: list[str] = field(default_factory=list)  # car ids whose main photo the router sends
     showroom: str | None = None  # showroom of the car shown this turn: decides which salesman gets the lead
     enforce_language: bool = True  # check the reply is in `language` (off for a new customer's "Hi")
+    number_id: str = ""
+    recommended_vehicle_ids: list[str] = field(default_factory=list)
+    interested_vehicle_id: str = ""
 
 
 @dataclass(frozen=True)
@@ -189,6 +192,10 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     cars = ctx.inventory.search_cars(query)
     if cars and cars[0].location:
         ctx.showroom = cars[0].location
+    for c in cars:
+        vid = (getattr(c, "source_id", "") or c.id).strip()
+        if vid and vid not in ctx.recommended_vehicle_ids:
+            ctx.recommended_vehicle_ids.append(vid)
     # One line per car instead of a JSON object each: same facts, about a third of the tokens.
     return ToolResult(_dump({"count": len(cars), "cars": [c.to_line() for c in cars]}))
 
@@ -201,6 +208,9 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     details = car.to_summary()
     if car.location:
         ctx.showroom = car.location  # the car they ask about is more specific than a search result
+    vid = (getattr(car, "source_id", "") or car.id).strip()
+    if vid and vid not in ctx.recommended_vehicle_ids:
+        ctx.recommended_vehicle_ids.append(vid)
     if not car.is_available:
         why = {"booked": "already booked by another customer", "sold": "sold",
                "coming_soon": "not ready for sale yet (under inspection); it may be available soon"}
@@ -237,7 +247,11 @@ def emi_estimate(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 
 
 def _hold_for_voice(ctx: ToolContext, tool: str, args: dict[str, Any]) -> ToolResult:
-    ctx.repo.set_pending_action(PendingAction(ctx.config.client_id, ctx.phone, tool, args, ctx.now))
+    action = PendingAction(ctx.config.client_id, ctx.phone, tool, args, ctx.now)
+    if ctx.number_id:
+        ctx.repo.set_pending_action(action, number_id=ctx.number_id)
+    else:
+        ctx.repo.set_pending_action(action)
     return ToolResult(_dump({
         "status": "needs_confirmation",
         "instruction": "Not saved yet. Read these details back to the customer in one short "
@@ -259,7 +273,7 @@ def save_enquiry(ctx: ToolContext, args: dict[str, Any], *, confirmed: bool = Fa
         customer.name = name
         ctx.repo.save_customer(customer)
     enquiry = Enquiry(ctx.config.client_id, ctx.phone, ctx.now, name=name, interest=interest,
-                budget=budget, notes=_text(args, "notes"), source=ctx.source)
+                budget=budget, notes=_text(args, "notes"), source=ctx.source, number_id=ctx.number_id)
     ctx.repo.create_enquiry(enquiry)
     ctx.saved.append(f"enquiry:{enquiry.id}")
     return ToolResult(_dump({"status": "saved", "message": "The sales team will contact the customer."}))
@@ -280,12 +294,18 @@ def save_requirement(ctx: ToolContext, args: dict[str, Any], *, confirmed: bool 
         max_km=_int(args, "max_km", 0, 2_000_000),
         notes=_text(args, "notes"),
         source=ctx.source,
+        number_id=ctx.number_id,
     )
     if not any([req.budget_max, req.min_year, req.make, req.model, req.fuel, req.max_km]):
         raise ToolArgError("give at least one of budget_max, model, make, fuel, min_year, max_km")
     if ctx.source == "voice" and not confirmed:
         return _hold_for_voice(ctx, "save_requirement", args)
-    for existing in ctx.repo.list_requirements(ctx.config.client_id, "active", ctx.phone):
+    existing_reqs = (
+        ctx.repo.list_requirements(ctx.config.client_id, "active", ctx.phone, number_id=ctx.number_id)
+        if ctx.number_id
+        else ctx.repo.list_requirements(ctx.config.client_id, "active", ctx.phone)
+    )
+    for existing in existing_reqs:
         if (existing.model, existing.make, existing.budget_max) == (req.model, req.make, req.budget_max):
             return ToolResult(_dump({"status": "already_saved"}))
     ctx.repo.set_consent(ctx.config.client_id, ctx.phone, source="voice" if ctx.source == "voice" else "chat",

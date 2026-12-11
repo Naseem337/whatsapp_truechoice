@@ -55,7 +55,7 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
         svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
 
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "bm_c", "Rajan", "2222", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se_c", "Anil", "3333", "Cochin", role="sales_executive")
         svc.add_salesman(boss, "se_p", "Binu", "4444", "Pattambi", role="sales_executive")
@@ -79,8 +79,8 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
         with TestClient(create_app(rt), follow_redirects=False) as raw_client:
             client = _csrf_client(raw_client, "pipe-secret")
 
-            # 1. Sales Manager sees both branches on /pipeline, plus stale indicator and List|Board toggle
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            # 1. Admin sees both branches on /pipeline, plus stale indicator and List|Board toggle
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
             sm_pipe = client.get(f"/d/{CID}/pipeline").text
             assert "CochinCreta" in sm_pipe and "PattambiSwift" in sm_pipe
             assert "4d (stale)" in sm_pipe
@@ -155,7 +155,7 @@ def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch):
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
 
         for idx, st in enumerate(("new", "contacted", "follow_up", "waiting_for_stock", "nurture")):
             repo.save_rating(
@@ -189,7 +189,7 @@ def test_direct_post_stage_sold_returns_400(tmp_path: Path, monkeypatch):
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
 
         phone = "+919800000201"
         repo.save_rating(
@@ -226,7 +226,7 @@ def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Pat
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
 
         phone = "+919800000301"
         repo.save_rating(
@@ -275,7 +275,7 @@ def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, mo
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "pipe-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "bm_c", "Rajan", "2222", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se_c", "Anil", "3333", "Cochin", role="sales_executive")
         svc.add_salesman(boss, "se_p", "Binu", "4444", "Pattambi", role="sales_executive")
@@ -319,9 +319,9 @@ def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, mo
             assert client.post(f"/d/{CID}/login", data={"username": "se_p", "pin": "4444"}).status_code == 303
             assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code == 404
 
-            # Marketing manager is not owner or sales/branch manager -> rejected (400)
+            # Marketing manager is not owner or branch manager -> rejected (404 hidden by scoping)
             assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "5555"}).status_code == 303
-            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code == 400
+            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code in (400, 403, 404)
 
             # Owner (se_c) sees the action on /pipeline
             assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303

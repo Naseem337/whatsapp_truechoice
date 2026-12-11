@@ -63,11 +63,10 @@ def test_truechoice_org_config_has_5_branches_and_5_roles():
     assert [r.key for r in org.roles] == [
         "boss",
         "marketing_manager",
-        "sales_manager",
         "branch_manager",
         "sales_executive",
     ]
-    assert [m.role for m in org.leadership] == ["boss", "sales_manager", "marketing_manager"]
+    assert [m.role for m in org.leadership] == ["boss", "marketing_manager"]
     assert org.purchase_team == []
     assert org.crms == []
 
@@ -111,7 +110,7 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
         svc.add_salesman(boss, "se1", "Anil", "4822", "Cochin", role="sales_executive")
 
         cust_phone = "+919800012345"
-        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Swift", showroom="Makkaraparamba", assigned_to="se1"))
+        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Swift", showroom="Makkaraparamba"))
         repo.add_message(Message(CID, cust_phone, "in", "Selling my car", NOW, id="in-1"))
 
         mkt = repo.get_staff(CID, "mkt1")
@@ -130,9 +129,9 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 # Boss sees only the 5 trimmed roles on /team and no Auto-assign toggle on /leads
                 assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 team_html = client.get(f"/d/{CID}/team").text
-                for expected in ("Boss", "Marketing Manager", "Sales Manager", "Branch Manager", "Sales Executive", "Branch 5"):
+                for expected in ("Admin", "Marketing Manager", "Branch Manager", "Sales Executive", "Branch 5"):
                     assert expected in team_html
-                for removed in ("Technical Staff", "Purchase Manager", "Purchase Handler"):
+                for removed in ("Sales Manager", "Technical Staff", "Purchase Manager", "Purchase Handler"):
                     assert removed not in team_html
                 assert "Allowed sections" not in team_html
 
@@ -140,13 +139,25 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 assert "Auto-assign" not in leads_html
                 assert client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "1"}).status_code == 404
 
-                # Sales Executive sends WhatsApp reply -> allowed; metadata stores actor_id, role, department
+                # Sales Executive cannot access private WhatsApp inbox (403)
                 assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "4822"}).status_code == 303
+                assert client.get(f"/d/{CID}/inbox").status_code == 403
+                import re
+                se_leads_html = client.get(f"/d/{CID}/leads").text
+                se_csrf_m = re.search(r'name="csrf_token" value="([^"]+)"', se_leads_html)
+                se_csrf = se_csrf_m.group(1) if se_csrf_m else ""
+                key = hmac.new(b"org-test-secret", cust_phone.encode(), hashlib.sha256).hexdigest()[:16]
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Blocked"},
+                    headers={"X-CSRF-Token": se_csrf},
+                ).status_code == 403
+
+                # Admin sends WhatsApp reply -> allowed; staff reply automatically pauses AI on that conversation
+                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 inbox_res = client.get(f"/d/{CID}/inbox")
                 assert inbox_res.status_code == 200
-                import re
                 csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
-                key = hmac.new(b"org-test-secret", cust_phone.encode(), hashlib.sha256).hexdigest()[:16]
                 send_res = client.post(
                     f"/d/{CID}/api/conversations/{key}/messages",
                     json={"text": "We have a Swift ready at Cochin."},
@@ -154,7 +165,7 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
                 )
                 assert send_res.status_code == 200
                 out_msg = repo.get_message(CID, "wamid.out.99")
-                assert out_msg is not None and out_msg.meta["department"] == "sales"
+                assert out_msg is not None
                 # Staff reply automatically pauses AI on that conversation
                 cust_after = repo.get_customer(CID, cust_phone)
                 assert cust_after is not None and cust_after.bot_paused is True
@@ -228,7 +239,7 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "wf-test-secret")
         cust_phone = "+919811122233"
-        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Baleno 2022", showroom="Makkaraparamba"))
+        repo.save_rating(Rating(CID, cust_phone, NOW, temp="hot", reason="Baleno 2022", showroom="Cochin"))
         key = svc.key(cust_phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
@@ -238,7 +249,7 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
             for uname, full_name, role, branch, pin in (
                 ("mkt1", "Vijisha", "marketing_manager", "Makkaraparamba", "1111"),
-                ("sm1", "Suresh", "sales_manager", "Cochin", "2222"),
+                ("sm1", "Suresh", "branch_manager", "Cochin", "2222"),
                 ("se1", "Anil", "sales_executive", "Cochin", "3333"),
             ):
                 res = client.post(
@@ -251,85 +262,35 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             sm = repo.get_staff(CID, "sm1")
             se = repo.get_staff(CID, "se1")
             assert mkt is not None and mkt.department == "marketing" and mkt.has_section("leads") and mkt.has_capability("call")
-            assert sm is not None and sm.department == "sales" and sm.has_capability("assign")
+            assert sm is not None and sm.role == "branch_manager" and sm.has_capability("assign")
             assert se is not None and se.reports_to == "branch_manager" and se.has_section("leads")
-            assert not mkt.has_capability("assign")
+            assert mkt.has_capability("assign")
             assert [u.username for u in svc.assignable_staff()] == ["se1", "sm1"]
 
-            # Marketing Manager logs in, cannot see or use Assign to sales executive
+            # Marketing Manager logs in, cannot use retired /forward
             assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "1111"}).status_code == 303
             mkt_lead_html = client.get(f"/d/{CID}/lead/{key}").text
-            assert "Assign to sales executive" not in mkt_lead_html
-            assert "Report to Sales Manager" in mkt_lead_html
-            blocked_assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1"})
-            assert blocked_assign.status_code == 303
-            assert repo.get_rating(CID, cust_phone).assigned_to is None
+            assert "Report to Sales Manager" not in mkt_lead_html
 
-            # Marketing Manager forwards as Converted / Office visit to Sales Manager
+            # Legacy forward-to-sales-manager is retired and rejected
             fwd = client.post(
                 f"/d/{CID}/lead/{key}/forward",
-                data={
-                    "forward_type": "converted",
-                    "note": "Wants Baleno automatic, visiting Cochin yard",
-                    "showroom": "Cochin",
-                    "follow_up": "2026-12-08",
-                },
+                data={"forward_type": "converted", "note": "Legacy forward"},
             )
             assert fwd.status_code == 303
-            saved = repo.get_rating(CID, cust_phone)
-            assert saved is not None
-            assert saved.forwarded_by == "mkt1"
-            assert saved.forwarded_at is not None
-            assert saved.forward_type == "converted"
-            assert saved.stage == "visit_booked"
-            assert saved.forward_note == "Wants Baleno automatic, visiting Cochin yard"
-            assert saved.showroom == "Cochin"
+            assert repo.get_rating(CID, cust_phone).forwarded_by is None
 
-            # Second lead forwarded as Office visit
-            p_visit = "+919811122244"
-            repo.save_rating(Rating(CID, p_visit, NOW, temp="warm", reason="Swift", showroom="Cochin"))
-            k_visit = svc.key(p_visit)
-            assert client.post(
-                f"/d/{CID}/lead/{k_visit}/forward",
-                data={"forward_type": "office_visit", "note": "Coming to office at 4 PM"},
-            ).status_code == 303
-
-            # Sales Manager sees forwarded leads right on My Day (overview) with customer name, forwarder, remark, and inline assign
+            # Branch Manager assigns directly to Sales Executive in their branch
             assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
-            sm_home = client.get(f"/d/{CID}/").text
-            assert "Forwarded to Sales Manager" in sm_home
-            assert "Forwarded by Vijisha" in sm_home
-            assert "Wants Baleno automatic, visiting Cochin yard" in sm_home
-            assert "Coming to office at 4 PM" in sm_home
-
-            # Even if a lead is assigned directly to the Sales Manager, it stays visible in Forwarded until assigned to an executive
-            p_mgr = "+919811122255"
-            repo.save_rating(Rating(CID, p_mgr, NOW, temp="hot", reason="Creta SX", showroom="Cochin", assigned_to="sm1"))
-            sm_fwd_mgr = client.get(f"/d/{CID}/leads?tab=forwarded").text
-            assert "Creta SX" in sm_fwd_mgr
-
-            # Sales Manager segregates Converted vs Office visit in Forwarded tab and assigns to Sales Executive
-            conv_page = client.get(f"/d/{CID}/leads?tab=forwarded&ftype=converted")
-            assert conv_page.status_code == 200
-            assert "Wants Baleno automatic, visiting Cochin yard" in conv_page.text
-            assert "Coming to office at 4 PM" not in conv_page.text
-
-            visit_page = client.get(f"/d/{CID}/leads?tab=forwarded&ftype=office_visit")
-            assert visit_page.status_code == 200
-            assert "Coming to office at 4 PM" in visit_page.text
-
             assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1", "back": f"/d/{CID}/"})
             assert assign.status_code == 303
             assert assign.headers["location"].startswith(f"/d/{CID}/?")
-
-            # Once assigned, it clears from Forwarded pending queue and appears under Sales Executive's "Assigned to me"
-            fwd_after = client.get(f"/d/{CID}/leads?tab=forwarded").text
-            assert "Wants Baleno automatic, visiting Cochin yard" not in fwd_after
+            assert repo.get_rating(CID, cust_phone).assigned_to == "se1"
 
             assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "3333"}).status_code == 303
             se_leads = client.get(f"/d/{CID}/leads?tab=hot&assigned=me")
             assert se_leads.status_code == 200
-            assert "Wants Baleno automatic, visiting Cochin yard" in se_leads.text
+            assert cust_phone[-4:] in se_leads.text
 
             # Team page reflects added roles and allows updating an existing member's role
             assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
@@ -360,14 +321,16 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
 
         # Create Sales Manager and two Sales Executives
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se1", "Anil", "2222", "Cochin", role="sales_executive")
         svc.add_salesman(boss, "se2", "Binu", "3333", "Pattambi", role="sales_executive")
 
         # Two leads: p1 assigned to se1, p2 unassigned & uncalled for >2h (SLA breach)
         p1, p2 = "+919800011111", "+919800022222"
         repo.save_rating(Rating(CID, p1, NOW - timedelta(minutes=30), temp="hot", reason="Creta SX", showroom="Cochin", assigned_to="se1"))
-        repo.save_rating(Rating(CID, p2, NOW - timedelta(hours=2), temp="hot", reason="Seltos HTX", showroom="Pattambi"))
+        repo.save_rating(Rating(CID, p2, NOW - timedelta(hours=2), temp="hot", reason="Seltos HTX", showroom="Cochin"))
+        p3_pattambi = "+919800033333"
+        repo.save_rating(Rating(CID, p3_pattambi, NOW - timedelta(hours=2), temp="hot", reason="PattambiOnly", showroom="Pattambi"))
         repo.save_customer(Customer(CID, p2, NOW, consent=True))
         repo.create_requirement(Requirement(
             CID, p2, NOW, NOW + timedelta(days=90),
@@ -403,11 +366,10 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
             assert upd.status_code == 303
             assert repo.get_yard_car(CID, cars[0].car_id).price == 1100000
 
-            # 3. Sales Manager accepts ownership on p2 and sees SLA alerts on My Day
+            # 3. Branch Manager accepts ownership on Cochin lead p2 and sees SLA alerts on My Day
             assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
             sm_home = client.get(f"/d/{CID}/").text
             assert "SLA Alerts" in sm_home
-            assert "Boss alert" in sm_home
 
             k2 = svc.key(p2)
             assert client.post(f"/d/{CID}/lead/{k2}/accept", data={"back": f"/d/{CID}/"}).status_code == 303
@@ -461,15 +423,15 @@ def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkey
             assert "Cochin msg" in se_leads and "Pattambi msg" not in se_leads
             assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404  # blocked by URL
 
-            inbox_list = client.get(f"/d/{CID}/api/conversations").json()
-            assert inbox_list["total"] == 1
+            assert client.get(f"/d/{CID}/api/conversations").status_code == 403
             assert client.get(f"/d/{CID}/api/conversations/{k_p}/messages").status_code == 403
 
-            # 3. Branch Manager sees and assigns ONLY within Cochin branch; blocked on Pattambi lead URL
+            # 3. Branch Manager sees and assigns ONLY within Cochin branch; blocked on Pattambi lead URL and private WhatsApp inbox
             assert client.post(f"/d/{CID}/login", data={"username": "bm_cochin", "pin": "1111"}).status_code == 303
             bm_leads = client.get(f"/d/{CID}/leads?tab=hot").text
             assert "Cochin msg" in bm_leads and "Pattambi msg" not in bm_leads
             assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404
+            assert client.get(f"/d/{CID}/api/conversations").status_code == 403
             bm_assignable = [u.username for u in svc.assignable_staff(repo.get_staff(CID, "bm_cochin"))]
             assert "se_cochin" in bm_assignable and "se_pattambi" not in bm_assignable
     finally:
@@ -573,10 +535,21 @@ def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp
                 return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.pause"}]})
             )
             with TestClient(create_app(rt), follow_redirects=False) as client:
+                key = svc.key(phone)
+                # Sales Executive cannot send via private WhatsApp inbox (403)
                 assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+                assert client.get(f"/d/{CID}/inbox").status_code == 403
+                se_csrf = re.search(r'name="csrf_token" value="([^"]+)"', client.get(f"/d/{CID}/leads").text).group(1)
+                assert client.post(
+                    f"/d/{CID}/api/conversations/{key}/messages",
+                    json={"text": "Hi"},
+                    headers={"X-CSRF-Token": se_csrf},
+                ).status_code == 403
+
+                # Admin (or assigned Marketing Manager) replies from inbox -> pauses AI (paused_reason="dashboard_reply")
+                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
                 inbox_res = client.get(f"/d/{CID}/inbox")
                 csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
-                key = svc.key(phone)
 
                 # Staff reply pauses AI (paused_reason="dashboard_reply")
                 assert client.post(

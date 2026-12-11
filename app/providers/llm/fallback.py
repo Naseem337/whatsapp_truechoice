@@ -2,11 +2,25 @@
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import time
 from collections.abc import Callable
+from typing import Any
 
 from app.providers.llm.base import ChatMessage, LLMError, LLMProvider, LLMResponse, ToolSpec
+
+_ATTEMPT_OBSERVER: contextvars.ContextVar[Callable[..., None] | None] = contextvars.ContextVar(
+    "fallback_attempt_observer", default=None
+)
+
+
+def set_fallback_observer(fn: Callable[..., None] | None) -> contextvars.Token:
+    return _ATTEMPT_OBSERVER.set(fn)
+
+
+def reset_fallback_observer(token: contextvars.Token) -> None:
+    _ATTEMPT_OBSERVER.reset(token)
 
 log = logging.getLogger(__name__)
 
@@ -59,12 +73,31 @@ class FallbackLLM:
     ) -> LLMResponse:
         failures: list[str] = []
         refusal: LLMResponse | None = None
+        observer = _ATTEMPT_OBSERVER.get()
+        attempt_idx = 0
         for attempt in range(2):
             waits: list[float] = []
             for provider in self._order():
+                attempt_idx += 1
+                t0 = time.monotonic()
                 try:
                     response = provider.complete(system, messages, tools, max_tokens)
                 except LLMError as exc:
+                    lat_ms = int((time.monotonic() - t0) * 1000)
+                    if observer is not None:
+                        try:
+                            observer(
+                                provider=getattr(exc, "provider", None) or getattr(provider, "name", "unknown"),
+                                model=getattr(provider, "model", "") or "",
+                                status="failed",
+                                error=str(exc),
+                                latency_ms=lat_ms,
+                                attempt_number=attempt_idx,
+                                is_fallback=(attempt_idx > 1),
+                                recovered_by_fallback=False,
+                            )
+                        except Exception:
+                            pass
                     log.warning("LLM provider failed, trying next: %s", exc)
                     failures.append(str(exc))
                     if exc.retryable:
@@ -73,12 +106,48 @@ class FallbackLLM:
                     if exc.retry_after is not None:
                         waits.append(exc.retry_after)
                     continue
+                lat_ms = int((time.monotonic() - t0) * 1000)
                 self._resting_until.pop(provider.name, None)
                 if response.stop_reason == "refusal":
+                    if observer is not None:
+                        try:
+                            u = getattr(response, "usage", None)
+                            observer(
+                                provider=getattr(response, "provider", "") or getattr(provider, "name", "unknown"),
+                                model=getattr(response, "model", "") or "",
+                                status="failed",
+                                error="refusal",
+                                input_tokens=int(u.input_tokens) if u is not None else None,
+                                output_tokens=int(u.output_tokens) if u is not None else None,
+                                cached_input_tokens=int(u.cached_input_tokens) if u is not None else None,
+                                latency_ms=lat_ms,
+                                attempt_number=attempt_idx,
+                                is_fallback=(attempt_idx > 1),
+                                recovered_by_fallback=False,
+                            )
+                        except Exception:
+                            pass
                     log.warning("LLM provider %s refused, trying next", provider.name)
                     failures.append(f"[{provider.name}] refused")
                     refusal = response
                     continue
+                if observer is not None:
+                    try:
+                        u = getattr(response, "usage", None)
+                        observer(
+                            provider=getattr(response, "provider", "") or getattr(provider, "name", "unknown"),
+                            model=getattr(response, "model", "") or "",
+                            status="success",
+                            input_tokens=int(u.input_tokens) if u is not None else None,
+                            output_tokens=int(u.output_tokens) if u is not None else None,
+                            cached_input_tokens=int(u.cached_input_tokens) if u is not None else None,
+                            latency_ms=lat_ms,
+                            attempt_number=attempt_idx,
+                            is_fallback=(attempt_idx > 1),
+                            recovered_by_fallback=bool(failures),
+                        )
+                    except Exception:
+                        pass
                 if failures:
                     log.info("LLM answered by fallback provider %s", provider.name)
                 return response

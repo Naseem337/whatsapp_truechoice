@@ -65,6 +65,7 @@ class Customer:
     last_outbound_at: datetime | None = None
     last_read_at: datetime | None = None
     number_id: str | None = None
+    customer_id: str = ""
 
     @property
     def opted_out(self) -> bool:
@@ -91,6 +92,9 @@ class Message:
     sender: str | None = None
     error: str | None = None
     seq: int | None = field(default=None, compare=False)
+    number_id: str = ""
+    conversation_id: str = ""
+    number_attribution_status: str = "resolved"
 
     @property
     def origin(self) -> str:
@@ -131,6 +135,8 @@ class Enquiry:
     status: EnquiryStatus = "new"
     source: str = "chat"  # chat | voice | handoff | dashboard
     updated_at: datetime | None = None
+    number_id: str = ""
+    conversation_id: str = ""
 
 
 LeadStatus = Literal["pending_consent", "active", "notified", "expired", "opted_out"]
@@ -355,6 +361,10 @@ class StaffUser:
     role_label: str = ""
     allowed_sections: tuple[str, ...] = ()
     capabilities: tuple[str, ...] = ()
+    employee_id: str = ""
+    branch_id: str = ""
+    requires_branch_assignment: bool = False
+    auth_version: int = 1
 
     @property
     def display_role(self) -> str:
@@ -362,17 +372,17 @@ class StaffUser:
 
     @property
     def is_admin(self) -> bool:
-        return self.role == "admin" or "*" in self.allowed_sections or "manage_team" in self.capabilities
+        return self.role in ("admin", "boss") or "*" in self.allowed_sections or "manage_team" in self.capabilities
 
     def has_section(self, section: str) -> bool:
-        if self.role == "admin" or "*" in self.allowed_sections:
+        if self.is_admin or "*" in self.allowed_sections:
             return True
         if self.allowed_sections:
             return section in self.allowed_sections
         return section in LEGACY_SALESMAN_SECTIONS
 
     def has_capability(self, capability: str) -> bool:
-        if self.role == "admin" or "*" in self.capabilities:
+        if self.is_admin or "*" in self.capabilities:
             return True
         if self.capabilities:
             return capability in self.capabilities
@@ -415,6 +425,8 @@ class Requirement:
     still_looking_sent_at: datetime | None = None
     last_near_match_at: datetime | None = None
     updated_at: datetime | None = None
+    number_id: str = ""
+    conversation_id: str = ""
 
 
 @dataclass
@@ -437,6 +449,8 @@ class AlertLog:
     wa_message_id: str | None = None
     reason: str | None = None
     updated_at: datetime | None = None
+    number_id: str = ""
+    conversation_id: str = ""
 
 
 @dataclass

@@ -85,6 +85,7 @@ def test_production_startup_refuses_default_or_unwritable_data_dir(tmp_path: Pat
     monkeypatch.setattr(settings_mod, "DEFAULT_DATA_DIR", app_data)
     monkeypatch.setenv("ENV", "production")
     monkeypatch.setenv("DATA_DIR", str(app_data))
+    monkeypatch.setenv("SQLITE_PATH", str(app_data / "app.sqlite3"))
     s_explicit = Settings()
     repo_ok = build_repository(s_explicit)
     repo_ok.close()

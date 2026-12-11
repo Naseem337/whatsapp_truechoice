@@ -37,7 +37,7 @@ def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch)
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6e-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "bm_c", "Rajan", "2222", "Cochin", role="branch_manager")
         svc.add_salesman(boss, "se_c", "Anil", "3333", "Cochin", role="sales_executive")
         svc.add_salesman(boss, "se_p", "Binu", "4444", "Pattambi", role="sales_executive")
@@ -63,8 +63,8 @@ def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch)
             assert "CochinLead" in csv_bm and "PattambiLead" not in csv_bm
             assert client.get(f"/d/{CID}/reports").status_code == 403
 
-            # Sales manager sees /reports and can export valid XLSX
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+            # Admin sees /reports and can export valid XLSX
+            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
             assert client.get(f"/d/{CID}/reports").status_code == 200
             xlsx_resp = client.get(f"/d/{CID}/leads/export?format=xlsx&tab=hot")
             assert xlsx_resp.status_code == 200
@@ -122,7 +122,7 @@ def test_export_formula_injection_escaping(tmp_path: Path, monkeypatch):
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6e-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
 
         for idx, payload in enumerate(("=CMD()|'/C calc'!A0", "+SUM(1,2)", "-1+1", "@SUM(A1)"), 1):
             p = f"+91987774020{idx}"
@@ -155,7 +155,7 @@ def test_export_audit_log_written_and_visible_to_boss(tmp_path: Path, monkeypatc
         cfg = load_client_config(CID, CLIENTS_DIR)
         svc = DashboardService(cfg, repo, FixedClock(NOW), "p6e-secret")
         boss = StaffUser(CID, "admin", "Boss", NOW, role="admin")
-        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="sales_manager")
+        svc.add_salesman(boss, "sm1", "Fariz", "1111", "Cochin", role="branch_manager")
 
         p = "+919877740301"
         repo.save_customer(Customer(CID, p, NOW, name="AuditLead"))
