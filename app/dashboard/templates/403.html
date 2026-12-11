@@ -1,0 +1,13 @@
+{% extends "shell.html" %}
+{% block title %}Access Denied{% endblock %}
+{% block crumbs %}<h1>Access Denied</h1>{% endblock %}
+{% block page %}
+<section class="panel" style="max-width:520px;margin:40px auto;padding:28px;text-align:center;">
+  <div style="display:inline-flex;align-items:center;justify-content:center;width:48px;height:48px;border-radius:999px;background:#fef2f2;color:#dc2626;font-weight:700;font-size:16px;margin-bottom:12px;">
+    403
+  </div>
+  <h2 style="margin:0 0 8px;font-size:18px;">Access Denied</h2>
+  <p style="margin:0 0 18px;color:var(--muted,#64748b);font-size:14px;">{{ detail or "You do not have permission to view this page with your current role." }}</p>
+  <a class="btn primary" href="{{ base }}/">Return to Dashboard</a>
+</section>
+{% endblock %}

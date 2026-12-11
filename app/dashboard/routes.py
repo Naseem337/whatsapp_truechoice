@@ -140,9 +140,10 @@ def _page(request: Request, name: str, client_id: str, **context) -> HTMLRespons
             cookie = request.cookies.get(COOKIE) or ""
             context["csrf_token"] = sessions.csrf_token(cookie, client_id, user.username) if cookie else ""
     context.setdefault("csrf_token", "")
+    status_code = int(context.pop("status_code", 200))
     context.update(client_id=client_id, base=f"/d/{client_id}", shop=runtime.config.display_name,
                    theme=THEME, brand_contrast=BRAND_CONTRAST, logo_url=logo, now=runtime.clock.now())
-    return templates.TemplateResponse(request, name, context)
+    return templates.TemplateResponse(request, name, context, status_code=status_code)
 
 
 def _resolve_user(service: DashboardService, sessions: Sessions, token: str | None, client_id: str) -> StaffUser | None:
@@ -609,7 +610,7 @@ def reports(request: Request, client_id: str, date_from: str = "", date_to: str 
     if not user:
         return _login_redirect(client_id)
     if not DashboardService.can_view_reports(user):
-        raise HTTPException(403, "Forbidden")
+        return _page(request, "403.html", client_id, user=user, active="home", detail="Reports access is restricted to Admin.", status_code=403)
     data = service.reports_data(user, date_from=date_from, date_to=date_to)
     return _page(request, "reports.html", client_id, user=user, active="reports", msg=msg, data=data)
 
@@ -625,7 +626,7 @@ def reports_export(
     if not user:
         return _login_redirect(client_id)
     if not DashboardService.can_view_reports(user):
-        raise HTTPException(403, "Forbidden")
+        return _page(request, "403.html", client_id, user=user, active="home", detail="Reports access is restricted to Admin.", status_code=403)
     data = service.reports_data(user, date_from=date_from, date_to=date_to)
     table_headers = {
         "leads_source_score": ["Source", "Score", "Count"],
@@ -1218,7 +1219,7 @@ def inbox_page(request: Request, client_id: str, key: str = "", filter: str = "a
     if not user:
         return _login_redirect(client_id)
     if normalize_role(user.role) not in ("admin", "marketing_manager"):
-        raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
+        return _page(request, "403.html", client_id, user=user, active="home", detail="WhatsApp inbox access is restricted to Admin and Marketing Manager.", status_code=403)
     if redir := _require_section(client_id, user, "inbox", "whatsapp"):
         return redir
     inbox = _inbox_service(request, client_id)

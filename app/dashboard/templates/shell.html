@@ -21,7 +21,7 @@
     <div class="side-lbl">Work</div>
     <nav class="side-nav">
       {% if user.has_section("overview") %}<a class="nav{% if active == 'home' %} on{% endif %}" href="{{ base }}/">{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>{% endif %}
-      {% if user.has_section("inbox") or user.has_section("whatsapp") %}<a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>{% endif %}
+      {% if user.role in ("admin", "boss", "marketing_manager") and (user.has_section("inbox") or user.has_section("whatsapp")) %}<a class="nav{% if active == 'inbox' %} on{% endif %}" href="{{ base }}/inbox">{{ icon("message-circle") }}<span>Inbox</span>{% if unread_n %}<b class="count num" data-nav-unread>{{ unread_n }}</b>{% endif %}</a>{% endif %}
       {% if user.has_section("leads") or user.has_section("calls") %}<a class="nav{% if active == 'leads' %} on{% endif %}" href="{{ base }}/leads?tab=hot">{{ icon("message") }}<span>Leads</span>{% if hot %}<b class="count num">{{ hot }}</b>{% endif %}</a>{% endif %}
       {% if user.has_section("leads") %}<a class="nav{% if active == 'pipeline' %} on{% endif %}" href="{{ base }}/pipeline">{{ icon("list") }}<span>Pipeline</span></a>{% endif %}
       {% if user.has_section("stock") %}<a class="nav{% if active == 'stock' %} on{% endif %}" href="{{ base }}/stock">{{ icon("car") }}<span>Stock</span></a>{% endif %}
@@ -29,7 +29,7 @@
         <a class="nav{% if active == 'waiting_stock' %} on{% endif %}" href="{{ base }}/waiting-stock">{{ icon("clock") }}<span>Waiting Stock</span></a>
         <a class="nav{% if active == 'auto_match_log' %} on{% endif %}" href="{{ base }}/auto-match-log">{{ icon("bell") }}<span>Auto-Match Log</span></a>
       {% endif %}
-      {% if user.role in ("admin", "boss", "sales_manager", "marketing_manager") %}
+      {% if user.role in ("admin", "boss") %}
         <a class="nav{% if active == 'reports' %} on{% endif %}" href="{{ base }}/reports">{{ icon("file-text") }}<span>Reports</span></a>
       {% endif %}
       {% if user.has_section("new_lead") %}<a class="nav{% if active == 'new' %} on{% endif %}" href="{{ base }}/new-lead">{{ icon("user-plus") }}<span>New lead</span></a>{% endif %}
@@ -70,7 +70,7 @@
 
   <nav class="tabbar" aria-label="Main">
     {% if user.has_section("overview") %}<a href="{{ base }}/"{% if active == 'home' %} class="on"{% endif %}>{{ icon("home") }}<span>{% if is_admin %}Overview{% else %}My day{% endif %}</span></a>{% endif %}
-    {% if user.has_section("inbox") or user.has_section("whatsapp") %}<a href="{{ base }}/inbox"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message-circle") }}<span>Inbox</span></a>{% endif %}
+    {% if user.role in ("admin", "boss", "marketing_manager") and (user.has_section("inbox") or user.has_section("whatsapp")) %}<a href="{{ base }}/inbox"{% if active == 'inbox' %} class="on"{% endif %}>{{ icon("message-circle") }}<span>Inbox</span></a>{% endif %}
     {% if user.has_section("leads") or user.has_section("calls") %}<a href="{{ base }}/leads?tab=hot"{% if active == 'leads' %} class="on"{% endif %}>{{ icon("message") }}<span>Leads</span></a>{% endif %}
     {% if user.has_section("stock") %}<a href="{{ base }}/stock"{% if active == 'stock' %} class="on"{% endif %}>{{ icon("car") }}<span>Stock</span></a>{% endif %}
     {% if user.has_section("new_lead") %}<a href="{{ base }}/new-lead"{% if active == 'new' %} class="on"{% endif %}>{{ icon("plus") }}<span>New</span></a>{% endif %}

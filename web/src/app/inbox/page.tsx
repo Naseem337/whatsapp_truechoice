@@ -1,6 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
+import AccessDenied from "@/components/AccessDenied";
 import AssignHotLeadModal from "@/components/AssignHotLeadModal";
 import Shell from "@/components/Shell";
 import { apiFetch } from "@/lib/api";
@@ -116,7 +117,13 @@ export default function InboxPage() {
 
   return (
     <Shell title="WhatsApp Inbox">
-      {(me) => (
+      {(me) =>
+        !["admin", "boss", "marketing_manager"].includes(me.user.role) ? (
+          <AccessDenied
+            title="WhatsApp Inbox Restricted"
+            message="WhatsApp Inbox access is restricted to Admin and Marketing Manager."
+          />
+        ) : (
         <div className="space-y-3">
           {unassigned ? (
             <div className="bg-amber-50 border border-amber-200 text-amber-900 rounded-xl p-4 text-sm">
@@ -271,7 +278,8 @@ export default function InboxPage() {
             />
           ) : null}
         </div>
-      )}
+        )
+      }
     </Shell>
   );
 }

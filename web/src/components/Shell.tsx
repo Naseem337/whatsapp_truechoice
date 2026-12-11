@@ -217,7 +217,7 @@ export default function Shell({ title, actions, children }: ShellProps) {
   const isMktOrBoss = ["admin", "boss", "marketing_manager"].includes(u.role);
   const isBranchMgr = u.role === "branch_manager" || u.role === "sales_manager";
   const isSalesExec = u.role === "sales_executive" || u.role === "salesman";
-  const canReports = isMktOrBoss || isBranchMgr;
+  const canReports = u.is_admin || isBranchMgr;
   const nav: { href: string; label: string; show: boolean; badge?: number }[] = isSalesExec
     ? [
         { href: "/", label: "My Dashboard", show: true },
@@ -247,7 +247,7 @@ export default function Shell({ title, actions, children }: ShellProps) {
     : [
         { href: "/", label: u.is_admin ? "Overview" : "My day", show: hasSection(u, "overview") },
         { href: "/ai-leads", label: "AI Leads", show: isMktOrBoss },
-        { href: "/inbox", label: "Inbox", show: isMktOrBoss && (hasSection(u, "inbox") || hasSection(u, "whatsapp")), badge: me.unread_chats },
+        { href: "/inbox", label: "Inbox", show: isMktOrBoss, badge: me.unread_chats },
         { href: "/whatsapp-assistance", label: "WA Assistance", show: isMktOrBoss },
         { href: "/leads", label: "Leads", show: hasSection(u, "leads") || hasSection(u, "calls"), badge: me.counts?.hot || 0 },
         { href: "/opportunities", label: u.role === "marketing_manager" ? "My Forwarded Leads" : "Assigned Leads", show: true },

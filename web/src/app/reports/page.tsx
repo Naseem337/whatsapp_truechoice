@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import AccessDenied from "@/components/AccessDenied";
 import Shell from "@/components/Shell";
 import { apiFetch, downloadExport, MeResponse } from "@/lib/api";
 
@@ -132,6 +133,11 @@ export default function ReportsPage() {
       {(me: MeResponse) =>
         me.user.role === "branch_manager" || me.user.role === "sales_manager" ? (
           <BranchReportsBody />
+        ) : !me.user.is_admin ? (
+          <AccessDenied
+            title="Reports Restricted"
+            message="Reports access is restricted to Admin and Branch Manager."
+          />
         ) : !data ? (
           <div className="text-sm text-slate-500">Loading reports…</div>
         ) : (

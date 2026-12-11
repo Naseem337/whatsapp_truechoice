@@ -96,6 +96,7 @@ export async function downloadExport(dashboardSubPath: string, filename: string)
 
 export function hasSection(user: StaffUser | null | undefined, section: string): boolean {
   if (!user) return false;
+  if (user.is_admin) return true;
   return user.sections.includes("*") || user.sections.includes(section);
 }
 
