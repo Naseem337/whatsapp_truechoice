@@ -32,17 +32,32 @@ STOCK = MockInventoryAdapter([car("TC-A72F0B"), car("TC-000002"), car("TC-000003
                               car("TC-NOPHOT", image=None)])
 
 
-def ctx(clients_dir: Path) -> ToolContext:
-    return ToolContext(load_client_config("truechoice", clients_dir), None, STOCK, PHONE,
+def ctx(clients_dir: Path, repo: SQLiteRepository) -> ToolContext:
+    return ToolContext(load_client_config("truechoice", clients_dir), repo, STOCK, PHONE,
                        datetime(2026, 10, 20, tzinfo=timezone.utc))
 
 
-def test_photo_tool_queues_main_photo_max_three(clients_dir) -> None:
-    c = ctx(clients_dir)
+def test_photo_tool_queues_main_photo_max_three(clients_dir, tmp_path) -> None:
+    repo = SQLiteRepository(tmp_path / "photo_tool.db")
+    c = ctx(clients_dir, repo)
     result = json.loads(send_car_photo(c, {"car_ids": ["tc-a72f0b", "TC-A72F0B", "TC-000002", "TC-000003",
                                                        "TC-000004", "TC-NOPHOT", "TC-MISSING"]}).content)
     assert c.photos == ["TC-A72F0B", "TC-000002", "TC-000003"]  # deduped, at most 3
     assert result["no_photo_for"] == ["TC-NOPHOT", "TC-MISSING"] and "team sends them" in result["note"]
+    repo.close()
+
+
+def test_photo_already_sent_in_chat_is_not_sent_again(clients_dir, tmp_path) -> None:
+    from app.storage.models import Message
+    repo = SQLiteRepository(tmp_path / "photo_again.db")
+    now = datetime(2026, 10, 20, tzinfo=timezone.utc)
+    repo.add_message(Message("truechoice", PHONE, "out", "[photo] earlier", now, source="ai_agent",
+                             meta={"photo": "TC-A72F0B"}))
+    c = ctx(clients_dir, repo)
+    result = json.loads(send_car_photo(c, {"car_ids": ["TC-A72F0B", "TC-000002"]}).content)
+    assert c.photos == ["TC-000002"]  # the first car's photo is already in the chat
+    assert result["photo_already_sent_above"] == ["TC-A72F0B"]
+    repo.close()
 
 
 def test_caption() -> None:

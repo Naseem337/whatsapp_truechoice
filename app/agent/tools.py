@@ -322,22 +322,36 @@ def save_requirement(ctx: ToolContext, args: dict[str, Any], *, confirmed: bool 
 MAX_PHOTOS_PER_TURN = 3  # cost control: one main photo per car, at most 3 cars per message
 
 
+def _photos_already_sent(ctx: ToolContext) -> set[str]:
+    """Car ids whose photo the bot already sent to this customer (recent chat history)."""
+    sent: set[str] = set()
+    for msg in ctx.repo.list_messages(ctx.config.client_id, ctx.phone, limit=200):
+        if msg.direction == "out" and msg.meta.get("photo"):
+            sent.add(str(msg.meta["photo"]).upper())
+    return sent
+
+
 def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     ids = args.get("car_ids")
     ids = [ids] if isinstance(ids, str) else ids
     if not isinstance(ids, list) or not ids:
         raise ToolArgError("give car_ids, e.g. ['TC-A72F0B']")
-    queued, missing = [], []
+    queued, missing, already = [], [], []
+    sent_before = _photos_already_sent(ctx)
     for raw in ids:
         car_id = str(raw).strip().upper()
         car = ctx.inventory.get_car(car_id)
         if car is None or not car.image_url:
             missing.append(car_id)
+        elif car_id in sent_before:
+            already.append(car_id)  # this chat already has its photo: never send it twice
         elif car_id not in ctx.photos and len(ctx.photos) < MAX_PHOTOS_PER_TURN:
             ctx.photos.append(car_id)
             queued.append(car_id)
     return ToolResult(_dump({
         "will_send_photo_of": queued,
+        **({"photo_already_sent_above": already,
+            "say": "say the photo was already sent in this chat; do not describe it again"} if already else {}),
         **({"no_photo_for": missing} if missing else {}),
         "note": "One main photo per car is sent after your reply; don't describe it. More photos or a video: "
                 "the team sends them (handoff_to_human if they want them).",
