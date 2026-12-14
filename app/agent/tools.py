@@ -21,7 +21,7 @@ from app.providers.llm import ToolCall, ToolSpec
 from app.storage.models import Enquiry, PendingAction, Requirement
 from app.storage.repository import Repository
 
-SEARCH_LIMIT = 3  # the reply shows at most 3 cars; fewer rows = fewer tokens
+SEARCH_LIMIT = 10  # the reply lists every matching car, up to 10 (keeps WhatsApp messages short)
 
 
 @dataclass
@@ -67,7 +67,7 @@ _STR = {"type": "string"}
 TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "search_cars",
-        "Available cars, best 3 first. Filters optional; money in rupees.",
+        "Available cars, best 10 first. Filters optional; money in rupees.",
         {"type": "object", "properties": {
             "budget_max": _INT, "budget_min": _INT, "make": _STR, "model": _STR,
             "min_year": _INT, "max_year": _INT,

@@ -19,6 +19,7 @@ MAX_TEXT_CHARS = 4096  # WhatsApp's limit for a text message body
 MAX_MEDIA_BYTES = 16 * 1024 * 1024  # WhatsApp's own limit for audio
 MAX_DOCUMENT_BYTES = 25 * 1024 * 1024  # Safe document upload limit (Meta max is 100 MB)
 MEDIA_TIMEOUT_S = 60.0
+SEND_RETRY_PAUSES_S = (2.0, 5.0)  # pauses before the 2nd and 3rd try of a send Meta couldn't take
 TEMPLATE_CACHE_TTL_S = 300.0
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*(\d+)\s*\}\}")
 
@@ -67,19 +68,29 @@ class WhatsAppClient:
         self._templates_cache: tuple[float, list[dict[str, Any]]] | None = None
 
     def _post(self, body: dict[str, Any]) -> dict[str, Any]:
-        try:
-            resp = self._http.post(self._url, json={"messaging_product": "whatsapp", **body},
-                                   headers=self._headers)
-        except httpx.HTTPError as exc:
-            raise WhatsAppError(f"request failed: {exc!r}") from exc
-        if resp.status_code != 200:
+        """Send one Graph API message. Meta's temporary "(#2) Service temporarily unavailable"
+        (and 5xx) means the message was NOT sent, so those are retried with a short pause.
+        Other errors fail at once, so a message is never sent twice."""
+        for attempt, pause in enumerate((*SEND_RETRY_PAUSES_S, None), start=1):
+            try:
+                resp = self._http.post(self._url, json={"messaging_product": "whatsapp", **body},
+                                       headers=self._headers)
+            except httpx.HTTPError as exc:
+                raise WhatsAppError(f"request failed: {exc!r}") from exc
+            if resp.status_code == 200:
+                return resp.json()
             try:
                 error = resp.json().get("error", {})
             except ValueError:
                 error = {}
+            temporary = resp.status_code >= 500 or error.get("code") == 2
+            if temporary and pause is not None:
+                log.warning("Meta was busy (attempt %d, HTTP %d), retrying in %.1fs", attempt, resp.status_code, pause)
+                time.sleep(pause)
+                continue
             raise WhatsAppError(f"HTTP {resp.status_code}: {error.get('message') or resp.text[:300]}",
                                 status=resp.status_code, code=error.get("code"))
-        return resp.json()
+        raise WhatsAppError("unreachable")  # the loop always returns or raises
 
     def send_text(self, to: str, text: str) -> str:
         """Send a free-form text (only allowed within 24 h of the customer's last message).

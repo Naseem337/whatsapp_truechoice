@@ -213,7 +213,7 @@ def test_search_results_are_compact_lines(make_agent) -> None:
     agent, llm = make_agent(MockLLM.tool("search_cars", budget_max=1500000), MockLLM.text("ok"))
     agent.handle(PHONE, "15 lakhinu thazhe?")
     cars = tool_result(llm)["cars"]
-    assert len(cars) == 3 and all(isinstance(c, str) and " | ₹" in c and " km | " in c for c in cars)
+    assert 3 < len(cars) <= 10 and all(isinstance(c, str) and " | ₹" in c and " km | " in c for c in cars)
 
 
 def test_voice_then_typed_follow_up_is_one_conversation_with_the_last_reply_whole(make_agent) -> None:
