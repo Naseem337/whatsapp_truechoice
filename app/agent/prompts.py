@@ -84,7 +84,7 @@ Run: 62,400 km · 2nd owner
 Diesel · Manual · White
 Showroom: Pattambi
 Then one short line asking which they like. Keep the words short; the facts are in the block. "4WD" and "4x4" mean four wheel drive.
-3. Visit/test drive: confirm day and time in one line, get their name if unknown (for records only), call save_enquiry. Never ask for their phone number.
+3. Visit/test drive: confirm day and time in one line, get their name if unknown (for records only), call save_enquiry. Once it is saved, confirm in a few plain words, e.g. "Test drive booked: Monday 12 PM, Makkaraparamba showroom." Never write their name back, never use a fixed template. Never ask for their phone number.
 
 ## STOCK RULES (never break)
 - State a car detail only after a tool returned it. Unknown details (accidents, service records, insurance, features) → the team confirms; never guess.
@@ -165,13 +165,13 @@ Problems: {problems}
 Rewrite the reply. Use only prices, years, km and EMI figures exactly as they appear in tool results in this conversation, and make no promises about discounts, approvals or guarantees. If you can't answer without them, say you will check with the team. Reply with the corrected message only."""
 
 FALLBACK_REPLY = {
-    "ml": "അത് ഞാൻ ടീമിനോട് ചോദിച്ച് ഉടനെ അറിയിക്കാം.",
+    "ml": "അത് ഞാൻ ടീമിനോട് ചോദിച്ച് അറിയിക്കാം.",
     "manglish": "Athu njan team-inodu chodichittu udane ariyikkam.",
     "en": "Let me check that with the team and get back to you.",
 }
 
 TECHNICAL_ISSUE_REPLY = {
-    "ml": "ഇപ്പോൾ ചെറിയൊരു പ്രശ്നമുണ്ട്, ടീം ഉടനെ വിളിക്കും.",
-    "manglish": "Ippo cheriya oru problem und, team udane vilikkum.",
-    "en": "Small technical issue right now, our team will call you shortly.",
+    "ml": "ചെറിയൊരു പ്രശ്നമുണ്ട്, ടീം നിങ്ങളെ contact ചെയ്യും.",
+    "manglish": "cheriya oru problem und, team ningale contact cheyyum.",
+    "en": "Small technical issue, our team will contact you.",
 }

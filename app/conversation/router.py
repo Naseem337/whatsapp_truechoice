@@ -445,7 +445,7 @@ class MessageRouter:
         )
         self._send(
             phone,
-            "Great! Our team will reach out to you shortly with the car details.",
+            "Great! Our team will contact you with the car details.",
             store=True,
             source="system",
         )

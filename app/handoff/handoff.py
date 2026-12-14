@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 
 from app.agent.tools import HandoffRequest
 from app.core.client_config import ClientConfig
-from app.core.clock import Clock, ist_today
+from app.core.clock import Clock, ist_today, to_ist
 from app.core.phone import mask_phone, to_wa_id
 from app.leads.service import in_service_window
 from app.storage.models import Customer, LeadActivity
@@ -86,6 +86,7 @@ class HandoffService:
 
         who = customer.name or profile_name or "customer"
         lines = [f"🔔 {who} ({customer.phone}) needs the team.",
+                 f"When: {to_ist(now):%d %b %Y, %I:%M %p} IST",
                  f"Reason: {request.reason}"]
         if request.summary:
             lines.append(f"Wants: {request.summary}")

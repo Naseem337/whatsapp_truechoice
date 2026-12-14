@@ -163,7 +163,7 @@ def test_llm_outage_sends_technical_reply_and_hands_off(make_agent, repo) -> Non
     reply = agent.handle(PHONE, "ഹലോ, സ്വിഫ്റ്റ് ഉണ്ടോ?")
     assert reply.guardrail == "llm_error" and reply.language == "ml"
     assert reply.handoff.reason == "llm_unavailable"
-    assert reply.text.startswith("ഇപ്പോൾ ചെറിയൊരു പ്രശ്നമുണ്ട്")
+    assert reply.text.startswith("ചെറിയൊരു പ്രശ്നമുണ്ട്")
 
 
 def test_bad_tool_arguments_go_back_to_the_model(make_agent) -> None:
