@@ -233,6 +233,9 @@ def recover_pending_webhook_events(client: ClientRuntime, *, limit: int = 25) ->
     repo = client.repo
     if not hasattr(repo, "list_due_inbound_webhook_events"):
         return 0
+    # SQLite only has this queue table after the v13 migration; without it there is nothing to recover.
+    if hasattr(repo, "has_durable_webhook_table") and not repo.has_durable_webhook_table():
+        return 0
     cid = client.config.client_id
     due = repo.list_due_inbound_webhook_events(cid, now=client.clock.now(), limit=limit)
     if not due:
