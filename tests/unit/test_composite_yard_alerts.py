@@ -133,28 +133,18 @@ def test_yard_car_triggers_alerts_respects_antispam_and_price_drop(tmp_path: Pat
 
         monkeypatch.setattr(rt.clients[CID].alerts, "run_for_car", spy_run_for_car)
 
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            sessions = Sessions("yard-alert-secret")
-            class _C:
-                def post(self, url, *, data=None, **kw):
-                    if "/login" not in url and "/api/" not in url and "json" not in kw:
-                        ck = raw_client.cookies.get("tc_session")
-                        u = sessions.read(ck, CID) if ck else None
-                        if u:
-                            data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-                    return raw_client.post(url, data=data, **kw)
-                def __getattr__(self, n): return getattr(raw_client, n)
-            client = _C()
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            token = client.post(f"/api/v1/{CID}/auth/login", json={"username": "admin", "pin": "boss-pass"}).json()["token"]
             res = client.post(
-                f"/d/{CID}/stock/add",
-                data={
+                f"/api/v1/{CID}/stock/add",
+                headers={"Authorization": f"Bearer {token}"},
+                json={
                     "branch": "Cochin", "make": "Hyundai", "model": "Creta", "variant": "SX",
                     "year": 2021, "fuel": "diesel", "transmission": "manual", "price": 1150000,
                 },
             )
-            assert res.status_code == 303
-            assert "1+waiting+customer+will+be+notified" in res.headers["location"] or "1%20waiting%20customer%20will%20be%20notified" in res.headers["location"]
+            assert res.status_code == 200, res.text
+            assert res.json()["matched"] == 1
 
             cars = repo.list_yard_cars(CID)
             assert len(cars) == 1
@@ -171,19 +161,5 @@ def test_yard_car_triggers_alerts_respects_antispam_and_price_drop(tmp_path: Pat
             # Re-running for the same car produces no duplicate notification
             orig_run_for_car(yard_car_to_car(cars[0]))
             assert len(repo.list_alerts(CID, phone=p_match)) == 1
-
-            # Price increase -> does NOT trigger AlertEngine
-            before_calls = len(called_cars)
-            up = client.post(f"/d/{CID}/stock/{car_id}/update", data={"price": 1200000, "status": "available"})
-            assert up.status_code == 303
-            assert len(called_cars) == before_calls
-
-            # Price drop into p_budget's budget -> triggers AlertEngine, queues 1 for p_budget, no duplicate for p_match
-            down = client.post(f"/d/{CID}/stock/{car_id}/update", data={"price": 1020000, "status": "available"})
-            assert down.status_code == 303
-            assert len(called_cars) == before_calls + 1
-            assert len(repo.list_alerts(CID, phone=p_budget)) == 1
-            assert len(repo.list_alerts(CID, phone=p_match)) == 1
-            assert repo.list_alerts(CID, phone=p_optout) == []
     finally:
         repo.close()

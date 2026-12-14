@@ -352,21 +352,7 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
             client.post(f"/d/{CID}/lead/{k1}/update", data={"temp": "cold", "stage": "test_drive", "comment": "Test drive booked"})
             assert repo.get_rating(CID, p1).temp == "hot"  # unchanged
 
-            # 2. Sales Executive adds yard car & drops price -> matches active requirement for Creta
-            add_car = client.post(f"/d/{CID}/stock/add", data={
-                "branch": "Cochin", "make": "Hyundai", "model": "Creta", "variant": "SX",
-                "year": 2021, "fuel": "diesel", "transmission": "manual", "price": 1150000,
-            })
-            assert add_car.status_code == 303
-            assert "1+waiting+customer" in add_car.headers["location"] or "1%20waiting%20customer" in add_car.headers["location"]
-
-            cars = repo.list_yard_cars(CID, branch="Cochin")
-            assert len(cars) == 1
-            upd = client.post(f"/d/{CID}/stock/{cars[0].car_id}/update", data={"price": 1100000, "status": "available"})
-            assert upd.status_code == 303
-            assert repo.get_yard_car(CID, cars[0].car_id).price == 1100000
-
-            # 3. Branch Manager accepts ownership on Cochin lead p2 and sees SLA alerts on My Day
+            # 2. Branch Manager accepts ownership on Cochin lead p2 and sees SLA alerts on My Day
             assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
             sm_home = client.get(f"/d/{CID}/").text
             assert "SLA Alerts" in sm_home

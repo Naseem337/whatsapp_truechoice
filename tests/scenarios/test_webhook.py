@@ -310,7 +310,7 @@ def test_profile_name_is_a_hint_for_sir_or_madam_but_never_written(env, stt) -> 
     llm.script.append(MockLLM.text("Hello Arun sir! Swift undu."))
     post(client, payload(text_msg("Hi")))
     context = llm.calls[0].messages[-1].content
-    assert "WhatsApp profile name Arun (only to tell sir from madam; NEVER write their name" in context
+    assert "WhatsApp profile name Arun (NEVER write their name" in context
     assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Swift undu."  # the name is cut, sir stays
 
 

@@ -80,7 +80,7 @@ def car_line(car: Car, fit: Fit, want: LeadRequirement) -> str:
         parts[-1] += f" ({near_label(car, want)})"
     if car.location:
         parts.append(f"at {car.location}")
-    return ", ".join(parts) + f" ({car.id})"
+    return ", ".join(parts)
 
 
 def rank_key(car: Car, fit: Fit, want: LeadRequirement) -> tuple:

@@ -119,11 +119,12 @@ def test_alerts_are_strict_about_unlisted_gearbox_and_other_criteria() -> None:
     assert match_car(car("A"), LeadRequirement(notes="anything"), aliases, near) is None  # nothing to match on
 
 
-def test_car_line_is_one_line_with_near_label_and_id() -> None:
+def test_car_line_is_one_line_with_near_label_and_no_car_id() -> None:
     want = LeadRequirement(budget_max=600_000)
     line = car_line(car("TC-A72F0B", price=650_000), "near", want)
     assert line == ("Maruti Suzuki Swift VXi 2020, 40,000 km, Petrol, ₹6.5 lakh (slightly above your budget), "
-                    "at Pattambi (TC-A72F0B)")
+                    "at Pattambi")
+    assert "TC-" not in line  # the customer never sees the car id
     assert "\n" not in line
 
 
@@ -150,13 +151,13 @@ def test_new_matching_car_sends_one_car_template_with_photo(env) -> None:
     assert report.sent == 1 and report.new_cars == 1
     [msg] = wa.sent
     assert (msg["to"], msg["name"], msg["language"], msg["header"]) == (PHONE, "tc_car_alert_1", "en", "media-TC-NEW001")
-    assert msg["params"] == ["Maruti Suzuki Swift VXi 2020, 40,000 km, Petrol, ₹5.5 lakh, at Pattambi (TC-NEW001)"]
+    assert msg["params"] == ["Maruti Suzuki Swift VXi 2020, 40,000 km, Petrol, ₹5.5 lakh, at Pattambi"]
     [alert] = repo.list_alerts(CID, phone=PHONE)
     assert (alert.status, alert.kind, alert.requirement_id, alert.wa_message_id) == (
         "sent", "match", f"lead:{lead.id}", "wamid.alert1")
     assert repo.get_lead(CID, lead.id).status == "notified"
     stored = repo.list_messages(CID, PHONE)[-1]
-    assert stored.source == "template" and "TC-NEW001" in stored.text and "₹5.5 lakh" in stored.text
+    assert stored.source == "template" and "TC-NEW001" not in stored.text and "₹5.5 lakh" in stored.text
 
     clock.advance(days=1)
     assert engine.run().sent == 0 and len(wa.sent) == 1  # never the same car twice
@@ -170,10 +171,11 @@ def test_several_cars_go_in_one_message_best_first_no_photo(env) -> None:
     engine.run()
     [msg] = wa.sent
     assert msg["name"] == "tc_car_alert_3" and msg["header"] is None
-    assert [p.rsplit("(", 1)[1] for p in msg["params"]] == ["TC-B)", "TC-C)", "TC-D)"]  # closest to budget first
+    assert ["₹5.9 lakh" in msg["params"][0], "₹5.2 lakh" in msg["params"][1], "₹5 lakh" in msg["params"][2]] == [True] * 3
+    # closest to budget first (the ids are not shown to the customer)
     clock.advance(days=1)
     engine.run()
-    assert wa.sent[1]["name"] == "tc_car_alert_1" and "TC-A" in wa.sent[1]["params"][0]  # the 4th, next day
+    assert wa.sent[1]["name"] == "tc_car_alert_1" and "₹4.5 lakh" in wa.sent[1]["params"][0]  # the 4th, next day
 
 
 def test_one_message_per_customer_per_day(env) -> None:

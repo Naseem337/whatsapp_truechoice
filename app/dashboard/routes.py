@@ -28,7 +28,6 @@ from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClose
 from app.dashboard.service import (
     PIPELINE_COLUMNS, REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
 )
-from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound, get_settings
 from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
 
@@ -1122,22 +1121,10 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
         error = None
     except Exception:  # the stock source is down: say so instead of a blank page
         cars, error = [], "The stock list is not available right now. Please try again in a minute."
-    yard_cars = service.list_yard_cars_for_user(user)
-    if showroom:
-        yard_cars = [yc for yc in yard_cars if yc.branch == showroom]
-    needle = q.strip().lower()
-    if needle:
-        yard_cars = [
-            yc for yc in yard_cars
-            if needle in f"{yc.year} {yc.make} {yc.model} {yc.variant} {yc.color} {yc.fuel} {yc.branch}".lower()
-        ]
-    yard_rows = [
-        (yc, service.count_matching_requirements(yc.make, yc.model, yc.year, yc.fuel, yc.price) if yc.status == "available" else 0)
-        for yc in yard_cars
-    ]
-    rooms = sorted({c.location for c in cars if c.location} | {yc.branch for yc in yard_cars if yc.branch})
+    rooms = sorted({c.location for c in cars if c.location})
     if showroom:
         cars = [c for c in cars if c.location == showroom]
+    needle = q.strip().lower()
     if needle:
         cars = [c for c in cars if needle in f"{c.id} {c.title} {c.color} {c.fuel} {c.location}".lower()]
     cars.sort(key=lambda c: (c.listed_on is None, c.listed_on), reverse=True)
@@ -1146,60 +1133,17 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     return _page(
         request, "stock.html", client_id, user=user, active="stock",
         cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
-        yard_rows=yard_rows, can_manage_stock=service.can_manage_stock(user),
-        all_rooms=service.filters(user), msg=msg,
+        msg=msg,
         total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error,
     )
 
 
 def _trigger_car_alerts(client_rt, car) -> None:
+    """Used by the /api/v1 yard endpoints (the dashboard no longer adds yard cars)."""
     try:
         client_rt.alerts.run_for_car(car)
     except Exception:
         log.exception("Background alert matching failed for %s", car.id)
-
-
-@router.post("/stock/add", dependencies=[Depends(verify_form_csrf)])
-def stock_add(
-    request: Request, client_id: str, background_tasks: BackgroundTasks,
-    branch: str = Form(""), make: str = Form(""), model: str = Form(""), variant: str = Form(""),
-    year: int = Form(2020), fuel: str = Form("petrol"), transmission: str = Form(""),
-    km_driven: int = Form(0), color: str = Form(""), owners: int = Form(1),
-    price: int = Form(0), body_type: str = Form(""),
-):
-    service, user = _current(request, client_id)
-    if not user:
-        return _login_redirect(client_id)
-    try:
-        car, matched = service.add_yard_car(
-            user, branch=branch, make=make, model=model, variant=variant,
-            year=year, fuel=fuel, transmission=transmission, km_driven=km_driven,
-            color=color, owners=owners, price=price, body_type=body_type,
-        )
-    except DashboardError as exc:
-        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
-    background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
-    note = f"Added {car.year} {car.make} {car.model} ({car.branch})."
-    note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be notified."
-    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
-
-
-@router.post("/stock/{car_id}/update", dependencies=[Depends(verify_form_csrf)])
-def stock_update(request: Request, client_id: str, car_id: str, background_tasks: BackgroundTasks,
-                 price: int = Form(0), status: str = Form("")):
-    service, user = _current(request, client_id)
-    if not user:
-        return _login_redirect(client_id)
-    try:
-        car, matched, should_trigger = service.update_yard_car(user, car_id, price=price or None, status=status)
-    except DashboardError as exc:
-        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}", status_code=303)
-    if should_trigger:
-        background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
-    note = f"Updated {car.make} {car.model} ({car.status})."
-    if should_trigger:
-        note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be notified."
-    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}", status_code=303)
 
 
 # --------------------------------------------------------------------------- WhatsApp Coexistence Inbox

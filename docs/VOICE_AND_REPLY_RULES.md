@@ -218,8 +218,8 @@ caused it, and the code that enforces it) so a new model or session does not sta
 20 calls a day (billing fixes that); Sarvam `sarvam-105b-conversations` is fast and decent, about ₹0.3 per message; Groq gpt-oss-120b garbles Malayalam and is the last
 resort. The weak Groq 20b backup is not in the chain. Test any change with real Malayalam questions before trusting it.
 
-## 21. Always sir/madam, no filler sounds (user, 2026-10-27)
-- Every reply (text and voice) addresses the customer as sir or madam: madam when the profile name or their words show a woman, otherwise sir. Never the name, never chetta/chechi. This replaces the "only when clear" rule in §3.
+## 21. Sir/madam: only now and then, never guessed (user, 2026-12)
+- Supersedes the 2026-10-27 "always sir/madam" rule. Sir/madam only now and then, when it is clear. "Madam" only when the customer's own words show it; the WhatsApp profile name is never used to guess (the bot wrongly called a customer madam). Otherwise no honorific. Never the name, never chetta/chechi.
 - The voice must not sound like it is hesitating ("ആ, അത്..."). The spoken script starts straight with the point or "സാർ,", and never uses filler sounds (ആ, ഓ, അത്, ഉം). Set in app/agent/spoken.py and business_rules.yaml `speaking_style`.
 
 ## 22. Always use the earlier chat (user, 2026-10-27)

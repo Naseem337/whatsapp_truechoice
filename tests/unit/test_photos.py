@@ -62,7 +62,7 @@ def test_photo_already_sent_in_chat_is_not_sent_again(clients_dir, tmp_path) -> 
 
 def test_caption() -> None:
     assert caption(car("TC-A72F0B")) == "*2018 Maruti Suzuki Ciaz Zeta* · ₹5.95 lakh · 38,000 km · " \
-                                        "Makkaraparamba showroom (TC-A72F0B)"
+                                        "Makkaraparamba showroom"
 
 
 @respx.mock

@@ -42,15 +42,6 @@
       </div>
     </section>
 
-    <section class="panel">
-      <header class="panel-h"><h2>Activity</h2></header>
-      <div class="timeline pad">
-        {% for a in d.activity %}
-        <div class="log {{ a.kind }}"><span class="dotk"></span>
-          <div><div class="txt">{{ a.text }}</div><div class="xs muted-d num">{{ a.by }} · {{ a.created_at | ist }}</div></div></div>
-        {% else %}<p class="muted-d" style="margin:0">Nothing yet.</p>{% endfor %}
-      </div>
-    </section>
   </div>
 
   <aside class="detail-side">

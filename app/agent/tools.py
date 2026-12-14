@@ -336,13 +336,15 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     ids = [ids] if isinstance(ids, str) else ids
     if not isinstance(ids, list) or not ids:
         raise ToolArgError("give car_ids, e.g. ['TC-A72F0B']")
-    queued, missing, already = [], [], []
+    queued, missing, already, unavailable = [], [], [], []
     sent_before = _photos_already_sent(ctx)
     for raw in ids:
         car_id = str(raw).strip().upper()
         car = ctx.inventory.get_car(car_id)
         if car is None or not car.image_url:
             missing.append(car_id)
+        elif car.status != "available":  # get_car also returns booked/sold cars: never send their photos
+            unavailable.append(car_id)
         elif car_id in sent_before:
             already.append(car_id)  # this chat already has its photo: never send it twice
         elif car_id not in ctx.photos and len(ctx.photos) < MAX_PHOTOS_PER_TURN:
@@ -353,6 +355,8 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         **({"photo_already_sent_above": already,
             "say": "say the photo was already sent in this chat; do not describe it again"} if already else {}),
         **({"no_photo_for": missing} if missing else {}),
+        **({"not_available_now": unavailable,
+            "say": "tell the customer that car is no longer available; do not send its photo"} if unavailable else {}),
         "note": "One main photo per car is sent after your reply; don't describe it. More photos or a video: "
                 "the team sends them (handoff_to_human if they want them).",
     }))

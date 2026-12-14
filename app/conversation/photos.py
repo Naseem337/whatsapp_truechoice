@@ -35,7 +35,7 @@ def caption(car: Car) -> str:
     parts = [f"*{car.title}*", format_lakh(car.price), f"{car.km:,} km"]
     if car.location:
         parts.append(car.location)
-    return " · ".join(parts) + f" ({car.id})"
+    return " · ".join(parts)
 
 
 class PhotoSender:
