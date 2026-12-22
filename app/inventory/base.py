@@ -233,3 +233,6 @@ class InventoryAdapter(ABC):
         """Fresh lookup of one car. None, or a car whose is_available is False, both mean
         'do not offer it'. Adapters with a single-car endpoint should override this."""
         return next((c for c in self.list_all_cars() if c.id == car_id), None)
+
+    def refresh(self) -> None:
+        """Fetch a new copy of the stock now (the background job calls it). Nothing to do for local stock."""

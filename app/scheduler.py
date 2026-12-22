@@ -140,6 +140,29 @@ def _run_jobs_once_inner(runtime: Runtime) -> None:
         log.exception("Daily SQLite backup failed")
 
 
+STOCK_REFRESH_SECONDS = 240  # under the 5-minute stock cache, so the copy a reply reads is never out of date
+
+
+def keep_stock_fresh(runtime: Runtime, stop: threading.Event, every_s: float = STOCK_REFRESH_SECONDS) -> None:
+    """Download each client's stock list now and then every few minutes, so a customer's message never waits for
+    it (live 2026-12-22: the first message after the cache ran out waited 1.4-6.5 s for the Carlet list)."""
+    failing: set[str] = set()
+    while True:
+        for client_id, client in runtime.clients.items():
+            try:
+                client.inventory.refresh()
+            except Exception as exc:  # logged once; the adapter keeps serving its last copy meanwhile
+                if client_id not in failing:
+                    log.warning("Stock list for %s can't be loaded, will keep trying: %s", client_id, exc)
+                failing.add(client_id)
+            else:
+                if client_id in failing:
+                    log.info("Stock list for %s loads again", client_id)
+                failing.discard(client_id)
+        if stop.wait(every_s):
+            return
+
+
 def start_background_jobs(runtime: Runtime, every_minutes: int) -> Callable[[], None]:
     """Start the loop; returns a function that stops it."""
     stop = threading.Event()
@@ -154,5 +177,7 @@ def start_background_jobs(runtime: Runtime, every_minutes: int) -> Callable[[], 
 
     if every_minutes > 0:
         threading.Thread(target=loop, name="background-jobs", daemon=True).start()
-        log.info("Background jobs every %d min (alerts, auto-resume)", every_minutes)
+        threading.Thread(target=keep_stock_fresh, args=(runtime, stop), name="stock-refresh", daemon=True).start()
+        log.info("Background jobs every %d min (alerts, auto-resume); stock list refreshed every %d s",
+                 every_minutes, STOCK_REFRESH_SECONDS)
     return stop.set

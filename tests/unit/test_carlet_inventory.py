@@ -99,6 +99,35 @@ def test_outage_uses_last_copy_then_fails() -> None:
 
 
 @respx.mock
+def test_refresh_downloads_now_and_a_failed_download_is_not_retried_at_once() -> None:
+    route = respx.get(URL).mock(return_value=ok())
+    clock = [0.0]
+    stock = CarletInventoryAdapter(monotonic=lambda: clock[0])
+    stock.list_all_cars()
+    clock[0] = 100
+    stock.refresh()  # the background job: a new copy even though the old one is still fresh
+    assert route.call_count == 2
+    route.mock(side_effect=httpx.ConnectError("down"))
+    clock[0] = 500
+    assert len(stock.list_all_cars()) == 3 and route.call_count == 3  # it failed: the last copy
+    clock[0] = 600
+    assert len(stock.list_all_cars()) == 3 and route.call_count == 3  # no new 20 s wait right after a failure
+    clock[0] = 741
+    stock.list_all_cars()
+    assert route.call_count == 4  # 4 minutes later it tries again
+
+
+@respx.mock
+def test_no_copy_and_a_recent_failure_answers_at_once() -> None:
+    route = respx.get(URL).mock(side_effect=httpx.ConnectError("down"))
+    stock = CarletInventoryAdapter(monotonic=lambda: 0.0)
+    for _ in range(2):
+        with pytest.raises(InventoryError, match="request failed"):
+            stock.list_all_cars()
+    assert route.call_count == 1  # the second lookup didn't wait for another timeout
+
+
+@respx.mock
 @pytest.mark.parametrize("response", [
     httpx.Response(500, text="boom"),
     httpx.Response(200, json={"success": False, "message": "maintenance", "data": None}),

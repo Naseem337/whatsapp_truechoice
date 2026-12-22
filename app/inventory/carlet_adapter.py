@@ -30,6 +30,7 @@ from pydantic import ValidationError
 
 from app.inventory.aliases import ModelAliases
 from app.inventory.base import Car, CarQuery, InventoryAdapter, InventoryError, apply_query
+from app.inventory.cached import RETRY_AFTER_S, CachedDownload
 
 log = logging.getLogger(__name__)
 
@@ -137,39 +138,23 @@ def parse_cars(rows: list[dict[str, Any]], *, id_prefix: str = "TC-",
     return cars, warnings
 
 
-class CarletInventoryAdapter(InventoryAdapter):
-    """The whole list is fetched (one call, ~160 KB) and cached; filtering is local, with the
-    same rules as every other adapter. On an outage the last good copy is used for up to
-    `stale_seconds`, after that InventoryError (the alert engine then sends nothing)."""
+class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
+    """The whole list is fetched (one call, ~160 KB) and cached (see CachedDownload); filtering is
+    local, with the same rules as every other adapter."""
+
+    _source = "Carlet API"
 
     def __init__(self, base_url: str = DEFAULT_BASE_URL, aliases: ModelAliases | None = None, *,
                  id_prefix: str = "TC-", showrooms: list[str] | None = None, cache_seconds: float = 300,
-                 stale_seconds: float = 3600, http: httpx.Client | None = None,
-                 monotonic: Callable[[], float] = time.monotonic) -> None:
+                 stale_seconds: float = 3600, retry_after_s: float = RETRY_AFTER_S,
+                 http: httpx.Client | None = None, monotonic: Callable[[], float] = time.monotonic) -> None:
         self.url = base_url.rstrip("/") + LIST_PATH
         self._aliases = aliases or ModelAliases()
         self._id_prefix = id_prefix
         self._showrooms = list(showrooms or [])
-        self._cache_seconds = cache_seconds
-        self._stale_seconds = stale_seconds
         self._http = http or httpx.Client(timeout=20, follow_redirects=True)
-        self._monotonic = monotonic
-        self._cars: dict[str, Car] = {}
-        self._loaded_at: float | None = None
-
-    def _load(self) -> dict[str, Car]:
-        now = self._monotonic()
-        if self._loaded_at is not None and now - self._loaded_at < self._cache_seconds:
-            return self._cars
-        try:
-            cars = self._download()
-        except InventoryError:
-            if self._loaded_at is not None and now - self._loaded_at < self._stale_seconds:
-                log.warning("Carlet API unreachable; using the copy from %.0f s ago", now - self._loaded_at)
-                return self._cars
-            raise
-        self._cars, self._loaded_at = {c.id: c for c in cars}, now
-        return self._cars
+        self._init_cache(cache_seconds=cache_seconds, stale_seconds=stale_seconds, retry_after_s=retry_after_s,
+                         monotonic=monotonic)
 
     def _download(self) -> list[Car]:
         try:

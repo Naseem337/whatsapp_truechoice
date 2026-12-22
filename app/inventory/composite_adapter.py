@@ -88,6 +88,9 @@ class CompositeInventoryAdapter(InventoryAdapter):
         self._client_id = client_id
         self._aliases = aliases
 
+    def refresh(self) -> None:
+        self._base.refresh()  # yard cars are read from our own database every time
+
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self.list_all_cars(), query, self._aliases)
 
