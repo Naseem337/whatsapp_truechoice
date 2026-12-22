@@ -1475,7 +1475,7 @@ class SQLiteV2Mixin:
                    FROM messages
                    WHERE client_id=? AND COALESCE(number_attribution_status, 'resolved') IN ('unresolved', 'conflicting')
                    ORDER BY ts DESC LIMIT ?""",
-                (client_id, limit),
+                (client_id, max(1, min(int(limit), 200))),  # LIMIT -1 would mean every row
             ).fetchall()
             return [dict(r) for r in rows]
 

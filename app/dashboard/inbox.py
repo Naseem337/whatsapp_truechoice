@@ -35,6 +35,7 @@ from app.whatsapp.client import MAX_DOCUMENT_BYTES, MAX_MEDIA_BYTES, WhatsAppErr
 log = logging.getLogger(__name__)
 
 INBOX_FILTERS = ("all", "unread", "read", "ai_active", "ai_paused", "handoff")
+MAX_PAGE_ROWS = 200  # most rows one request returns: ?limit=1000000 or -1 (SQLite: no limit) can't pull a whole table
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 LANGUAGE_LABELS = {"ml": "Malayalam", "manglish": "Manglish", "en": "English"}
 MANUAL_PAUSE_REASONS = frozenset({"", "dashboard", "dashboard_resume", "staff_resume", "auto_resume", "restart"})
@@ -372,6 +373,7 @@ class InboxService:
     ) -> dict[str, Any]:
         """Return filtered/searched conversations ordered by recent activity."""
         now = self.clock.now()
+        limit, offset = max(1, min(int(limit), MAX_PAGE_ROWS)), max(0, int(offset))
         filter_name = filter_name if filter_name in INBOX_FILTERS else "all"
         empty_counts = {"all": 0, "unread": 0, "read": 0, "ai_active": 0, "ai_paused": 0, "handoff": 0}
         if normalize_role(user.role) not in ("admin", "marketing_manager"):
@@ -792,7 +794,7 @@ class InboxService:
         phone = self._require_phone(key, user)
         now = self.clock.now()
         msgs, has_more = self.repo.list_messages_page(
-            self.cid, phone, limit=limit, before_seq=before_seq, after_seq=after_seq,
+            self.cid, phone, limit=max(1, min(int(limit), MAX_PAGE_ROWS)), before_seq=before_seq, after_seq=after_seq,
         )
         msgs = self._filter_messages_for_user(user, msgs)
         serialized = [self._serialize_message(m, now) for m in msgs]
@@ -1469,6 +1471,7 @@ class InboxService:
 
     def get_activity_feed(self, user: StaffUser, key: str, *, limit: int = 80) -> dict[str, Any]:
         """Unified activity timeline without mixing raw customer messages and internal staff notes."""
+        limit = max(1, min(int(limit), MAX_PAGE_ROWS))
         phone = self._require_phone(key, user)
         events: list[tuple[datetime, dict[str, Any]]] = []
 

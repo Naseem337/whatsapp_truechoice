@@ -262,6 +262,25 @@ def test_inbox_sql_filters_search_and_pagination(tmp_path: Path):
         repo.close()
 
 
+def test_inbox_page_size_is_capped(tmp_path: Path):
+    """?limit=-1 (SQLite: no limit) or a huge limit can't pull every row in one request."""
+    repo = SQLiteRepository(tmp_path / "caps.sqlite3")
+    config = load_client_config(CID, CLIENTS_DIR)
+    inbox = InboxService(ClientRuntime(config, repo, _DummySecrets(), FixedClock(NOW)), "test-secret")
+    admin = StaffUser(CID, "admin", "Admin", NOW, role="admin")
+    try:
+        for i in range(3):
+            phone = f"+91981111111{i}"
+            repo.save_customer(Customer(CID, phone, NOW - timedelta(minutes=i), last_inbound_at=NOW - timedelta(minutes=i)))
+            repo.add_message(Message(CID, phone, "in", f"hello {i}", NOW - timedelta(minutes=i), id=f"cap-{i}"))
+        assert len(inbox.list_conversations(admin, limit=-1)["conversations"]) == 1
+        assert len(inbox.list_conversations(admin, limit=10**9, offset=-5)["conversations"]) == 3
+        key = inbox.key("+919811111110")
+        assert len(inbox.get_messages(admin, key, limit=-1)["messages"]) == 1
+    finally:
+        repo.close()
+
+
 def test_message_cursor_pagination_and_history_backfill(tmp_path: Path):
     repo = SQLiteRepository(tmp_path / "pages.sqlite3")
     phone = "+919855555555"
