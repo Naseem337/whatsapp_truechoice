@@ -16,10 +16,20 @@ import tempfile
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from shutil import disk_usage
 
 from app.storage.sqlite_repo import SQLiteRepository
 
 log = logging.getLogger(__name__)
+
+# Backups sit on the same disk as the live database (so they survive deploys): never fill it up.
+MIN_FREE_BYTES = 50 * 1024 * 1024
+
+
+def space_needed(source: str | Path) -> int:
+    """Room for a backup of `source` (with its -wal file) twice over, plus MIN_FREE_BYTES for the live DB."""
+    files = (Path(source), Path(f"{source}-wal"))
+    return 2 * sum(p.stat().st_size for p in files if p.exists()) + MIN_FREE_BYTES
 
 
 def _table_row_counts(conn: sqlite3.Connection) -> dict[str, int]:
@@ -145,7 +155,8 @@ def run_daily_backup(
     now: datetime | None = None,
     force: bool = False,
 ) -> Path | None:
-    """Create DATA_DIR/backups/app-YYYY-MM-DD.sqlite3 once per day (multi-worker safe) and prune old files."""
+    """Create <data_dir>/backups/app-YYYY-MM-DD.sqlite3 once per day (multi-worker safe) and prune old files.
+    Skipped, with an error logged, when the disk hasn't space_needed() free."""
     today = (now or datetime.now(timezone.utc)).date()
     backups_dir = Path(data_dir) / "backups"
     backups_dir.mkdir(parents=True, exist_ok=True)
@@ -171,8 +182,13 @@ def run_daily_backup(
     created: Path | None = None
     try:
         if force or not dest.exists():
-            created, counts = backup_database(source, dest)
-            log.info("Daily SQLite backup verified at %s (%d total rows)", created, sum(counts.values()))
+            free, need = disk_usage(backups_dir).free, space_needed(source)
+            if free < need:
+                log.error("Daily SQLite backup skipped: only %.0f MB free in %s, %.0f MB needed",
+                          free / 2**20, backups_dir, need / 2**20)
+            else:
+                created, counts = backup_database(source, dest)
+                log.info("Daily SQLite backup verified at %s (%d total rows)", created, sum(counts.values()))
 
         pat = re.compile(r"^app-(\d{4}-\d{2}-\d{2})\.sqlite3$")
         for p in backups_dir.iterdir():

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -69,6 +70,28 @@ def test_daily_backup_creates_valid_db_and_prunes_old_backups(tmp_path: Path):
         assert keep_file.exists()
     finally:
         repo.close()
+
+
+def test_daily_backup_is_skipped_when_the_disk_is_nearly_full(tmp_path: Path, monkeypatch, caplog):
+    import app.storage.backup as backup_module
+
+    db_path = tmp_path / "app.sqlite3"
+    SQLiteRepository(db_path).close()
+    monkeypatch.setattr(backup_module, "disk_usage", lambda path: SimpleNamespace(free=10 * 2**20))  # 10 MB
+    with caplog.at_level("ERROR"):
+        assert run_daily_backup(db_path, tmp_path, now=NOW) is None
+    assert list((tmp_path / "backups").glob("app-*.sqlite3")) == []  # the live database's disk is never filled
+    assert "backup skipped" in caplog.text
+
+
+def test_manual_backup_goes_next_to_the_database(tmp_path: Path):
+    from app.tools.backup import main
+
+    db_path = tmp_path / "volume" / "app.sqlite3"  # Railway: /data/app.sqlite3 on the volume, DATA_DIR unset
+    db_path.parent.mkdir()
+    SQLiteRepository(db_path).close()
+    assert main(["--source", str(db_path)]) == 0
+    assert len(list((db_path.parent / "backups").glob("app-*.sqlite3"))) == 1
 
 
 def test_production_startup_refuses_default_or_unwritable_data_dir(tmp_path: Path, monkeypatch):

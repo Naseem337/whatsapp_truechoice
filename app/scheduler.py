@@ -106,7 +106,9 @@ def _run_jobs_once_inner(runtime: Runtime) -> None:
             and settings.sqlite_path
             and settings.sqlite_path.exists()
         ):
-            backed_up = run_daily_backup(settings.sqlite_path, settings.data_dir, keep_days=14)
+            # Next to the database: on Railway that's the /data volume, while DATA_DIR is unset there and
+            # defaults to the container's own disk, which every deploy wipes (backups were lost, 2026-12-22).
+            backed_up = run_daily_backup(settings.sqlite_path, settings.sqlite_path.parent, keep_days=14)
             if backed_up is not None:
                 log.info("Daily SQLite backup created at %s", backed_up)
         elif (

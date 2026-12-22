@@ -43,7 +43,7 @@ Then open http://127.0.0.1:8000/health. It should return `{"status":"ok", "clien
 
 ## Persistent Data & Backups (Production)
 
-- Set `DATA_DIR` to a persistent mounted volume (e.g. `/app/data`). SQLite is stored at `$DATA_DIR/app.sqlite3` and daily online backups at `$DATA_DIR/backups/app-YYYY-MM-DD.sqlite3` (14-day retention).
+- Set `DATA_DIR` to a persistent mounted volume (e.g. `/app/data`). SQLite is stored at `$DATA_DIR/app.sqlite3` (or `SQLITE_PATH`), and daily online backups go next to it in `backups/app-YYYY-MM-DD.sqlite3` (14-day retention; skipped with an error in the log if the disk is nearly full). On Railway the database is `/data/app.sqlite3` on the volume, so backups are in `/data/backups`. They guard against a damaged database or a bad change, not against losing the volume itself.
 - With `ENV=production`, the app refuses to start if `DATA_DIR` is not writable or still points to the default `./data` inside the app folder.
 - Run a manual backup anytime: `python -m app.tools.backup`
 
