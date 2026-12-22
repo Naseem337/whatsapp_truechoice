@@ -129,7 +129,8 @@ class OpenAICompatibleLLM:
         try:
             resp = self._http.post(self._url, json=body, headers=self._headers)
         except httpx.HTTPError as exc:
-            raise LLMError(self.name, f"request failed: {exc!r}") from exc
+            raise LLMError(self.name, f"request failed: {exc!r}",
+                           timed_out=isinstance(exc, httpx.TimeoutException)) from exc
         if resp.status_code != 200:
             retryable = resp.status_code == 429 or resp.status_code >= 500
             raise LLMError(self.name, f"HTTP {resp.status_code}: {resp.text[:300]}", retryable=retryable,

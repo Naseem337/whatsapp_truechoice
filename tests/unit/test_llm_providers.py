@@ -104,6 +104,18 @@ def test_openai_compatible_network_error_and_garbage() -> None:
         openai_llm().complete("S", [ChatMessage.user("hi")])
 
 
+@respx.mock
+def test_openai_compatible_marks_a_timeout() -> None:
+    respx.post(URL).mock(side_effect=httpx.ReadTimeout("The read operation timed out"))
+    with pytest.raises(LLMError) as info:
+        openai_llm().complete("S", [ChatMessage.user("hi")])
+    assert info.value.timed_out and info.value.retryable
+    respx.post(URL).mock(return_value=httpx.Response(503, text="high demand"))
+    with pytest.raises(LLMError) as info:
+        openai_llm().complete("S", [ChatMessage.user("hi")])
+    assert not info.value.timed_out  # a quick "busy" answer is not a timeout
+
+
 # --------------------------------------------------------------------------- Anthropic
 
 
@@ -313,3 +325,17 @@ def test_non_retryable_errors_do_not_rest_the_provider() -> None:
     chain = FallbackLLM([bad, other], cooldown_s=120, monotonic=lambda: 0.0)
     assert chain.complete("S", []).text == "other"
     assert chain.complete("S", []).text == "fine"
+
+
+def test_a_timeout_rests_the_provider_much_longer() -> None:
+    """Live 2026-12-22: Gemini timed out after 12 s, rested 2 minutes, and the next customer waited 12 s again."""
+    now = [0.0]
+    slow = MockLLM([LLMError("slow", "request failed: ReadTimeout", timed_out=True), MockLLM.text("late")],
+                   name="slow")
+    fast = MockLLM([MockLLM.text("one"), MockLLM.text("two")], name="fast")
+    chain = FallbackLLM([slow, fast], cooldown_s=120, timeout_cooldown_s=900, monotonic=lambda: now[0])
+    assert chain.complete("S", []).text == "one"
+    now[0] = 121
+    assert chain.complete("S", []).text == "two"  # a "busy" rest would be over by now; a timeout's isn't
+    now[0] = 901
+    assert chain.complete("S", []).text == "late"

@@ -25,6 +25,10 @@ def reset_fallback_observer(token: contextvars.Token) -> None:
 log = logging.getLogger(__name__)
 
 COOLDOWN_SECONDS = 120.0
+# A timeout costs the customer the whole wait (Gemini: 12 s, live 2026-12-22, when every Gemini call of the day
+# failed), and a slow provider stays slow for a while; a fast "503 busy" costs half a second. So a timeout
+# rests the provider much longer: low traffic means 2 minutes was over before the next customer wrote.
+TIMEOUT_COOLDOWN_SECONDS = 900.0
 # Free tiers (Groq: 8,000 tokens/min per model) say "try again in 11.5s". Waiting that long once
 # beats sending the customer an apology (live 2026-10-21).
 MAX_RATE_LIMIT_WAIT_S = 15.0
@@ -35,7 +39,7 @@ class FallbackLLM:
     one; the first usable answer wins. Raises LLMError only if every provider fails.
 
     A provider that just failed with a retryable error (timeout, overload, rate limit) is
-    skipped for COOLDOWN_SECONDS. One reply takes 2–4 calls; without this, a slow model
+    skipped for COOLDOWN_SECONDS, or TIMEOUT_COOLDOWN_SECONDS after a timeout. One reply takes 2–4 calls; without this, a slow model
     made the customer wait for its timeout on every call (over a minute, live 2026-10-20).
     If every provider is cooling down, they are all tried anyway rather than giving up.
     A rate limit that names its reset time ("try again in 11s") rests the provider only that
@@ -46,6 +50,7 @@ class FallbackLLM:
     name = "fallback"
 
     def __init__(self, providers: list[LLMProvider], *, cooldown_s: float = COOLDOWN_SECONDS,
+                 timeout_cooldown_s: float = TIMEOUT_COOLDOWN_SECONDS,
                  max_wait_s: float = MAX_RATE_LIMIT_WAIT_S,
                  monotonic: Callable[[], float] = time.monotonic,
                  sleep: Callable[[float], None] = time.sleep) -> None:
@@ -53,6 +58,7 @@ class FallbackLLM:
             raise ValueError("FallbackLLM needs at least one provider")
         self.providers = providers
         self._cooldown_s = cooldown_s
+        self._timeout_cooldown_s = timeout_cooldown_s
         self._max_wait_s = max_wait_s
         self._monotonic = monotonic
         self._sleep = sleep
@@ -101,7 +107,8 @@ class FallbackLLM:
                     log.warning("LLM provider failed, trying next: %s", exc)
                     failures.append(str(exc))
                     if exc.retryable:
-                        rest = exc.retry_after if exc.retry_after is not None else self._cooldown_s
+                        rest = (exc.retry_after if exc.retry_after is not None
+                                else self._timeout_cooldown_s if getattr(exc, "timed_out", False) else self._cooldown_s)
                         self._resting_until[provider.name] = self._monotonic() + rest
                     if exc.retry_after is not None:
                         waits.append(exc.retry_after)

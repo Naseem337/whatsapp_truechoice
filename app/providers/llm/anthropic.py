@@ -108,7 +108,8 @@ class AnthropicLLM:
             raise LLMError(self.name, f"HTTP {exc.status_code}: {exc.message}",
                            retryable=exc.status_code >= 500) from exc
         except anthropic.APIConnectionError as exc:
-            raise LLMError(self.name, f"connection failed: {exc!r}") from exc
+            raise LLMError(self.name, f"connection failed: {exc!r}",
+                           timed_out=isinstance(exc, getattr(anthropic, "APITimeoutError", ()))) from exc
 
         texts: list[str] = []
         calls: list[ToolCall] = []

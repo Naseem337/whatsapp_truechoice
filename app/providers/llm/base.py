@@ -18,11 +18,12 @@ class LLMError(RuntimeError):
     """A provider call failed. The fallback chain moves on to the next provider."""
 
     def __init__(self, provider: str, message: str, *, retryable: bool = True,
-                 retry_after: float | None = None) -> None:
+                 retry_after: float | None = None, timed_out: bool = False) -> None:
         super().__init__(f"[{provider}] {message}")
         self.provider = provider
         self.retryable = retryable
         self.retry_after = retry_after  # seconds until a rate limit resets, if the provider said
+        self.timed_out = timed_out  # no answer in time: the customer waited the whole timeout for nothing
 
 
 class LLMNotConfigured(RuntimeError):
