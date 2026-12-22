@@ -83,7 +83,8 @@ Price: ₹9.45 lakh
 Run: 62,400 km · 2nd owner
 Diesel · Manual · White
 Showroom: Pattambi
-Then one short line asking which they like. Keep the words short; the facts are in the block. "4WD" and "4x4" mean four wheel drive.
+Insurance till Mar 2027
+(the Insurance line only when the data gives a date). Then one short line asking which they like. Keep the words short; the facts are in the block. "4WD" and "4x4" mean four wheel drive.
 3. Visit/test drive: confirm day and time in one line, get their name if unknown (for records only), call save_enquiry. Once it is saved, confirm in a few plain words, e.g. "Test drive booked: Monday 12 PM, Makkaraparamba showroom." Never write their name back, never use a fixed template. Never ask for their phone number.
 
 ## STOCK RULES (never break)

@@ -60,6 +60,21 @@ def test_search_then_quote_real_prices(make_agent, repo) -> None:
     assert repo.get_customer("truechoice", PHONE).language == "manglish"
 
 
+def test_car_blocks_are_sent_and_stored_in_one_layout(make_agent, repo) -> None:
+    """Live 2026-12-22: Sarvam wrote the car block without a bold title or blank lines; the code fixes the layout."""
+    agent, _ = make_agent(
+        MockLLM.tool("search_cars", model="swift", budget_max="7 lakh"),
+        MockLLM.text("Undu, 7 lakh-il Swift und.\n2021 Maruti Suzuki Swift ZXi AMT\nPrice: ₹6.95 lakh\n"
+                     "Run: 28,500 km · 1st owner\nEthaanu nokkunne?"),
+    )
+    reply = agent.handle(PHONE, "Swift undo 7 lakhinu thazhe?")
+
+    assert reply.guardrail == "ok"
+    assert reply.text == ("Undu, 7 lakh-il Swift und.\n\n*2021 Maruti Suzuki Swift ZXi AMT*\nPrice: ₹6.95 lakh\n"
+                          "Run: 28,500 km · 1st owner\n\nEthaanu nokkunne?")
+    assert repo.list_messages("truechoice", PHONE)[-1].text == reply.text  # dashboard and history see what was sent
+
+
 def test_history_is_sent_on_the_next_turn(make_agent) -> None:
     agent, llm = make_agent(MockLLM.text("Namaskaram! Ethu car aanu nokkunnath?"), MockLLM.text("Sure."))
     agent.handle(PHONE, "Hi")

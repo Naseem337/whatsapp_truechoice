@@ -70,6 +70,73 @@ def test_titles_are_removed_when_nothing_tells_the_gender(reply, expected) -> No
     assert without_titles(reply) == expected
 
 
+# --------------------------------------------------------------------------- car details layout (user, 2026-12-22)
+
+SARVAM_LIVE = (  # exactly as Sarvam sent it on 2026-12-22: no bold titles, no blank lines
+    "Undu sir, 10 lakh-il 3 Creta options und.\n"
+    "2018 Hyundai Creta E+\nPrice: ₹8.25 lakh\nRun: 94,500 km · 1st owner\nDiesel · Manual · Fiery red\n"
+    "Showroom: Pattambi\nInsurance till Jun 2027\n"
+    "2017 Hyundai Creta E\nPrice: ₹7.6 lakh\nRun: 111,000 km · 1st owner\nDiesel · Manual · White\n"
+    "Showroom: Makkaraparamba\nInsurance till Jan 2027\n"
+    "2016 Hyundai Creta SX+ Automatic\nPrice: ₹7.15 lakh\nRun: 110,291 km · 2nd owner\n"
+    "Petrol · Automatic · Phantom black\nShowroom: Makkaraparamba\nInsurance till Apr 2026\n"
+    "Ethaanu nokkunne?"
+)
+SARVAM_TIDY = (
+    "Undu sir, 10 lakh-il 3 Creta options und.\n\n"
+    "*2018 Hyundai Creta E+*\nPrice: ₹8.25 lakh\nRun: 94,500 km · 1st owner\nDiesel · Manual · Fiery red\n"
+    "Showroom: Pattambi\nInsurance till Jun 2027\n\n"
+    "*2017 Hyundai Creta E*\nPrice: ₹7.6 lakh\nRun: 111,000 km · 1st owner\nDiesel · Manual · White\n"
+    "Showroom: Makkaraparamba\nInsurance till Jan 2027\n\n"
+    "*2016 Hyundai Creta SX+ Automatic*\nPrice: ₹7.15 lakh\nRun: 110,291 km · 2nd owner\n"
+    "Petrol · Automatic · Phantom black\nShowroom: Makkaraparamba\nInsurance till Apr 2026\n\n"
+    "Ethaanu nokkunne?"
+)
+
+
+def test_car_blocks_get_bold_titles_and_blank_lines() -> None:
+    from app.agent.agent import tidy_car_blocks
+    assert tidy_car_blocks(SARVAM_LIVE) == SARVAM_TIDY
+
+
+def test_a_tidy_reply_stays_as_it_is() -> None:
+    from app.agent.agent import tidy_car_blocks
+    assert tidy_car_blocks(SARVAM_TIDY) == SARVAM_TIDY
+    assert tidy_car_blocks(tidy_car_blocks(SARVAM_LIVE)) == SARVAM_TIDY
+
+
+def test_malayalam_labels_get_the_same_layout() -> None:
+    from app.agent.agent import tidy_car_blocks
+    reply = ("ഉണ്ട്, 2 Creta ഉണ്ട്.\n2018 Hyundai Creta E+\nവില: ₹8.25 lakh\nഓടിയത്: 94,500 km · 1st owner\n"
+             "ഡീസൽ · മാനുവൽ · ചുവപ്പ്\nഷോറൂം: Pattambi\n2017 Hyundai Creta E\nവില: ₹7.6 lakh\n"
+             "ഷോറൂം: Makkaraparamba\nഏതാണ് നോക്കുന്നത്?")
+    assert tidy_car_blocks(reply) == (
+        "ഉണ്ട്, 2 Creta ഉണ്ട്.\n\n*2018 Hyundai Creta E+*\nവില: ₹8.25 lakh\nഓടിയത്: 94,500 km · 1st owner\n"
+        "ഡീസൽ · മാനുവൽ · ചുവപ്പ്\nഷോറൂം: Pattambi\n\n*2017 Hyundai Creta E*\nവില: ₹7.6 lakh\n"
+        "ഷോറൂം: Makkaraparamba\n\nഏതാണ് നോക്കുന്നത്?")
+
+
+def test_bullets_and_double_bold_are_cleaned_and_numbers_kept() -> None:
+    from app.agent.agent import tidy_car_blocks
+    reply = ("Ithaa 2 options:\n**1. 2019 Hyundai i20 Asta**\n- Price: **₹6.5 lakh**\n- Run: 42,000 km · 1st owner\n"
+             "**2. 2020 Maruti Suzuki Swift VXi**\n• Price: ₹5.9 lakh\n• Showroom: Cochin\nEthaanu ishtam?")
+    assert tidy_car_blocks(reply) == (
+        "Ithaa 2 options:\n\n*1. 2019 Hyundai i20 Asta*\nPrice: *₹6.5 lakh*\nRun: 42,000 km · 1st owner\n\n"
+        "*2. 2020 Maruti Suzuki Swift VXi*\nPrice: ₹5.9 lakh\nShowroom: Cochin\n\nEthaanu ishtam?")
+
+
+@pytest.mark.parametrize("reply", [
+    "2019 model aanu nallath.",                                     # a sentence that starts with a year
+    "2019 model aanu nallath\nVila ₹9.45 lakh aanu.",               # ...even with a price under it
+    "Hi,  ethu car aanu nokkunne?\n\n\nBudget parayamo?",           # no cars: not even the spacing changes
+    "2018 Hyundai Creta E+\nShowroom: Pattambi\nVisit cheyyumo?",  # no price line: not a car block
+    "Swift und: *2021 Maruti Suzuki Swift ZXi AMT* – ₹6,95,000 (₹6.95 lakh), 28,500 km",  # one-line car
+])
+def test_text_without_a_car_block_is_unchanged(reply) -> None:
+    from app.agent.agent import tidy_car_blocks
+    assert tidy_car_blocks(reply) == reply
+
+
 def test_tool_messages_become_plain_text_when_a_call_has_no_tools() -> None:
     """Sarvam rejects tool messages without tools; the guardrail rewrite sends none (live 2026-10-25)."""
     from app.providers.llm import ChatMessage, ToolCall

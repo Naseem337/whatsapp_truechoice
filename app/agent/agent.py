@@ -111,6 +111,70 @@ def plain_dashes(text: str) -> str:
     so customers can copy them and the router can find car lines. Range dashes (–, —) stay."""
     return text.translate(_ODD_DASHES)
 
+
+# Car details layout (user, 2026-12-22: "proper spaces and structure while sending car details"). Every model lays
+# the car blocks out a little differently (live: Sarvam sent them with no bold title and no blank lines), so the
+# layout is fixed here instead of being left to the model. Only line breaks, bullets and bold marks change: every
+# word and number stays exactly as the model wrote it, so the guardrail checks still hold.
+_YEAR_TITLE = re.compile(r"^(?:\d{1,2}[.)]\s*)?(?:19[89]\d|20\d\d)\s+(\S.*)$")
+_CAR_DETAIL = re.compile(r"₹|\d\s?km\b|\d\s?%|\s[·|•]\s|\d(?:st|nd|rd|th)\s+owner|insurance|ഇൻഷുറൻസ്", re.IGNORECASE)
+_DETAIL_LABEL = re.compile(r"^[^\s:]{1,20}\s?:\s*\S")  # "Showroom: Pattambi", "വില: ₹8.25 lakh"
+_BULLET = re.compile(r"^(?:[-•–]|\*(?=\s))\s+")
+_DOUBLE_BOLD = re.compile(r"\*\*(.+?)\*\*")
+
+
+def _car_title(line: str) -> str | None:
+    """'*2018 Hyundai Creta E+*' or '1. 2018 Hyundai Creta E+' → the title without bold marks, else None.
+    A title starts with the year, names the car mostly in capitalised words or model codes (i20) and has no ₹
+    and no sentence ending, so a line like '2019 model aanu nallath.' is never taken for one."""
+    core = re.sub(r"^[^\w₹]+", "", line.strip().replace("*", "")).strip("_ ").rstrip(" :–—-")
+    match = _YEAR_TITLE.match(core)
+    if not match or "₹" in core or core.endswith((".", "?", "!", ",")) or len(core) > 70:
+        return None
+    words = match.group(1).split()
+    named = sum(1 for w in words if w[0].isupper() or any(ch.isdigit() for ch in w))
+    return core if len(words) <= 8 and named * 2 >= len(words) else None
+
+
+def _car_detail(line: str) -> str | None:
+    """A detail line under a car title (price, km, fuel, showroom, insurance), without a leading bullet; else None."""
+    core = _BULLET.sub("", line.strip())
+    if not core or _car_title(core) is not None:
+        return None
+    if _CAR_DETAIL.search(core) or (len(core) <= 40 and _DETAIL_LABEL.match(core)):
+        return _DOUBLE_BOLD.sub(r"*\1*", core)
+    return None
+
+
+def tidy_car_blocks(text: str) -> str:
+    """Lay the car blocks out the same way every time: the title in bold, its details on the lines right under
+    it, and one blank line before, between and after the blocks. A block needs a title line and at least one
+    detail line with a ₹ price. Text without a car block comes back unchanged."""
+    lines = text.split("\n")
+    out: list[str] = []
+    found = False
+    i = 0
+    while i < len(lines):
+        title = _car_title(lines[i])
+        details: list[str] = []
+        j = i + 1
+        while title is not None and j < len(lines) and (detail := _car_detail(lines[j])) is not None:
+            details.append(detail)
+            j += 1
+        if title is None or not any("₹" in d for d in details):
+            out.append(lines[i].rstrip())
+            i += 1
+            continue
+        found = True
+        if out and out[-1]:
+            out.append("")
+        out += [f"*{title}*", *details, ""]
+        i = j
+    if not found:
+        return text
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 MAX_TOOL_ROUNDS = 5
 HISTORY_CHARS = 400
 RECENT_CHARS = 1200  # the last two messages stay (nearly) whole: the customer is almost always answering them
@@ -361,6 +425,7 @@ class Agent:
         reply.text = without_names(reply.text, [customer.name, profile_name])
         if invited and mentions_sulaimani(reply.text):
             reply.text = without_sulaimani(reply.text) or reply.text
+        reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
         if stock and stock[1] and "search_cars" not in reply.tools_used:
             reply.tools_used.append("search_cars")  # the stock was searched in code: the car list goes out as usual
         reply.saved = list(ctx.saved)

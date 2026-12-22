@@ -224,3 +224,8 @@ resort. The weak Groq 20b backup is not in the chain. Test any change with real 
 
 ## 22. Always use the earlier chat (user, 2026-10-27)
 - Customers carry on from earlier chats, even days later. The bot reads the earlier messages before every reply and never re-asks what it already knows. History sent to the AI: 20 messages (`bot.history_messages`), older ones cut to 400 chars, last two nearly whole. Prompt rule in HOW TO THINK.
+
+## 23. Car details: one clean layout, whatever the model (user, 2026-12-22)
+- Live failure: Sarvam sent the car list with no bold titles and no blank lines, so the cars ran together. Each model formats a little differently, so the layout is fixed in code (`tidy_car_blocks` in `app/agent/agent.py`), not left to the prompt.
+- Layout: intro line, blank line, then per car a bold title (`*2018 Hyundai Creta E+*`) with its details on the lines right under it (Price, Run · owner, fuel · gearbox · colour, Showroom, Insurance), a blank line between cars, and a blank line before the closing question.
+- Only line breaks, bullets and bold marks change; every word and number stays as the model wrote it, so the guardrails still hold. WhatsApp can't align indents, and the rules say no lists and at most one emoji, so the structure comes from the bold titles and blank lines.
