@@ -8,9 +8,12 @@ staff commands and paused chats are handled by the router before the agent is ca
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from app.agent import prompts
 from app.agent.confirmation import resolve_pending
@@ -18,11 +21,13 @@ from app.agent.prefetch import stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
 from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
-from app.agent.tools import TOOL_SPECS, HandoffRequest, ToolContext, run_tool
+from app.agent.tools import (MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest, ToolContext, run_tool,
+                             send_car_photo)
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
 from app.core.language import asks_for_voice, detect_language, is_language_neutral, reply_language_problem
-from app.inventory import InventoryAdapter
+from app.core.money import format_lakh
+from app.inventory import Car, InventoryAdapter, InventoryError
 from app.providers.llm import ChatMessage, LLMError, LLMProvider, LLMResponse
 from app.storage.models import Message
 from app.storage.repository import Repository
@@ -173,6 +178,121 @@ def tidy_car_blocks(text: str) -> str:
     if not found:
         return text
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
+# ---------------------------------------------------------------- photos and car ids
+# Car ids are never written to the customer (user, 2026-12-14), so the model can't read them back from its
+# own replies. Live 2026-12-22: "send both photos" got "The photos are on their way" and no photo, because
+# the model had no ids for send_car_photo. The cars a reply shows are kept in its meta, the model gets them
+# back as a note in the history, and a reply that promises photos the model didn't queue gets them in code.
+
+_PHOTO_EN = r"(?:photos?|pictures?|pics?|images?)"
+_PHOTO_PROMISE = re.compile(
+    rf"\b{_PHOTO_EN}\b[^.!?\n]{{0,40}}?\b(?:on (?:its|their|the|your) way|coming|being sent)\b"
+    rf"|\b(?:sending|i'?ll send|i will send|we'?ll send|we will send|let me send|here (?:is|are))\b"
+    rf"[^.!?\n]{{0,30}}?\b{_PHOTO_EN}\b"
+    r"|\b(?:photos?|fotos?|pics?|padam|padangal)\b[^.!?\n]{0,30}?"
+    r"\b(?:ayakk(?:am|aam|unnu|unnund|unund|um)|ayach(?:u|ittu)\s*thar(?:am|aam))\b"
+    r"|(?:ഫോട്ടോ|പടം|ചിത്രം)[^.!?\n]{0,30}?(?:അയക്കാം|അയയ്ക്കാം|അയക്കുന്നു|അയച്ചുതരാം|അയച്ചു തരാം|അയക്കും)",
+    re.IGNORECASE)
+# Before (or inside) the promise these make it something else: "our team can send more pictures or a video",
+# "if you want, I'll send the photos", "photo venel ayakkam", "the photo is already on its way" (sent earlier).
+# After it they don't: "Sending the photos now, our team can send a video too" is still a promise.
+_NOT_A_PROMISE = re.compile(
+    rf"\bteam\b|\bvideos?\b|\bmore {_PHOTO_EN}\b|\balready\b|\bif\b|kooduthal|nerathe|munne|venel|venam(?:en)?[kg]il"
+    r"|ടീം|വീഡിയോ|കൂടുതൽ|നേരത്തെ|ഇതിനകം|വേണമെങ്കിൽ|വേണേൽ",
+    re.IGNORECASE)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+CAR_IDS_NOTE = "[car ids, for your tools only, never write them to the customer: {cars}]"
+_NOTE_COPY = re.compile(r"[ \t]*\n?[ \t]*\[car ids[^\]\n]*\]", re.IGNORECASE)
+
+
+def _photo_promise(sentence: str) -> bool:
+    match = _PHOTO_PROMISE.search(sentence)
+    return match is not None and _NOT_A_PROMISE.search(sentence, 0, match.end()) is None
+
+
+def promises_photos(text: str) -> bool:
+    """Does the reply tell the customer photos are being sent now? ('The photos are on their way',
+    'photos ippo ayakkam', 'ഫോട്ടോ അയക്കാം'). Offers, questions and 'the team can send more' are not."""
+    return any(_photo_promise(s) for line in text.split("\n") for s in _SENTENCE_END.split(line))
+
+
+def without_photo_promises(text: str) -> str:
+    """The reply minus the sentences that say photos are coming (for when none can be sent)."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        parts = _SENTENCE_END.split(line)
+        kept = [p for p in parts if not _photo_promise(p)]
+        if len(kept) == len(parts):
+            lines.append(line)
+        elif kept:
+            lines.append(" ".join(kept))
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _find(word: str, low: str) -> re.Match[str] | None:
+    """This word at the start of one ('ciaz', 'ciaz-inte', 'ciazinte'); a short one ('go', 'x1') only as a
+    whole word, so it isn't found inside 'good'."""
+    return re.search(rf"\b{re.escape(word)}{'' if len(word) >= 3 else r'\b'}", low) if word else None
+
+
+def _named(car: Car, low: str) -> bool:
+    """The text names this car's model: 'Ciaz' for a Ciaz Zeta, 'i10' for a Grand i10 (short words other
+    than the first, like 'AT', don't count)."""
+    words = car.model.lower().split()
+    return any(_find(w, low) for i, w in enumerate(words) if i == 0 or len(w) >= 3)
+
+
+def cars_in_text(text: str, cars: Iterable[Car]) -> list[Car]:
+    """The cars a reply talks about (its price, or its year and model name, are in the text), in the order the
+    reply shows them."""
+    low = text.lower()
+    found: list[tuple[int, Car]] = []
+    for c in cars:
+        price, year = low.find(format_lakh(c.price).lower()), re.search(rf"\b{c.year}\b", low)
+        if price >= 0:
+            found.append((price, c))
+        elif year and _named(c, low):
+            found.append((year.start(), c))
+    return [c for _, c in sorted(found, key=lambda spot: spot[0])]
+
+
+def cars_meant(recent: list[Car], shown: list[Car], text: str) -> list[Car]:
+    """The cars a customer's photo request means. 'send both' = the cars of our last car message; 'Ciaz-inte
+    photo', 'the 2019 one', 'the white one' narrow them; a model only this turn's search found ('Creta undo?
+    photo') = those. [] when none fits, e.g. a year none of them has."""
+    low = text.lower()
+    pool = recent or shown
+    if any(_named(c, low) for c in [*recent, *shown]):
+        pool = [c for c in recent if _named(c, low)] or [c for c in shown if _named(c, low)]
+    years = {int(y) for y in re.findall(r"\b(?:19|20)\d\d\b", low)}
+    if years:
+        pool = [c for c in pool if c.year in years]
+    return [c for c in pool if c.color and _find(c.color.lower(), low)] or pool
+
+
+def shown_car_ids(meta: dict[str, Any]) -> dict[str, str]:
+    """The cars a stored message of ours showed, id → label. A reply keeps {id: 'title, price'}; a stock alert
+    keeps a list of ids, its cars numbered in the text."""
+    cars = meta.get("cars")
+    if isinstance(cars, dict):
+        return {str(k): str(v) for k, v in cars.items() if k}
+    if isinstance(cars, list):
+        return {str(car_id): f"car {n}" for n, car_id in enumerate(cars, 1) if car_id}
+    return {}
+
+
+def car_ids_note(cars: dict[str, str]) -> str:
+    return CAR_IDS_NOTE.format(cars="; ".join(f"{title} = {car_id}" for car_id, title in cars.items()))
+
+
+def without_car_ids(text: str, ids: Iterable[str]) -> str:
+    """Take car ids (and a copied car-id note) out of a customer reply: they are for the tools only."""
+    out = _NOTE_COPY.sub("", text)
+    for car_id in sorted({i for i in ids if i}, key=len, reverse=True):
+        out = re.sub(rf"[ \t]*[(\[]?\b{re.escape(car_id)}\b[)\]]?", "", out, flags=re.IGNORECASE)
+    return out
 
 
 MAX_TOOL_ROUNDS = 5
@@ -394,13 +514,21 @@ class Agent:
                                        customer_name=customer.name, source=source, notes=notes,
                                        profile_name=profile_name)
         history = [m for m in history if not m.meta.get("voice_note")]  # voice copies of text replies
+        # The last message of ours that showed cars: its car ids go to the model (never to the customer),
+        # so "send both photos" or "test drive the 2019 one" can name the right cars to the tools.
+        car_msg = next((m for m in reversed(history) if m.direction == "out" and shown_car_ids(m.meta)), None)
+        ctx.recent_cars = list(shown_car_ids(car_msg.meta)) if car_msg else []
+        ctx.customer_text = text
         # Old replies are cut to HISTORY_CHARS: a car list from 6 messages ago costs tokens on every
         # call but rarely matters (the agent can search again; guardrails still see the full text).
         # The last two messages are kept whole, so "evde?" right after a car list still has that list.
-        messages = [ChatMessage("user" if m.direction == "in" else "assistant",
-                                m.text if len(m.text) <= (RECENT_CHARS if i >= len(history) - 2 else HISTORY_CHARS)
-                                else m.text[:RECENT_CHARS if i >= len(history) - 2 else HISTORY_CHARS] + "…")
-                    for i, m in enumerate(history)]
+        messages = []
+        for i, m in enumerate(history):
+            limit = RECENT_CHARS if i >= len(history) - 2 else HISTORY_CHARS
+            content = m.text if len(m.text) <= limit else m.text[:limit] + "…"
+            if m is car_msg:
+                content = f"{content}\n{car_ids_note(shown_car_ids(m.meta))}"
+            messages.append(ChatMessage("user" if m.direction == "in" else "assistant", content))
         if messages and messages[0].role == "assistant":  # we wrote first, e.g. a car alert: keep it
             messages.insert(0, ChatMessage.user("(earlier conversation)"))
         messages.append(ChatMessage.user(f"{context}\n{text}"))
@@ -425,6 +553,7 @@ class Agent:
         reply.text = without_names(reply.text, [customer.name, profile_name])
         if invited and mentions_sulaimani(reply.text):
             reply.text = without_sulaimani(reply.text) or reply.text
+        reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos])
         reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
         if stock and stock[1] and "search_cars" not in reply.tools_used:
             reply.tools_used.append("search_cars")  # the stock was searched in code: the car list goes out as usual
@@ -468,6 +597,10 @@ class Agent:
         }
         if reply.handoff and reply.handoff.summary:
             out_meta["handoff_summary"] = reply.handoff.summary
+        shown = cars_in_text(reply.text, ctx.shown_cars.values()) if reply.guardrail in ("ok", "rewritten") else []
+        shown += [ctx.shown_cars[i] for i in reply.photos if i in ctx.shown_cars and ctx.shown_cars[i] not in shown]
+        if shown:  # which cars this reply showed, by id: the next turn's model gets them back (car_ids_note)
+            out_meta["cars"] = {c.id: f"{c.title}, {format_lakh(c.price)}" for c in shown[:SEARCH_LIMIT]}
         if number_id:
             out_meta["number_id"] = number_id
         out_msg = Message(cid, phone, "out", reply.text, self.clock.now(), source="ai_agent",
@@ -534,28 +667,67 @@ class Agent:
             reason = "too many tool rounds" if response.tool_calls else response.stop_reason
             return self._fallback(ctx, language, tools_used, [f"no usable reply ({reason})"], response.provider)
 
+        photo_problem = self._promised_photos(ctx, text, tools_used)
         problems = check_reply(text, facts)
         wrong_language = ((reply_language_problem(text, language) if ctx.enforce_language else None)
                           or placeholder_problem(text) or hedge_problem(text))
-        if not problems and not wrong_language:
+        soft = [p for p in (wrong_language, photo_problem) if p]
+        if not problems and not soft:
             return AgentReply(text, language, ctx.handoff, tools_used, "ok", provider=response.provider)
-        if not problems:  # only the language is off: one rewrite, else send it as it is (never a fallback)
-            log.info("Language rewrite for %s: %s", ctx.phone, wrong_language)
-            rewritten = self._rewrite(messages, response, [wrong_language], llm)
+        if not problems:  # only the language or a photo promise is off: one rewrite, else send it (never a fallback)
+            log.info("Language rewrite for %s: %s", ctx.phone, "; ".join(soft))
+            rewritten = self._rewrite(messages, response, soft, llm)
             if (rewritten and not check_reply(rewritten.text, facts)
                     and not reply_language_problem(rewritten.text, language)):
-                return AgentReply(plain_dashes(rewritten.text.strip()), language, ctx.handoff, tools_used,
-                                  "rewritten", [wrong_language], rewritten.provider)
-            return AgentReply(text, language, ctx.handoff, tools_used, "ok", [wrong_language], response.provider)
-        if wrong_language:
-            problems = [*problems, wrong_language]
+                return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
+                                  ctx.handoff, tools_used, "rewritten", soft, rewritten.provider)
+            return AgentReply(self._honest(ctx, text, language), language, ctx.handoff, tools_used, "ok", soft,
+                              response.provider)
+        problems = [*problems, *soft]
 
         log.warning("Guardrail rewrite for %s: %s", ctx.phone, problems)
         rewritten = self._rewrite(messages, response, problems, llm)
         if rewritten and not check_reply(rewritten.text, facts):
-            return AgentReply(plain_dashes(rewritten.text.strip()), language, ctx.handoff, tools_used, "rewritten",
-                              [str(p) for p in problems], rewritten.provider)
+            return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
+                              ctx.handoff, tools_used, "rewritten", [str(p) for p in problems], rewritten.provider)
         return self._fallback(ctx, language, tools_used, [str(p) for p in problems], response.provider)
+
+    def _promised_photos(self, ctx: ToolContext, text: str, tools_used: list[str]) -> str | None:
+        """The reply says photos are coming but the model queued none (weaker models just say it): queue the
+        photos of the cars it means, here in code. Returns the problem for a rewrite when nothing can be sent."""
+        if ctx.photos or not promises_photos(text):
+            return None
+        try:
+            recent = [c for c in map(ctx.inventory.get_car, ctx.recent_cars) if c is not None]
+            shown = list(ctx.shown_cars.values())
+            meant = [c.id for c in cars_meant(recent, shown, ctx.customer_text)]
+            named = cars_in_text(text, {c.id: c for c in [*shown, *recent]}.values())  # the cars the reply names
+            ids = [c.id for c in named if c.id in meant] or [c.id for c in named] or list(meant)
+            if not ids or len(ids) > MAX_PHOTOS_PER_TURN:
+                return ("PHOTO: the reply says photos are on their way, but it isn't clear which car they mean. "
+                        "Don't say photos are coming; ask which car (name and year) they want a photo of")
+            result = json.loads(send_car_photo(ctx, {"car_ids": ids}).content)
+        except InventoryError:
+            return ("PHOTO: the reply says photos are on their way, but the stock list can't be reached right now. "
+                    "Don't say photos are coming; say the team will send them")
+        tools_used.append("send_car_photo")
+        if ctx.photos:
+            log.info("Reply promised photos without the tool for %s: queued %s in code", ctx.phone, ctx.photos)
+            return None
+        if result.get("photo_already_sent_above"):
+            why = "they were already sent above in this chat, so say that"
+        elif result.get("not_available_now"):
+            why = "that car is no longer available, so say that"
+        else:
+            why = "there is no photo of that car, so say the team can send pictures"
+        return f"PHOTO: the reply says photos are on their way, but none can be sent ({why}). Don't say photos are coming"
+
+    @staticmethod
+    def _honest(ctx: ToolContext, text: str, language: str) -> str:
+        """Never send 'the photos are on their way' when no photo goes out with this reply."""
+        if ctx.photos or not promises_photos(text):
+            return text
+        return without_photo_promises(text) or prompts.PHOTO_QUESTION.get(language, prompts.PHOTO_QUESTION["en"])
 
     def _rewrite(self, messages: list[ChatMessage], draft: LLMResponse,
                  problems: list[Violation], llm: LLMProvider) -> LLMResponse | None:

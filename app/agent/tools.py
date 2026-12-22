@@ -16,7 +16,7 @@ from typing import Any
 from app.agent.emi import estimate
 from app.core.client_config import ClientConfig
 from app.core.money import format_inr, format_lakh, parse_budget
-from app.inventory import CarQuery, InventoryAdapter, InventoryError
+from app.inventory import Car, CarQuery, InventoryAdapter, InventoryError
 from app.providers.llm import ToolCall, ToolSpec
 from app.storage.models import Enquiry, PendingAction, Requirement
 from app.storage.repository import Repository
@@ -47,6 +47,10 @@ class ToolContext:
     number_id: str = ""
     recommended_vehicle_ids: list[str] = field(default_factory=list)
     interested_vehicle_id: str = ""
+    # Car ids are never written to the customer (user, 2026-12-14), so the code keeps track of them:
+    shown_cars: dict[str, Car] = field(default_factory=dict)  # cars the tools found this turn, in order
+    recent_cars: list[str] = field(default_factory=list)  # ids of the cars in our last message that showed cars
+    customer_text: str = ""  # this turn's message, to tell which of the recent cars they mean
 
 
 @dataclass(frozen=True)
@@ -193,6 +197,7 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if cars and cars[0].location:
         ctx.showroom = cars[0].location
     for c in cars:
+        ctx.shown_cars.setdefault(c.id, c)
         vid = (getattr(c, "source_id", "") or c.id).strip()
         if vid and vid not in ctx.recommended_vehicle_ids:
             ctx.recommended_vehicle_ids.append(vid)
@@ -206,6 +211,7 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     if car is None:
         return ToolResult(_dump({"error": f"no car with id {car_id or '(missing)'}"}), is_error=True)
     details = car.to_summary()
+    ctx.shown_cars.setdefault(car.id, car)
     if car.location:
         ctx.showroom = car.location  # the car they ask about is more specific than a search result
     vid = (getattr(car, "source_id", "") or car.id).strip()
@@ -350,6 +356,7 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         elif car_id not in ctx.photos and len(ctx.photos) < MAX_PHOTOS_PER_TURN:
             ctx.photos.append(car_id)
             queued.append(car_id)
+            ctx.shown_cars.setdefault(car.id, car)  # its photo shows it: the next turn can still name it
     return ToolResult(_dump({
         "will_send_photo_of": queued,
         **({"photo_already_sent_above": already,

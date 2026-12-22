@@ -354,8 +354,8 @@ def test_car_list_for_a_voice_customer_is_sent_once_as_text(env_with_voice, stt)
                    MockLLM.text("ഉണ്ട്, 2021 Swift ₹6,95,000. വിവരങ്ങൾ മെസ്സേജിൽ അയച്ചിട്ടുണ്ട്.")]
     post(client, payload(VOICE))
     texts = [b["text"]["body"] for b in sent_bodies(sent) if b.get("type") == "text"]
-    assert texts == ["Undu, 7 lakh-inu thazhe Swift und:\n*2021 Maruti Suzuki Swift ZXi AMT* · ₹6,95,000 (TC-1002)\n"
-                     "Ithil ethu venam?"]  # one text message, nothing repeated
+    assert texts == ["Undu, 7 lakh-inu thazhe Swift und:\n*2021 Maruti Suzuki Swift ZXi AMT* · ₹6,95,000\n"
+                     "Ithil ethu venam?"]  # one text message, nothing repeated; the car id never reaches the customer
 
 
 @pytest.mark.parametrize("message", [
