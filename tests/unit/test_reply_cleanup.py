@@ -38,7 +38,8 @@ def test_turn_context_says_24x7_and_hours_only_when_asked(clients_dir) -> None:
     text = prompts.turn_context(config, language="en", now=night, customer_name=None, source="text",
                                 profile_name="Danish")
     assert "You answer 24/7" in text and "ONLY if the customer asks about timings" in text
-    assert "only to tell sir from madam" in text and "NEVER write their name" in text
+    # The profile name is never used to guess sir or madam (user, 2026-12), and never written.
+    assert "do not use it to guess sir or madam" in text and "NEVER write their name" in text
 
 
 @pytest.mark.parametrize("reply, hedged", [
