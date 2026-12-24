@@ -307,11 +307,11 @@ def test_failed_voice_note_falls_back_to_text(env_with_voice, stt) -> None:
 
 def test_profile_name_is_a_hint_for_sir_or_madam_but_never_written(env, stt) -> None:
     client, llm, _, sent = env
-    llm.script.append(MockLLM.text("Hello Arun sir! Swift undu."))
+    llm.script.append(MockLLM.text("Hello Arun sir! Ethu car aanu nokkunnath?"))
     post(client, payload(text_msg("Hi")))
     context = llm.calls[0].messages[-1].content
     assert "WhatsApp profile name Arun (NEVER write their name" in context
-    assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Swift undu."  # the name is cut, sir stays
+    assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Ethu car aanu nokkunnath?"  # the name is cut, sir stays
 
 
 def test_text_message_gets_text_only(env_with_voice) -> None:
@@ -336,7 +336,10 @@ def test_voice_problems_and_ai_outage_get_text_only(env_with_voice, stt) -> None
 
 def test_typed_request_for_voice_gets_a_voice_note(env_with_voice) -> None:
     client, llm, _, sent, tts = env_with_voice
+    # Brezza and Ertiga weren't searched this turn: the code looks them up and asks for one rewrite with
+    # the real cars (strict data rule, 2026-12-24); the rewrite keeps the same words here.
     llm.script += [MockLLM.text("Brezza diesel automatic aanu, city-il nalla economy. Ertiga family-kku nallathu."),
+                   MockLLM.text("Brezza diesel automatic aanu, city-il nalla economy. Ertiga family-kku nallathu."),
                    MockLLM.text("Brezza ഡീസൽ ഓട്ടോമാറ്റിക് ആണ്, സിറ്റിയിൽ നല്ല ഇക്കോണമി. Ertiga ഫാമിലിക്ക് നല്ലതാണ്.")]
     post(client, payload(text_msg("voice itt paray")))
     assert [b.get("type", "read") for b in sent_bodies(sent)] == ["read", "audio"]  # spoken, no duplicate text

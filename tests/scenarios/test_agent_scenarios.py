@@ -119,9 +119,12 @@ def test_requirement_needs_explicit_consent(make_agent, repo) -> None:
     agent, llm = make_agent(
         MockLLM.tool("save_requirement", model="fortuner", budget_max=2500000, consent=False),
         MockLLM.text("Puthiya Fortuner vannal WhatsApp-il ariyikkatte?"),
+        MockLLM.text("25 lakh-inu ulla Fortuner ippo illa. Puthiya Fortuner vannal WhatsApp-il ariyikkatte?"),
     )
     agent.handle(PHONE, "Fortuner 25 lakhinu undo?")
     assert "consent=true" in tool_result(llm)["error"]
+    # Stock has a Fortuner above the budget: the code found it, so the rewrite was told about the real car.
+    assert "real fortuner cars in stock now" in llm.calls[-1].messages[-1].content.lower()
     assert repo.list_requirements("truechoice") == []
 
     agent, llm = make_agent(MockLLM.tool("save_requirement", model="fortuner", budget_max=2500000, consent=True),

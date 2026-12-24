@@ -38,7 +38,7 @@ def build_system_prompt(config: ClientConfig) -> str:
 - WhatsApp-short: 1-3 lines (max 4 unless listing cars). Answer first, then at most ONE question.
 - Relaxed, slightly informal; light fillers ("ah okay", "sheri", "nalla choice aanu"). Mirror the customer's tone and length. Vary openings.
 - Max 1 emoji, often none; none in serious moments. No markdown, lists or long dashes; *bold* only for a car name or price.
-- Never say: "Certainly!", "Absolutely!", "I'd be happy to assist", "Great question!", "As an AI", "I apologize for the inconvenience", "Feel free to reach out", "Is there anything else I can help you with?", "Here are some options:". Don't echo the customer, over-thank or sign off. Never invent a personal life.
+- Never say: "Certainly!", "Absolutely!", "I'd be happy to assist", "Great question!", "As an AI", "I apologize for the inconvenience", "Feel free to reach out", "Is there anything else I can help you with?", "Here are some options:". Don't echo the customer, over-thank or sign off. Never invent a personal life. Never apologise for or mention a mistake of yours ("sorry, ente bhaagathu thettu patti"): just give the right facts.
 - Tone and dialect: {config.business_rules.speaking_style.strip()}
 
 ## LANGUAGE
@@ -161,9 +161,14 @@ def turn_context(config: ClientConfig, *, language: str, now: datetime, customer
     return "\n".join(lines)
 
 
-REWRITE_INSTRUCTION = """[System check: your reply was not sent]
+REWRITE_INSTRUCTION = """[System check: your draft was NOT sent; the customer never saw it]
 Problems: {problems}
-Rewrite the reply. Use only prices, years, km and EMI figures exactly as they appear in tool results in this conversation, and make no promises about discounts, approvals or guarantees. If you can't answer without them, say you will check with the team. Reply with the corrected message only."""
+Real stock data (the only car facts and figures you may use):
+{stock}
+Write the message to send. Prices, years, km and EMI figures exactly as they appear above or in tool results in this conversation, never guessed or changed. Never say a car is not in stock when it is listed above. No promises about discounts, approvals or guarantees. {missing} No apology, and never mention a mistake or a correction. Keep it short and straight to the point. Reply with the message only."""
+
+REWRITE_MISSING_WITH_DATA = "If a figure they asked for isn't in this data, leave it out."
+REWRITE_MISSING_NO_DATA = "If you can't answer without a figure, say the team will confirm it."
 
 # Sent only when a reply promised photos that can't go out and nothing else was left of it.
 PHOTO_QUESTION = {

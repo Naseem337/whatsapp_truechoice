@@ -71,10 +71,27 @@ class SourcedFacts:
             for item in value:
                 self._walk(item)
 
-    def allows(self, value: float, *, exact: bool = False) -> bool:
+    def allows(self, value: float, *, exact: bool = False, gap: float | None = None) -> bool:
+        """`gap`: how far the figure may be from a known one, from how it was written (see rounding_gap)."""
         if exact:
             return value in self.numbers
+        if gap is not None:
+            return any(abs(value - known) <= gap + 1e-6 * max(known, 1.0) for known in self.numbers)
         return any(abs(value - known) <= max(_TOLERANCE * known, 0.5) for known in self.numbers)
+
+
+_WRITTEN = re.compile(r"\d+(?:\.(\d+))?")
+
+
+def rounding_gap(raw: str, value: float) -> float | None:
+    """Strict rule (user, 2026-12-24: "no prediction, only valid data"): a figure written with digits may
+    only be a real figure rounded to the digits it shows. "5.5 lakh" for ₹5.45 lakh is fine (±₹5,000),
+    "13.85 lakh" for a ₹13.95 lakh car is not (±₹500), "₹13,95,000" must be exact. None for number words."""
+    match = _WRITTEN.search(raw)
+    if not match or float(match.group(0)) <= 0:
+        return None
+    scale = value / float(match.group(0))  # 1 for rupees, 1000 for "42 k", 1,00,000 for "5.5 lakh"
+    return 0.5 * scale * 10 ** -len(match.group(1) or "")
 
 
 @dataclass(frozen=True)
@@ -90,9 +107,10 @@ def check_reply(text: str, facts: SourcedFacts) -> list[Violation]:
     problems: list[Violation] = []
     for parsed in extract_numbers(text):
         value = parsed.value
-        if parsed.unit == "inr" and value >= 1000 and not facts.allows(value):
+        gap = rounding_gap(parsed.raw, value)
+        if parsed.unit == "inr" and value >= 1000 and not facts.allows(value, gap=gap):
             problems.append(Violation("unsourced_amount", parsed.raw))
-        elif parsed.unit == "km" and value >= 100 and not facts.allows(value):
+        elif parsed.unit == "km" and value >= 100 and not facts.allows(value, gap=gap):
             problems.append(Violation("unsourced_km", parsed.raw))
         elif (parsed.unit == "none" and value.is_integer() and YEAR_MIN <= value <= YEAR_MAX
               and not facts.allows(value, exact=True)):

@@ -17,12 +17,14 @@ from typing import Any
 
 from app.agent import prompts
 from app.agent.confirmation import resolve_pending
-from app.agent.prefetch import stock_note
+from app.agent.prefetch import MAX_MODELS, stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
+from app.leads.parse import rule_based
 from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import (MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest, ToolContext, run_tool,
-                             send_car_photo)
+                             search_cars, send_car_photo)
+from app.inventory.aliases import ModelAliases
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
 from app.core.language import asks_for_voice, detect_language, is_language_neutral, reply_language_problem
@@ -231,6 +233,30 @@ def without_photo_promises(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
 
 
+_SELF_BLAME = re.compile(
+    r"thett?u?\s*patt|തെറ്റ്\s*പറ്റ|തെറ്റുപറ്റ|\bmy\s+(?:mistake|bad|error)\b|"
+    r"\bi\s+(?:made\s+a\s+mistake|was\s+wrong|got\s+(?:it|that)\s+wrong)\b|"
+    r"(?:\bsorry\b|\bapologi[sz]e\b|ക്ഷമിക്കണം|\bkshamikk\w*)[^.!?\n]{0,50}"
+    r"(?:\bmistake|\bwrong\b|\berror\b|\bconfusion\b|\bthett\w*|തെറ്റ്)",
+    re.IGNORECASE)
+
+
+def without_self_blame(text: str) -> str:
+    """Drop sentences where the bot apologises for its own mistake ('Sorry, ente bhaagathu oru thettu patti.').
+    The customer never saw the draft that was wrong, and the user wants replies straight to the point
+    (2026-12-24). A complaint apology ('sorry for the delay') stays. Never returns an empty reply."""
+    lines: list[str] = []
+    for line in text.split("\n"):
+        parts = _SENTENCE_END.split(line)
+        kept = [p for p in parts if not _SELF_BLAME.search(p)]
+        if len(kept) == len(parts):
+            lines.append(line)
+        elif kept:
+            lines.append(" ".join(kept))
+    cleaned = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return cleaned or text
+
+
 def _find(word: str, low: str) -> re.Match[str] | None:
     """This word at the start of one ('ciaz', 'ciaz-inte', 'ciazinte'); a short one ('go', 'x1') only as a
     whole word, so it isn't found inside 'good'."""
@@ -300,6 +326,7 @@ HISTORY_CHARS = 400
 RECENT_CHARS = 1200  # the last two messages stay (nearly) whole: the customer is almost always answering them
 DATA_TOOLS = frozenset({"search_cars", "get_car_details", "emi_estimate"})
 MAX_REPLY_TOKENS = 700
+REWRITE_CARS = 8  # real stock lines given to a rewrite (the cars found this turn + our last car message)
 
 
 @dataclass
@@ -551,6 +578,7 @@ class Agent:
         reply = self._run(messages, ctx, facts, language, meter)
         # User rules: never the customer's name; always sir/madam (user, 2026-10-27).
         reply.text = without_names(reply.text, [customer.name, profile_name])
+        reply.text = without_self_blame(reply.text)
         if invited and mentions_sulaimani(reply.text):
             reply.text = without_sulaimani(reply.text) or reply.text
         reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos])
@@ -668,7 +696,8 @@ class Agent:
             return self._fallback(ctx, language, tools_used, [f"no usable reply ({reason})"], response.provider)
 
         photo_problem = self._promised_photos(ctx, text, tools_used)
-        problems = check_reply(text, facts)
+        stock_problem = self._unchecked_stock(ctx, text, facts)  # before check_reply: it adds the real figures
+        problems: list[Any] = [*check_reply(text, facts), *([stock_problem] if stock_problem else [])]
         wrong_language = ((reply_language_problem(text, language) if ctx.enforce_language else None)
                           or placeholder_problem(text) or hedge_problem(text))
         soft = [p for p in (wrong_language, photo_problem) if p]
@@ -676,7 +705,7 @@ class Agent:
             return AgentReply(text, language, ctx.handoff, tools_used, "ok", provider=response.provider)
         if not problems:  # only the language or a photo promise is off: one rewrite, else send it (never a fallback)
             log.info("Language rewrite for %s: %s", ctx.phone, "; ".join(soft))
-            rewritten = self._rewrite(messages, response, soft, llm)
+            rewritten = self._rewrite(ctx, messages, response, soft, llm, facts)
             if (rewritten and not check_reply(rewritten.text, facts)
                     and not reply_language_problem(rewritten.text, language)):
                 return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
@@ -686,7 +715,7 @@ class Agent:
         problems = [*problems, *soft]
 
         log.warning("Guardrail rewrite for %s: %s", ctx.phone, problems)
-        rewritten = self._rewrite(messages, response, problems, llm)
+        rewritten = self._rewrite(ctx, messages, response, problems, llm, facts)
         if rewritten and not check_reply(rewritten.text, facts):
             return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
                               ctx.handoff, tools_used, "rewritten", [str(p) for p in problems], rewritten.provider)
@@ -729,9 +758,55 @@ class Agent:
             return text
         return without_photo_promises(text) or prompts.PHOTO_QUESTION.get(language, prompts.PHOTO_QUESTION["en"])
 
-    def _rewrite(self, messages: list[ChatMessage], draft: LLMResponse,
-                 problems: list[Violation], llm: LLMProvider) -> LLMResponse | None:
-        instruction = prompts.REWRITE_INSTRUCTION.format(problems="; ".join(str(p) for p in problems))
+    def _unchecked_stock(self, ctx: ToolContext, text: str, facts: SourcedFacts) -> str | None:
+        """Strict data rule (user, 2026-12-24): every car model the reply talks about must have been looked
+        up. A draft that names a stock model nobody searched this turn (live: an invented "2019 Endeavour,
+        ₹13.85 lakh, 45,600 km", then "I'll tell you when an Endeavour comes" with 3 in stock) is searched
+        here in code; the real cars go into the facts and, through the problem, into the rewrite."""
+        aliases = self.config.business_rules.model_aliases
+        try:
+            known = sorted({c.model for c in ctx.inventory.list_all_cars()})
+            covered = [*ctx.shown_cars.values(), *(c for c in map(ctx.inventory.get_car, ctx.recent_cars) if c)]
+            models = rule_based(text, aliases, known).models
+            if not models:
+                return None
+            matcher = ModelAliases(aliases)
+            found: list[str] = []
+            for model in models[:MAX_MODELS]:
+                if any(matcher.car_matches(c.make, c.model, c.variant, model) for c in covered):
+                    continue  # this model's cars were already found this turn or shown just before
+                result = search_cars(ctx, {"model": model})
+                facts.add_json(result.content)
+                cars = json.loads(result.content).get("cars") or []
+                if cars:
+                    found.append(f"real {model} cars in stock now: " + "; ".join(cars))
+        except InventoryError:
+            return None
+        if not found:
+            return None
+        log.info("Reply named stock models without a search for %s: searched in code", ctx.phone)
+        return ("STOCK: the reply talks about cars without checking the stock list. " + " | ".join(found)
+                + ". Answer from these cars only, with their exact figures; never say a model listed here "
+                  "is not in stock (if none fits their budget or year, say that and name the closest one)")
+
+    def _real_data(self, ctx: ToolContext) -> list[str]:
+        """The cars in play this turn (found by the tools or shown in our last car message), as stock lines."""
+        try:
+            recent = [c for c in map(ctx.inventory.get_car, ctx.recent_cars) if c is not None]
+        except InventoryError:
+            recent = []
+        cars = {c.id: c for c in [*ctx.shown_cars.values(), *recent]}
+        return [c.to_line() for c in list(cars.values())[:REWRITE_CARS]]
+
+    def _rewrite(self, ctx: ToolContext, messages: list[ChatMessage], draft: LLMResponse,
+                 problems: list[Any], llm: LLMProvider, facts: SourcedFacts) -> LLMResponse | None:
+        lines = self._real_data(ctx)
+        for line in lines:  # real stock data: the rewrite may quote it
+            facts.add_text(line)
+        instruction = prompts.REWRITE_INSTRUCTION.format(
+            problems="; ".join(str(p) for p in problems),
+            stock="\n".join(lines) if lines else "(none found this turn)",
+            missing=(prompts.REWRITE_MISSING_WITH_DATA if lines else prompts.REWRITE_MISSING_NO_DATA))
         try:
             # No tools on the rewrite: it must only rephrase what it already knows.
             response = llm.complete(self.system_prompt,

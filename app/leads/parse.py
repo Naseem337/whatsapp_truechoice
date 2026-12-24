@@ -18,7 +18,7 @@ from typing import Any
 
 from app.core.money import extract_numbers, parse_budget
 from app.core.phone import try_normalize_phone
-from app.inventory.aliases import compact
+from app.inventory.aliases import closest_model, compact
 from app.providers.llm import ChatMessage, LLMError, LLMProvider
 from app.storage.models import LeadRequirement
 
@@ -189,6 +189,14 @@ def rule_based(text: str, aliases: Mapping[str, list[str]], known_models: Iterab
     first_words = [m.split()[0] for m in known_models if len(m.split()) > 1 and m.split()[0].lower() not in _GENERIC_FIRST]
     names = [*aliases.keys(), *(s for spellings in aliases.values() for s in spellings), *known_models, *first_words]
     found = [n for n in set(names) if len(compact(n)) >= 3 and _has(low, n.lower())]
+    # Misspelled stock names ('endevour', 'fortunar') count too, kept tight (see closest_model).
+    hit = " ".join(found).lower()
+    for word in dict.fromkeys(re.findall(r"[a-z]{6,}", low)):
+        fixed = closest_model(word, known_models) if word not in hit else None
+        if fixed and fixed.lower() not in hit:
+            found.append(fixed)
+            low = re.sub(rf"(?<![a-z]){word}(?![a-z])", fixed.lower(), low)
+            hit = f"{hit} {fixed.lower()}"
     models = sorted(found, key=lambda n: (low.find(n.lower()), -len(n)))  # in the order staff typed them
     return LeadRequirement(
         budget_min=amounts[0] if len(amounts) >= 2 else None,

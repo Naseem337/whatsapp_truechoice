@@ -9,7 +9,7 @@ Used by inventory search now and by the alert matcher (step 10).
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 
 _NON_ALNUM = re.compile(r"[^a-z0-9]")
 
@@ -17,6 +17,52 @@ _NON_ALNUM = re.compile(r"[^a-z0-9]")
 def compact(name: str) -> str:
     """'Wagon-R ' -> 'wagonr', 'XUV 700' -> 'xuv700'."""
     return _NON_ALNUM.sub("", name.lower())
+
+
+def _distance(a: str, b: str, cap: int) -> int:
+    """Edit distance (insert, delete, replace), stopping early once it is over `cap`."""
+    if abs(len(a) - len(b)) > cap:
+        return cap + 1
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+        if min(row) > cap:
+            return cap + 1
+    return row[-1]
+
+
+def closest_model(word: str, names: Iterable[str]) -> str | None:
+    """The stock model a misspelled word means: 'endevour' / 'endeavor' -> 'Endeavour', 'fortunar' ->
+    'Fortuner' (live 2026-12-24: one wrong letter found no car, so the bot said it wasn't in stock).
+
+    Kept tight so ordinary words never turn into cars: the word has 6+ letters, the same first two letters
+    as the model word, at most 1 letter off (2 for 8+ letters), and only one model word is that close.
+    `names` are stock model names; each word of 6+ letters in them is a candidate.
+    """
+    key = compact(word)
+    if len(key) < 6 or not key.isalpha():
+        return None
+    cap = 2 if len(key) >= 8 else 1
+    best: dict[str, int] = {}
+    for name in names:
+        for part in name.split():
+            cand = compact(part)
+            if len(cand) < 6 or cand[:2] != key[:2]:
+                continue
+            if cand == key:
+                return part
+            dist = _distance(key, cand, cap)
+            if dist <= cap and dist <= best.get(part.lower(), cap + 1):
+                best[part.lower()] = dist
+    if not best:
+        return None
+    low = min(best.values())
+    winners = [p for p, d in best.items() if d == low]
+    if len(winners) != 1:
+        return None
+    return next(part for name in names for part in name.split() if part.lower() == winners[0])
 
 
 class ModelAliases:

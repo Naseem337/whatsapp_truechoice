@@ -9,7 +9,7 @@ the model to read the details back (see confirmation.py).
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -17,6 +17,7 @@ from app.agent.emi import estimate
 from app.core.client_config import ClientConfig
 from app.core.money import format_inr, format_lakh, parse_budget
 from app.inventory import Car, CarQuery, InventoryAdapter, InventoryError
+from app.inventory.aliases import closest_model
 from app.providers.llm import ToolCall, ToolSpec
 from app.storage.models import Enquiry, PendingAction, Requirement
 from app.storage.repository import Repository
@@ -194,6 +195,13 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         limit=SEARCH_LIMIT,
     )
     cars = ctx.inventory.search_cars(query)
+    matched = None
+    if not cars and query.model:  # 'endevour' / 'fortunar': search again with the stock model it means
+        stock_models = {c.model for c in ctx.inventory.list_all_cars()}
+        fixed = " ".join(closest_model(w, stock_models) or w for w in query.model.split())
+        if fixed.lower() != query.model.lower():
+            cars = ctx.inventory.search_cars(replace(query, model=fixed))
+            matched = fixed if cars else None
     if cars and cars[0].location:
         ctx.showroom = cars[0].location
     for c in cars:
@@ -202,7 +210,10 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         if vid and vid not in ctx.recommended_vehicle_ids:
             ctx.recommended_vehicle_ids.append(vid)
     # One line per car instead of a JSON object each: same facts, about a third of the tokens.
-    return ToolResult(_dump({"count": len(cars), "cars": [c.to_line() for c in cars]}))
+    result: dict[str, Any] = {"count": len(cars), "cars": [c.to_line() for c in cars]}
+    if matched:
+        result["note"] = f"'{query.model}' is how the customer spelled {matched}; these are the {matched} cars"
+    return ToolResult(_dump(result))
 
 
 def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
