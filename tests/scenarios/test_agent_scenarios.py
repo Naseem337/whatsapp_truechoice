@@ -98,7 +98,7 @@ def test_repeated_violation_falls_back_and_hands_off(make_agent, repo) -> None:
     agent, _ = make_agent(MockLLM.text("Loan approval guaranteed!"), MockLLM.text("Still guaranteed!"))
     reply = agent.handle(PHONE, "Can I get a loan?")
     assert reply.guardrail == "fallback" and reply.handoff.reason == "guardrail"
-    assert reply.text.startswith("Let me check that with the team")
+    assert reply.text == "Our team will contact you with the exact details."  # only what really happens
     assert repo.list_messages("truechoice", PHONE)[-1].meta["guardrail"] == "fallback"
 
 

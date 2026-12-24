@@ -18,7 +18,7 @@ from typing import Any
 from app.agent import prompts
 from app.agent.confirmation import resolve_pending
 from app.agent.prefetch import MAX_MODELS, stock_note
-from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from
+from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from, rounding_gap
 from app.leads.parse import rule_based
 from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
@@ -28,7 +28,7 @@ from app.inventory.aliases import ModelAliases
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
 from app.core.language import asks_for_voice, detect_language, is_language_neutral, reply_language_problem
-from app.core.money import format_lakh
+from app.core.money import extract_numbers, format_lakh
 from app.inventory import Car, InventoryAdapter, InventoryError
 from app.providers.llm import ChatMessage, LLMError, LLMProvider, LLMResponse
 from app.storage.models import Message
@@ -284,6 +284,103 @@ def cars_in_text(text: str, cars: Iterable[Car]) -> list[Car]:
     return [c for _, c in sorted(found, key=lambda spot: spot[0])]
 
 
+# ---------------------------------------------------------------- car details are written by the code
+# User, 2026-12-24: "no prediction, only valid data". Live: the backup model wrote "2020 Nexon XM, 5.95 lakh,
+# 62,000 km, 1st owner, Makkaraparamba" for a 2021 Nexon XM at ₹5.98 lakh, 56,000 km, Pattambi: each number
+# existed somewhere in the stock, so the per-number check passed. Now the model writes {{car:ID}} and the code
+# writes that car's block from the stock list; figures the model still writes itself must all fit one real car.
+
+CAR_MARK = re.compile(r"\{\{?\s*car\s*:\s*([A-Za-z0-9-]+)\s*\}\}?", re.IGNORECASE)  # {{car:ID}} or {car:ID}
+
+
+def without_car_marks(text: str) -> str:
+    """The model's own words, without the {{car:ID}} marks (what the checks read)."""
+    return re.sub(r"\n{3,}", "\n\n", CAR_MARK.sub("", text)).strip()
+
+
+def _ordinal(n: int) -> str:
+    return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
+
+
+def car_block(car: Car) -> str:
+    """One car, laid out like the prompt's example, every word and number from the stock list."""
+    lines = [f"*{car.title}*", f"Price: {format_lakh(car.price)}", f"Run: {car.km:,} km · {_ordinal(car.owners)} owner"]
+    kind = [p for p in (car.fuel.capitalize(), (car.transmission or "").capitalize(), car.color) if p]
+    if kind:
+        lines.append(" · ".join(kind))
+    if car.location:
+        lines.append(f"Showroom: {re.sub(r'(?i)\s*showroom$', '', car.location)}")
+    if car.insurance_valid_till:
+        lines.append(f"Insurance till {car.insurance_valid_till:%b %Y}")
+    return "\n".join(lines)
+
+
+def _fits(car: Car, parsed: Any) -> bool:
+    gap = rounding_gap(parsed.raw, parsed.value)
+    near = (lambda real: abs(parsed.value - real) <= (gap if gap is not None else 0.01 * real) + 1e-6 * real)
+    if parsed.unit == "inr":
+        return near(car.price) or bool(car.max_loan and near(car.max_loan))
+    if parsed.unit == "km":
+        return near(car.km)
+    return parsed.value == car.year
+
+
+def _car_figure(parsed: Any) -> bool:
+    return ((parsed.unit == "inr" and parsed.value >= 1000) or (parsed.unit == "km" and parsed.value >= 100)
+            or (parsed.unit == "none" and parsed.value.is_integer() and 1990 <= parsed.value <= 2100))
+
+
+def wrong_car_facts(text: str, cars: Iterable[Car], allowed: SourcedFacts) -> str | None:
+    """The model's own words name a car and give figures that don't all belong to one real car of that model.
+    A car's part runs from the sentence that names it to the next sentence that names a car. Figures the customer
+    said or a tool other than the search gave (budget, EMI) are left alone."""
+    cars = list(cars)
+    parts: list[tuple[list[Car], str]] = []
+    for line in text.split("\n"):
+        for sentence in _SENTENCE_END.split(line):
+            named = [c for c in cars if _named(c, sentence.lower())]
+            if named:
+                parts.append((named, sentence))
+            elif parts:
+                parts[-1] = (parts[-1][0], f"{parts[-1][1]} {sentence}")
+    for named, part in parts:
+        figures = [p for p in extract_numbers(part) if _car_figure(p)
+                   and not allowed.allows(p.value, exact=p.unit == "none", gap=rounding_gap(p.raw, p.value))]
+        # "2017 Trend ₹13.95 lakh, 85,000 km; 2018 Titanium ₹22.9 lakh": one car per group, a new group at each
+        # year, or when a price or km comes that the group already has.
+        groups: list[list[Any]] = []
+        for p in figures:
+            if not groups or p.unit == "none" or any(q.unit == p.unit for q in groups[-1]):
+                groups.append([p])
+            else:
+                groups[-1].append(p)
+        for group in groups:
+            if not any(all(_fits(c, p) for p in group) for c in named):
+                return (f"CAR FACTS: \"{part.strip()[:90]}\" mixes up details: no real {named[0].model} has all of "
+                        f"{', '.join(p.raw for p in group)}. Never write car details yourself: put {{{{car:ID}}}} "
+                        "on its own line for each car and the system writes its real details")
+    return None
+
+
+_MILEAGE_FIGURE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:km\s*/\s*l\b|kmpl\b|km\s*per\s*lit|കി\.?\s*മീ\.?\s*/)", re.IGNORECASE)
+_MILEAGE_RANK = re.compile(
+    r"\b(?:best|highest|top|better)\s+mileage|\bmileage\s+(?:is\s+)?(?:best|highest)|"
+    r"\bettavum\s+(?:nalla|kooduthal|kuduthal)\s+mileage|ഏറ്റവും\s*(?:നല്ല|കൂടുതൽ)\s*മൈലേജ്",
+    re.IGNORECASE)
+
+
+def mileage_problem(text: str, cars: Iterable[Car]) -> str | None:
+    """Our stock list has no km/l figures (Carlet gives none), so no km/l number and no 'best mileage in our stock'
+    claim. Plain general facts stay (user, 2026-12-24, option b): 'diesel usually gives more mileage than petrol'."""
+    known = {c.mileage_kmpl for c in cars if c.mileage_kmpl is not None}
+    numbers = [float(m.group(1)) for m in _MILEAGE_FIGURE.finditer(text)]
+    if any(n not in known for n in numbers) or (_MILEAGE_RANK.search(text) and not known):
+        return ("MILEAGE: our stock list has no km/l figures, so never give a mileage number or say which car we have "
+                "gives the best mileage. Plain general facts are fine (diesel usually gives more km/l than petrol, "
+                "CNG is cheapest to run); then offer the cars that fit")
+    return None
+
+
 def cars_meant(recent: list[Car], shown: list[Car], text: str) -> list[Car]:
     """The cars a customer's photo request means. 'send both' = the cars of our last car message; 'Ciaz-inte
     photo', 'the 2019 one', 'the white one' narrow them; a model only this turn's search found ('Creta undo?
@@ -348,7 +445,7 @@ class AgentReply:
     @property
     def has_car_details(self) -> bool:
         """The reply carries stock data (cars, prices, EMI): it must also go out as text."""
-        return bool(set(self.tools_used) & DATA_TOOLS)
+        return bool(set(self.tools_used) & DATA_TOOLS) or self.guardrail == "data_only"
 
 
 class _Meter:
@@ -575,7 +672,13 @@ class Agent:
                 )
 
         meter = _Meter(self.llm, on_event=_record_usage)
-        reply = self._run(messages, ctx, facts, language, meter)
+        # What the customer said (budget, km wanted): a reply may repeat it next to a car's name.
+        said = facts_from(texts=[m.text for m in history if m.direction == "in"] + [text])
+        reply = self._run(messages, ctx, facts, language, meter, said)
+        filled = self.fill_cars(ctx, reply.text, facts)  # car details are written from the stock list
+        if filled != reply.text and not set(reply.tools_used) & DATA_TOOLS:
+            reply.tools_used.append("search_cars")  # it shows car details: they go out as text, as usual
+        reply.text = filled
         # User rules: never the customer's name; always sir/madam (user, 2026-10-27).
         reply.text = without_names(reply.text, [customer.name, profile_name])
         reply.text = without_self_blame(reply.text)
@@ -625,7 +728,8 @@ class Agent:
         }
         if reply.handoff and reply.handoff.summary:
             out_meta["handoff_summary"] = reply.handoff.summary
-        shown = cars_in_text(reply.text, ctx.shown_cars.values()) if reply.guardrail in ("ok", "rewritten") else []
+        shown = (cars_in_text(reply.text, ctx.shown_cars.values())
+                 if reply.guardrail in ("ok", "rewritten", "data_only") else [])
         shown += [ctx.shown_cars[i] for i in reply.photos if i in ctx.shown_cars and ctx.shown_cars[i] not in shown]
         if shown:  # which cars this reply showed, by id: the next turn's model gets them back (car_ids_note)
             out_meta["cars"] = {c.id: f"{c.title}, {format_lakh(c.price)}" for c in shown[:SEARCH_LIMIT]}
@@ -666,7 +770,8 @@ class Agent:
         return to_speech(draft, reply.language) or None
 
     def _run(self, messages: list[ChatMessage], ctx: ToolContext, facts: SourcedFacts,
-             language: str, llm: LLMProvider) -> AgentReply:
+             language: str, llm: LLMProvider, said: SourcedFacts | None = None) -> AgentReply:
+        said = said if said is not None else SourcedFacts()
         tools_used: list[str] = []
 
         def complete() -> LLMResponse:
@@ -682,6 +787,8 @@ class Agent:
                     result = run_tool(ctx, call)
                     tools_used.append(call.name)
                     facts.add_json(result.content)
+                    if call.name not in ("search_cars", "get_car_details"):  # EMI etc.: not a car's own details
+                        said.add_json(result.content)
                     messages.append(ChatMessage.tool_result(call.id, result.content, is_error=result.is_error))
                 response = complete()
         except LLMError as exc:
@@ -695,19 +802,21 @@ class Agent:
             reason = "too many tool rounds" if response.tool_calls else response.stop_reason
             return self._fallback(ctx, language, tools_used, [f"no usable reply ({reason})"], response.provider)
 
-        photo_problem = self._promised_photos(ctx, text, tools_used)
-        stock_problem = self._unchecked_stock(ctx, text, facts)  # before check_reply: it adds the real figures
-        problems: list[Any] = [*check_reply(text, facts), *([stock_problem] if stock_problem else [])]
-        wrong_language = ((reply_language_problem(text, language) if ctx.enforce_language else None)
-                          or placeholder_problem(text) or hedge_problem(text))
+        # The checks read the model's own words; {{car:ID}} blocks are written later from the stock list.
+        bare = without_car_marks(text)
+        photo_problem = self._promised_photos(ctx, bare, tools_used)
+        stock_problem = self._unchecked_stock(ctx, bare, facts)  # before check_reply: it adds the real figures
+        problems: list[Any] = [*check_reply(bare, facts),
+                               *[p for p in (stock_problem, self._car_problem(ctx, bare, said)) if p]]
+        wrong_language = ((reply_language_problem(bare, language) if ctx.enforce_language else None)
+                          or placeholder_problem(bare) or hedge_problem(bare))
         soft = [p for p in (wrong_language, photo_problem) if p]
         if not problems and not soft:
             return AgentReply(text, language, ctx.handoff, tools_used, "ok", provider=response.provider)
         if not problems:  # only the language or a photo promise is off: one rewrite, else send it (never a fallback)
             log.info("Language rewrite for %s: %s", ctx.phone, "; ".join(soft))
             rewritten = self._rewrite(ctx, messages, response, soft, llm, facts)
-            if (rewritten and not check_reply(rewritten.text, facts)
-                    and not reply_language_problem(rewritten.text, language)):
+            if rewritten and not self._still_wrong(ctx, rewritten.text, facts, said, language):
                 return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
                                   ctx.handoff, tools_used, "rewritten", soft, rewritten.provider)
             return AgentReply(self._honest(ctx, text, language), language, ctx.handoff, tools_used, "ok", soft,
@@ -716,10 +825,62 @@ class Agent:
 
         log.warning("Guardrail rewrite for %s: %s", ctx.phone, problems)
         rewritten = self._rewrite(ctx, messages, response, problems, llm, facts)
-        if rewritten and not check_reply(rewritten.text, facts):
+        if rewritten and not self._still_wrong(ctx, rewritten.text, facts, said, None):
             return AgentReply(self._honest(ctx, plain_dashes(rewritten.text.strip()), language), language,
                               ctx.handoff, tools_used, "rewritten", [str(p) for p in problems], rewritten.provider)
+        data = self._data_reply(ctx, bare, language)  # the real cars from the stock list, instead of "ask the team"
+        if data and not any(isinstance(p, Violation) and p.kind == "promise" for p in problems):
+            log.warning("Rewrite still wrong for %s: sent the real car details from the stock list", ctx.phone)
+            return AgentReply(data, language, ctx.handoff, tools_used, "data_only", [str(p) for p in problems],
+                              response.provider)
         return self._fallback(ctx, language, tools_used, [str(p) for p in problems], response.provider)
+
+    def _in_play(self, ctx: ToolContext) -> list[Car]:
+        """The cars found this turn plus those of our last car message."""
+        try:
+            recent = [c for c in map(ctx.inventory.get_car, ctx.recent_cars) if c is not None]
+        except InventoryError:
+            recent = []
+        return list({c.id: c for c in [*ctx.shown_cars.values(), *recent]}.values())
+
+    def _car_problem(self, ctx: ToolContext, bare: str, said: SourcedFacts) -> str | None:
+        cars = self._in_play(ctx)
+        return wrong_car_facts(bare, cars, said) or mileage_problem(bare, cars)
+
+    def _still_wrong(self, ctx: ToolContext, text: str, facts: SourcedFacts, said: SourcedFacts,
+                     language: str | None) -> bool:
+        bare = without_car_marks(text)
+        return bool(check_reply(bare, facts) or self._car_problem(ctx, bare, said)
+                    or (language and reply_language_problem(bare, language)))
+
+    def _data_reply(self, ctx: ToolContext, bare: str, language: str) -> str | None:
+        """The cars the draft talked about (else the cars found this turn), written from the stock list."""
+        cars = self._in_play(ctx)
+        named = [c for c in cars if _named(c, bare.lower())] or list(ctx.shown_cars.values())
+        if not named:
+            return None
+        blocks = "\n\n".join(f"{{{{car:{c.id}}}}}" for c in named[:SEARCH_LIMIT])
+        return f"{blocks}\n\n{prompts.WHICH_CAR[language]}"
+
+    def fill_cars(self, ctx: ToolContext, text: str, facts: SourcedFacts) -> str:
+        """{{car:ID}} → that car's block from the stock list (an unknown or sold car's mark is dropped)."""
+        def block(match: re.Match[str]) -> str:
+            car_id = match.group(1).upper()
+            car = ctx.shown_cars.get(car_id)
+            if car is None:
+                try:
+                    car = ctx.inventory.get_car(car_id)
+                except InventoryError:
+                    car = None
+            if car is None or not car.is_available:
+                return ""
+            ctx.shown_cars.setdefault(car.id, car)
+            rendered = car_block(car)
+            facts.add_text(rendered)
+            return f"\n{rendered}\n"
+        if not CAR_MARK.search(text):
+            return text
+        return re.sub(r"\n{3,}", "\n\n", CAR_MARK.sub(block, text)).strip()
 
     def _promised_photos(self, ctx: ToolContext, text: str, tools_used: list[str]) -> str | None:
         """The reply says photos are coming but the model queued none (weaker models just say it): queue the
