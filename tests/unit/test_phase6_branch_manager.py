@@ -307,12 +307,14 @@ def test_branch_inventory_reports_exports_handoff_and_admin_legacy_guard(tmp_pat
         assert inv_data["sold_total"] == 1
         assert all(it["branch_name"] == "Cochin" for it in inv_data["items"])
 
-        assert DashboardService.can_manage_stock(repo.get_staff(CID, "bm_cochin")) is False
+        # Since 2026-12-25 branch staff add yard cars for their own showroom (user: "staff will add in dashboard"),
+        # and every yard car needs its number plate.
+        assert DashboardService.can_manage_stock(repo.get_staff(CID, "bm_cochin")) is True
         assert client.post(
             f"/api/v1/{CID}/stock/add",
             headers={"Authorization": f"Bearer {bm_tok}"},
             json={"branch": "Cochin", "make": "Honda", "model": "City", "year": 2022, "price": 900000},
-        ).status_code == 400
+        ).status_code == 400  # no number plate
 
         rep = client.get(f"/api/v1/{CID}/branch/reports", headers={"Authorization": f"Bearer {bm_tok}"})
         assert rep.status_code == 200

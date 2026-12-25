@@ -484,6 +484,9 @@ class YardCar:
     reserved_until: datetime | None = None
     reserved_by: str | None = None
     reservation_extensions: int = 0
+    # Number plate, cleaned ("KL14A3211"). For staff and for matching only: when the same plate shows up in the
+    # dealer's app the yard car is removed. Never shown to customers or the AI (yard_car_to_car leaves it out).
+    reg_no: str = ""
 
 
 @dataclass

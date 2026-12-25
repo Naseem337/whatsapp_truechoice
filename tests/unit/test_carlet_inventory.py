@@ -102,8 +102,9 @@ def test_outage_uses_last_copy_then_fails() -> None:
 @respx.mock
 def test_refresh_downloads_now_and_a_failed_download_is_not_retried_at_once() -> None:
     route = respx.get(URL).mock(return_value=ok())
+    respx.get(url__regex=rf"{BASE}/api/car/\w+/details").mock(return_value=httpx.Response(404))  # plate lookups
     clock = [0.0]
-    stock = CarletInventoryAdapter(BASE, monotonic=lambda: clock[0])
+    stock = CarletInventoryAdapter(BASE, monotonic=lambda: clock[0], sleep=lambda s: None)
     stock.list_all_cars()
     clock[0] = 100
     stock.refresh()  # the background job: a new copy even though the old one is still fresh

@@ -28,6 +28,7 @@ from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClose
 from app.dashboard.service import (
     PIPELINE_COLUMNS, REMOVED_ROLES, STAGE_LABELS, TABS, DashboardError, DashboardService, quick_follow_up,
 )
+from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound, get_settings
 from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
 
@@ -1106,7 +1107,7 @@ def new_lead(request: Request, client_id: str, name: str = Form(""), phone: str 
     return RedirectResponse(f"/d/{client_id}/lead/{key}?msg={quote(message)}", status_code=303)
 
 
-# --------------------------------------------------------------------------- stock (read-only)
+# --------------------------------------------------------------------------- stock (+ yard cars)
 
 
 @router.get("/stock", response_class=HTMLResponse)
@@ -1130,12 +1131,89 @@ def stock(request: Request, client_id: str, showroom: str = "", q: str = "", pag
     cars.sort(key=lambda c: (c.listed_on is None, c.listed_on), reverse=True)
     pages = max(1, -(-len(cars) // PAGE_SIZE))
     page = min(max(page, 1), pages)
+    # Yard cars: staff add them before the car is in the app; each is deleted once its plate shows up there.
+    yard = [yc for yc in service.list_yard_cars_for_user(user) if (yc.status or "").lower() != "sold"]
     return _page(
         request, "stock.html", client_id, user=user, active="stock",
         cars=cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE],
         msg=msg,
         total=len(cars), page=page, pages=pages, rooms=rooms, f_room=showroom, q=q, error=error,
+        yard=yard, can_manage_stock=service.can_manage_stock(user),
+        yard_rooms=_yard_rooms(service, user, rooms),
     )
+
+
+def _yard_rooms(service: DashboardService, user: StaffUser, stock_rooms: list[str]) -> list[str]:
+    """Showrooms a yard car can be added to: own showroom for branch staff, else the app's showroom names (so a
+    yard car and the app agree), or the configured branches when the stock list is down."""
+    own = service._own_branch_only(user)
+    if own:
+        return [own]
+    names = {r.removesuffix(" showroom") for r in stock_rooms if r} or set(service.filters(user) or [])
+    return sorted(n for n in names if n)
+
+
+def _app_plates(request: Request, client_id: str) -> set[str]:
+    fn = getattr(_client(request, client_id).inventory, "listed_plates", None)
+    try:
+        return fn() if fn else set()
+    except Exception:
+        return set()
+
+
+@router.post("/stock/add", dependencies=[Depends(verify_form_csrf)])
+def stock_add(
+    request: Request, client_id: str, background_tasks: BackgroundTasks,
+    reg_no: str = Form(""), branch: str = Form(""), make: str = Form(""), model: str = Form(""),
+    variant: str = Form(""), year: int = Form(2020), fuel: str = Form("petrol"), transmission: str = Form(""),
+    km_driven: int = Form(0), color: str = Form(""), owners: int = Form(1), price: int = Form(0),
+    body_type: str = Form(""),
+):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        car, matched = service.add_yard_car(
+            user, branch=branch, make=make, model=model, variant=variant, year=year, fuel=fuel,
+            transmission=transmission, km_driven=km_driven, color=color, owners=owners, price=price,
+            body_type=body_type, reg_no=reg_no, listed_plates=_app_plates(request, client_id),
+        )
+    except DashboardError as exc:
+        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
+    background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
+    note = f"Added {car.year} {car.make} {car.model} ({car.reg_no}) to the {car.branch} yard."
+    if matched:
+        note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be told."
+    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
+
+
+@router.post("/stock/{car_id}/update", dependencies=[Depends(verify_form_csrf)])
+def stock_update(request: Request, client_id: str, car_id: str, background_tasks: BackgroundTasks,
+                 price: int = Form(0), status: str = Form("")):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        car, matched, should_trigger = service.update_yard_car(user, car_id, price=price or None, status=status)
+    except DashboardError as exc:
+        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
+    if should_trigger:
+        background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
+    note = f"Saved {car.make} {car.model} ({car.reg_no or car.car_id}): {car.status}."
+    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
+
+
+@router.post("/stock/{car_id}/delete", dependencies=[Depends(verify_form_csrf)])
+def stock_delete(request: Request, client_id: str, car_id: str):
+    service, user = _current(request, client_id)
+    if not user:
+        return _login_redirect(client_id)
+    try:
+        car = service.delete_yard_car(user, car_id)
+    except DashboardError as exc:
+        return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
+    note = f"Removed {car.year} {car.make} {car.model} ({car.reg_no or car.car_id}) from the yard list."
+    return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
 
 
 def _trigger_car_alerts(client_rt, car) -> None:

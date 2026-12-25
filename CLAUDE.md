@@ -211,6 +211,12 @@ local `.env` override can't change test results.
 
 ## Decisions made in chat (not yet in PLAN.md)
 
+- **Yard cars with number plates (user, 2026-12-25):** staff (admin, branch managers, sales executives; not marketing)
+  add cars that reached the yard but are not in the app yet, on the dashboard Stock page. The plate is required,
+  stored cleaned (`clean_plate`), shown to staff only and never put on a `Car` (so never seen by the AI or customers).
+  The background stock refresh reads each app car's plate once (gentle, kept in memory); an
+  AVAILABLE yard car whose plate is in the app is hidden at once and deleted from OUR table (never the app's).
+
 - **Dashboard + lead rating (user, 2026-10-31; replaces PLAN.md §9 decision 10's shared password):**
   - Two dashboards, both installable **PWAs**: a **salesman** one and an **admin** one.
   - **Individual accounts:** each salesman has a name + PIN and a showroom; the admin has a password and adds/removes salesmen.

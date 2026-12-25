@@ -13,7 +13,8 @@ Checked live on 2026-10-20 (GET /api/car/list, no auth, 174 cars, ~160 KB, all a
      "owners": "1".."4+", "insuranceValidity": "2027-01-22T…", "kmsDriven": 38000, "color": "white",
      "fuel": "Petrol" | "Diesel" | "CNG + Petrol" | "Electric", "transmission": "manual" | "automatic",
      "status": "showroom", "image": {"original": "https://…s3…/x.webp", "thumbnail": "…"} } ] }
-  - There is no single-car endpoint (/api/car/<id> is 404), so get_car() uses the cached list.
+  - There is no plain single-car endpoint, so get_car() uses the cached list. Each car's details (DETAILS_PATH)
+    carry its number plate; it is read once per car for yard-car matching only and never shown to customers.
   - `?showroom=` needs the exact name ("Makkaraparamba"); we filter locally instead.
   - Photos are WebP; WhatsApp image messages need JPEG/PNG (convert before sending).
 """
@@ -30,12 +31,14 @@ import httpx
 from pydantic import ValidationError
 
 from app.inventory.aliases import ModelAliases
-from app.inventory.base import Car, CarQuery, InventoryAdapter, InventoryError, apply_query
+from app.inventory.base import Car, CarQuery, InventoryAdapter, InventoryError, apply_query, clean_plate, is_plate
 from app.inventory.cached import RETRY_AFTER_S, CachedDownload
 
 log = logging.getLogger(__name__)
 
 LIST_PATH = "/api/car/list"
+DETAILS_PATH = "/api/car/{id}/details"  # one car, with its number plate (regNumber); the list has no plate
+PLATE_LOOKUP_GAP_S = 0.3  # between plate lookups, to stay gentle on the dealer's server
 
 _STATUS = {"showroom": "available", "available": "available", "in stock": "available", "in showroom": "available",
            "booked": "booked", "reserved": "booked", "on hold": "booked", "sold": "sold", "delivered": "sold",
@@ -147,8 +150,15 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
     def __init__(self, base_url: str, aliases: ModelAliases | None = None, *,
                  id_prefix: str = "TC-", showrooms: list[str] | None = None, cache_seconds: float = 300,
                  stale_seconds: float = 3600, retry_after_s: float = RETRY_AFTER_S,
-                 http: httpx.Client | None = None, monotonic: Callable[[], float] = time.monotonic) -> None:
-        self.url = base_url.rstrip("/") + LIST_PATH
+                 http: httpx.Client | None = None, monotonic: Callable[[], float] = time.monotonic,
+                 plate_gap_s: float = PLATE_LOOKUP_GAP_S, sleep: Callable[[float], None] = time.sleep) -> None:
+        self._base_url = base_url.rstrip("/")
+        self.url = self._base_url + LIST_PATH
+        # Carlet id → cleaned number plate ("" = the app has none). Looked up once per car in the background
+        # refresh, kept in memory only, used only to remove our yard car when the same car is added to the app.
+        self._plates: dict[str, str] = {}
+        self._plate_gap_s = plate_gap_s
+        self._sleep = sleep
         self._aliases = aliases or ModelAliases()
         self._id_prefix = id_prefix
         self._showrooms = list(showrooms or [])
@@ -176,6 +186,42 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         if not cars:
             raise InventoryError("Carlet API returned no usable cars")
         return cars
+
+    def refresh(self) -> None:
+        """Background job only (never inside a customer's reply): new list, then the plates of new cars."""
+        super().refresh()
+        self._fill_plates()
+
+    def listed_plates(self) -> set[str]:
+        """Plates of every car in the app's list (any status), from the last copy; no download here."""
+        ids = {c.source_id for c in self._cars.values()}
+        return {plate for sid, plate in self._plates.items() if plate and sid in ids}
+
+    def _fill_plates(self) -> None:
+        ids = {c.source_id for c in self._cars.values() if c.source_id}
+        self._plates = {sid: p for sid, p in self._plates.items() if sid in ids}  # forget cars that left the list
+        missing = [sid for sid in ids if sid not in self._plates]
+        for n, sid in enumerate(missing):
+            if n:
+                self._sleep(self._plate_gap_s)
+            try:
+                resp = self._http.get(self._base_url + DETAILS_PATH.format(id=sid))
+            except httpx.HTTPError:
+                break  # the rest is tried at the next refresh
+            if resp.status_code == 404:
+                self._plates[sid] = ""
+                continue
+            if resp.status_code != 200:
+                break  # busy (429) or down: try again next time
+            try:
+                data = resp.json().get("data")
+            except (ValueError, AttributeError):
+                data = None
+            plate = clean_plate(data.get("regNumber")) if isinstance(data, dict) else ""
+            self._plates[sid] = plate if is_plate(plate) else ""
+        if missing:
+            log.info("Carlet plates: %d known, %d looked up now", sum(1 for p in self._plates.values() if p),
+                     len(missing))
 
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self._load().values(), query, self._aliases)

@@ -28,7 +28,7 @@
     <tbody>{% for c in cars %}
       <tr>
         <td class="c-name"><span class="who"><span class="carimg">{% if c.image_url %}<img src="{{ c.image_url }}" alt="" loading="lazy" width="44" height="44">{% else %}{{ icon("car") }}{% endif %}</span>
-          <span class="who-t"><b>{{ c.year }} {{ c.make }} {{ c.model }}</b><small>{{ c.variant }}{% if c.color %}{{ " · " if c.variant }}{{ c.color }}{% endif %}</small></span></span></td>
+          <span class="who-t"><b>{{ c.year }} {{ c.make }} {{ c.model }}</b>{% if c.id.startswith("yard:") %} <span class="tag">Yard</span>{% endif %}<small>{{ c.variant }}{% if c.color %}{{ " · " if c.variant }}{{ c.color }}{% endif %}</small></span></span></td>
         <td data-label="Price"><b class="num">{{ c.price | lakh }}</b></td>
         <td data-label="Km" class="num">{{ "{:,}".format(c.km) }} km</td>
         <td data-label="Fuel">{{ c.fuel | title }}</td>
@@ -41,5 +41,96 @@
   {{ pager(base ~ "/stock?q=" ~ q ~ "&showroom=" ~ f_room, page, pages) }}
   {% else %}<div class="empty"><div class="t">No cars found</div><div class="s">Try a different search or showroom.</div></div>{% endif %}
 </div>
+
+{% if can_manage_stock or yard %}
+<div id="yard" style="margin-top: 16px; display: flex; flex-direction: column; gap: 16px;">
+  <section class="panel">
+    <header class="panel-h"><h2>Yard cars</h2><span class="count-chip num">{{ yard | length }}</span></header>
+    <p class="muted-d" style="padding: 0 18px; margin: 10px 0;">Cars in the yard that are not in the app yet. The bot offers them to customers. When a car with the same number plate is added in the app, it is removed from here automatically. The number plate is never shown to customers.</p>
+    {% if yard %}
+    <div class="scroll-x">
+      <table class="mini">
+        <thead><tr><th>Car</th><th>Number plate</th><th>Showroom</th><th>Price</th><th>Update</th></tr></thead>
+        <tbody>
+          {% for yc in yard %}
+          <tr>
+            <td style="min-width: 220px;"><b>{{ yc.year }} {{ yc.make }} {{ yc.model }}</b>{% if yc.variant %} · {{ yc.variant }}{% endif %}<br><small class="muted-d">{{ yc.fuel | title }}{% if yc.transmission %} · {{ yc.transmission | title }}{% endif %}{% if yc.km_driven %} · {{ "{:,}".format(yc.km_driven) }} km{% endif %}</small></td>
+            <td class="num">{{ yc.reg_no or "—" }}</td>
+            <td>{{ yc.branch }}</td>
+            <td class="num">{{ yc.price | lakh }}</td>
+            <td>
+              {% if can_manage_stock %}
+              <form method="post" action="{{ base }}/stock/{{ yc.car_id }}/update" style="display:flex;gap:6px;align-items:center;">
+                {{ csrf_field() }}
+                <input name="price" type="number" min="10000" step="1000" value="{{ yc.price }}" aria-label="Price" style="width:105px;">
+                <select name="status" aria-label="Status" style="width:auto;">
+                  <option value="available"{% if yc.status == "available" %} selected{% endif %}>Available</option>
+                  <option value="reserved"{% if yc.status == "reserved" %} selected{% endif %}>Reserved</option>
+                  <option value="sold"{% if yc.status == "sold" %} selected{% endif %}>Sold</option>
+                </select>
+                <button class="btn sm" type="submit">Save</button>
+              </form>
+              <form method="post" action="{{ base }}/stock/{{ yc.car_id }}/delete" style="margin-top:6px;" onsubmit="return confirm('Remove this car from the yard list? The app is not changed.');">
+                {{ csrf_field() }}
+                <button class="btn sm" type="submit">Remove</button>
+              </form>
+              {% else %}<span class="tag">{{ yc.status | title }}</span>{% endif %}
+            </td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <div class="empty"><div class="t">No yard cars</div><div class="s">Add a car that reached the yard but is not in the app yet.</div></div>
+    {% endif %}
+  </section>
+
+  {% if can_manage_stock %}
+  <section class="panel">
+    <header class="panel-h"><h2>Add yard car</h2></header>
+    <form method="post" action="{{ base }}/stock/add" class="form pad" style="max-width: 720px;">
+      {{ csrf_field() }}
+      <div class="two">
+        <label class="field"><span class="lbl">Number plate</span><input name="reg_no" required autocomplete="off" placeholder="KL 14 A 3211" style="text-transform:uppercase;"></label>
+        <label class="field"><span class="lbl">Showroom</span>
+          <select name="branch" required>
+            {% for r in yard_rooms %}<option value="{{ r }}"{% if user.showroom == r %} selected{% endif %}>{{ r }}</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Make</span><input name="make" required placeholder="e.g. Hyundai"></label>
+        <label class="field"><span class="lbl">Model</span><input name="model" required placeholder="e.g. Creta"></label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Variant</span><input name="variant" placeholder="e.g. SX"></label>
+        <label class="field"><span class="lbl">Year</span><input name="year" type="number" min="1990" max="2100" value="2020" required></label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Price (₹)</span><input name="price" type="number" min="10000" step="1000" required placeholder="e.g. 525000"></label>
+        <label class="field"><span class="lbl">Km driven</span><input name="km_driven" type="number" min="0" step="100" required placeholder="e.g. 45000"></label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Fuel</span>
+          <select name="fuel"><option value="petrol">Petrol</option><option value="diesel">Diesel</option><option value="cng">CNG</option><option value="electric">Electric</option><option value="hybrid">Hybrid</option></select>
+        </label>
+        <label class="field"><span class="lbl">Gearbox</span>
+          <select name="transmission"><option value="manual">Manual</option><option value="automatic">Automatic</option></select>
+        </label>
+      </div>
+      <div class="two">
+        <label class="field"><span class="lbl">Owner</span><input name="owners" type="number" min="1" max="9" value="1"></label>
+        <label class="field"><span class="lbl">Colour</span><input name="color" placeholder="e.g. White"></label>
+      </div>
+      <label class="field"><span class="lbl">Body type</span>
+        <select name="body_type"><option value="">—</option><option value="hatchback">Hatchback</option><option value="sedan">Sedan</option><option value="suv">SUV</option><option value="muv">MUV / MPV</option><option value="pickup">Pickup</option></select>
+      </label>
+      <button class="btn primary" type="submit">{{ icon("plus") }}Add to yard</button>
+    </form>
+  </section>
+  {% endif %}
+</div>
+{% endif %}
 
 {% endblock %}

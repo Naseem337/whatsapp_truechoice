@@ -23,6 +23,7 @@ from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
 from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.inventory.aliases import ModelAliases
+from app.inventory.base import clean_plate, is_plate
 from app.inventory.composite_adapter import yard_car_to_car
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser, YardCar, new_id)
@@ -1314,11 +1315,14 @@ class DashboardService:
 
     @staticmethod
     def can_manage_stock(user: StaffUser, *, v2_active: bool = False) -> bool:
-        if normalize_role(user.role) == "admin":
-            return True
-        if v2_active:
-            return False
-        return user.role in ("sales_executive", "salesman")
+        """Yard cars are added by staff from the dashboard (user, 2026-12-25): admin, branch managers and sales
+        executives. Marketing managers only read stock. `v2_active` is kept for old callers; it no longer matters."""
+        return normalize_role(user.role) in ("admin", "branch_manager", "sales_executive")
+
+    @staticmethod
+    def _own_branch_only(user: StaffUser) -> str:
+        """Branch managers and sales executives work on their own showroom's yard; '' = any showroom."""
+        return (user.showroom or "") if normalize_role(user.role) in ("branch_manager", "sales_executive") else ""
 
     def count_matching_requirements(self, make: str, model: str, year: int, fuel: str, price: int) -> int:
         from app.inventory.base import Car
@@ -1539,17 +1543,27 @@ class DashboardService:
         owners: int = 1,
         price: int,
         body_type: str = "",
+        reg_no: str = "",
+        listed_plates: set[str] | None = None,
     ) -> tuple[YardCar, int]:
-        v2_on = hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema()
-        if not self.can_manage_stock(user, v2_active=v2_on):
+        if not self.can_manage_stock(user):
             raise DashboardError("You do not have permission to add yard cars.")
         save_fn = getattr(self.repo, "save_yard_car", None)
         if not save_fn:
             raise DashboardError("Yard stock storage is not configured.")
-        clean_branch = branch.strip() or (user.showroom or "")
+        own = self._own_branch_only(user)
+        clean_branch = own or branch.strip() or (user.showroom or "")
         clean_make, clean_model = make.strip(), model.strip()
         if not clean_branch or not clean_make or not clean_model or price <= 0 or year < 1990:
             raise DashboardError("Please fill branch, make, model, valid year, and price.")
+        plate = clean_plate(reg_no)
+        if not is_plate(plate):
+            raise DashboardError("Please enter the car's number plate, e.g. KL 14 A 3211.")
+        if plate in (listed_plates or set()):
+            raise DashboardError(f"{plate} is already in the app's stock list, so it does not need a yard entry.")
+        for other in self.repo.list_yard_cars(self.cid):
+            if other.reg_no == plate and (other.status or "").lower() != "sold":
+                raise DashboardError(f"{plate} is already in the yard list ({other.year} {other.make} {other.model}).")
         now = self.clock.now()
         car = YardCar(
             client_id=self.cid,
@@ -1570,15 +1584,33 @@ class DashboardService:
             added_by=user.username,
             added_at=now,
             updated_at=now,
+            reg_no=plate,
         )
         save_fn(car)
         matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
         return car, matched
 
+    def delete_yard_car(self, user: StaffUser, car_id: str) -> YardCar:
+        """Remove a yard car from OUR list (a typo, or it left the yard). Never touches the dealer's app."""
+        if not self.can_manage_stock(user):
+            raise DashboardError("You do not have permission to remove yard cars.")
+        car = self.repo.get_yard_car(self.cid, car_id)
+        if not car:
+            raise DashboardError("Car not found.")
+        own = self._own_branch_only(user)
+        if own and car.branch != own:
+            raise DashboardError("You can only remove cars from your own showroom's yard.")
+        if (car.status or "").lower() == "sold":
+            raise DashboardError("A sold car stays in the list for the sale record.")
+        claim_fn = getattr(self.repo, "list_claimed_sold_vehicle_ids", None)
+        if claim_fn is not None and car.car_id in claim_fn(self.cid):
+            raise DashboardError("This car has a sale in progress and cannot be removed.")
+        self.repo.delete_yard_car(self.cid, car_id)
+        return car
+
     def update_yard_car(self, user: StaffUser, car_id: str, *, price: int | None = None,
                         status: str = "") -> tuple[YardCar, int, bool]:
-        v2_on = hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema()
-        if not self.can_manage_stock(user, v2_active=v2_on):
+        if not self.can_manage_stock(user):
             raise DashboardError("You do not have permission to update yard cars.")
         get_fn = getattr(self.repo, "get_yard_car", None)
         save_fn = getattr(self.repo, "save_yard_car", None)
@@ -1587,6 +1619,9 @@ class DashboardService:
         car = get_fn(self.cid, car_id)
         if not car:
             raise DashboardError("Car not found.")
+        own = self._own_branch_only(user)
+        if own and car.branch != own:
+            raise DashboardError("You can only change cars in your own showroom's yard.")
         claim_fn = getattr(self.repo, "list_claimed_sold_vehicle_ids", None)
         if claim_fn is not None and car.car_id in claim_fn(self.cid):
             raise DashboardError("This vehicle is protected by an active canonical sale claim and cannot be modified.")

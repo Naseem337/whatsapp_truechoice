@@ -767,6 +767,14 @@ def api_stock(request: Request, client_id: str, showroom: str = "", q: str = "",
     })
 
 
+def _listed_plates(client_rt) -> set[str]:
+    fn = getattr(client_rt.inventory, "listed_plates", None)
+    try:
+        return fn() if fn else set()
+    except Exception:
+        return set()
+
+
 class _YardAddBody(BaseModel):
     branch: str = ""
     make: str
@@ -780,6 +788,7 @@ class _YardAddBody(BaseModel):
     owners: int = 1
     price: int
     body_type: str = ""
+    reg_no: str = ""  # number plate, required (checked in the service)
 
 
 @router.post("/stock/add")
@@ -790,7 +799,8 @@ def api_stock_add(request: Request, client_id: str, background_tasks: Background
             user, branch=body.branch, make=body.make, model=body.model, variant=body.variant,
             year=body.year, fuel=body.fuel, transmission=body.transmission,
             km_driven=body.km_driven, color=body.color, owners=body.owners,
-            price=body.price, body_type=body.body_type,
+            price=body.price, body_type=body.body_type, reg_no=body.reg_no,
+            listed_plates=_listed_plates(_client(request, client_id)),
         )
     except DashboardError as exc:
         raise HTTPException(400, str(exc)) from exc

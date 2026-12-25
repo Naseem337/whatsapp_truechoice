@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import TYPE_CHECKING
 
 from app.inventory.aliases import ModelAliases
@@ -10,6 +11,8 @@ from app.inventory.base import BodyType, Car, CarQuery, CarStatus, Fuel, Invento
 if TYPE_CHECKING:
     from app.storage.models import YardCar
     from app.storage.repository import Repository
+
+log = logging.getLogger(__name__)
 
 _FUEL_MAP: dict[str, Fuel] = {
     "petrol": "petrol",
@@ -88,8 +91,21 @@ class CompositeInventoryAdapter(InventoryAdapter):
         self._client_id = client_id
         self._aliases = aliases
 
+    def listed_plates(self) -> set[str]:
+        fn = getattr(self._base, "listed_plates", None)
+        return fn() if fn else set()
+
     def refresh(self) -> None:
         self._base.refresh()  # yard cars are read from our own database every time
+        # A yard car whose number plate is now in the dealer's app is the same car: delete our temporary entry,
+        # the app's record (full details and photos) takes over. Only our own row is deleted, never the app's.
+        remove = getattr(self._repo, "remove_yard_cars_listed_elsewhere", None)
+        plates = self.listed_plates()
+        if remove and plates:
+            gone = remove(self._client_id, plates)
+            if gone:
+                log.info("Removed %d yard car(s) now listed in the app: %s", len(gone),
+                         ", ".join(yc.car_id for yc in gone))
 
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self.list_all_cars(), query, self._aliases)
@@ -112,10 +128,13 @@ class CompositeInventoryAdapter(InventoryAdapter):
             return base_cars
         seen_regs = {c.registration.strip().upper() for c in base_cars if c.registration.strip()}
         seen_attrs = {_attr_key(c) for c in base_cars}
+        app_plates = self.listed_plates()
         merged = list(base_cars)
         for yc in list_yard(self._client_id):
             if (yc.status or "").strip().lower() != "available":
                 continue
+            if yc.reg_no and yc.reg_no in app_plates:
+                continue  # already in the app: never show the same car twice (deleted at the next refresh)
             if yc.car_id in claimed_ids or f"yard:{yc.car_id}" in claimed_ids:
                 continue
             car = yard_car_to_car(yc)

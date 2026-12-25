@@ -11,6 +11,7 @@ fetch everything and filter locally with exactly the same rules as the mock.
 from __future__ import annotations
 
 import json
+import re
 from abc import ABC, abstractmethod
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -31,6 +32,20 @@ CarStatus = Literal["available", "booked", "sold", "coming_soon"]  # coming_soon
 
 class InventoryError(RuntimeError):
     """The inventory source is unreachable or returned data we can't use."""
+
+
+# Indian number plates once spaces/dashes are gone: KL14A3211, KL07BX1234, KL5A1, or Bharat series 22BH1234AA.
+_PLATE_SHAPE = re.compile(r"^(?:[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}|\d{2}BH\d{4}[A-Z]{1,2})$")
+
+
+def clean_plate(raw: object) -> str:
+    """'KL 14 a-3211' → 'KL14A3211'. Plates are compared in this form only. A plate is for staff and matching:
+    it is never put on a Car, so the AI and customers never see it."""
+    return re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
+
+
+def is_plate(cleaned: str) -> bool:
+    return bool(_PLATE_SHAPE.match(cleaned))
 
 
 def _ordinal(n: int) -> str:

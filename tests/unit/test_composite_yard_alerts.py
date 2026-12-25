@@ -141,6 +141,7 @@ def test_yard_car_triggers_alerts_respects_antispam_and_price_drop(tmp_path: Pat
                 json={
                     "branch": "Cochin", "make": "Hyundai", "model": "Creta", "variant": "SX",
                     "year": 2021, "fuel": "diesel", "transmission": "manual", "price": 1150000,
+                    "reg_no": "KL 10 AB 1234",
                 },
             )
             assert res.status_code == 200, res.text

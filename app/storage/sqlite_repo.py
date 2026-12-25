@@ -429,6 +429,7 @@ class SQLiteRepository(SQLiteV2Mixin):
             ("reserved_until", "TEXT"),
             ("reserved_by", "TEXT"),
             ("reservation_extensions", "INTEGER NOT NULL DEFAULT 0"),
+            ("reg_no", "TEXT NOT NULL DEFAULT ''"),
         ):
             if name not in yard_cols:
                 self._connection.execute(f"ALTER TABLE yard_cars ADD COLUMN {name} {ddl}")
@@ -2253,8 +2254,8 @@ class SQLiteRepository(SQLiteV2Mixin):
                 added_by, added_at, updated_at,
                 sold_to_lead_key, sold_price, sold_at, sold_by,
                 reserved_for_lead_key, reserved_at, reserved_until, reserved_by,
-                reservation_extensions
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                reservation_extensions, reg_no
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (client_id, car_id) DO UPDATE SET
               branch=excluded.branch, make=excluded.make, model=excluded.model,
               variant=excluded.variant, year=excluded.year, fuel=excluded.fuel,
@@ -2265,13 +2266,13 @@ class SQLiteRepository(SQLiteV2Mixin):
               sold_at=excluded.sold_at, sold_by=excluded.sold_by,
               reserved_for_lead_key=excluded.reserved_for_lead_key, reserved_at=excluded.reserved_at,
               reserved_until=excluded.reserved_until, reserved_by=excluded.reserved_by,
-              reservation_extensions=excluded.reservation_extensions""",
+              reservation_extensions=excluded.reservation_extensions, reg_no=excluded.reg_no""",
             (car.client_id, car.car_id, car.branch, car.make, car.model, car.variant,
              car.year, car.fuel, car.transmission, car.km_driven, car.color, car.owners,
              car.price, car.body_type, car.status, car.added_by, _dt(car.added_at), _dt(car.updated_at),
              car.sold_to_lead_key, car.sold_price, _dt(car.sold_at), car.sold_by,
              car.reserved_for_lead_key, _dt(car.reserved_at), _dt(car.reserved_until), car.reserved_by,
-             car.reservation_extensions),
+             car.reservation_extensions, car.reg_no),
         )
 
     @staticmethod
@@ -2294,7 +2295,23 @@ class SQLiteRepository(SQLiteV2Mixin):
             reserved_until=_read_dt(row["reserved_until"]) if "reserved_until" in keys else None,
             reserved_by=row["reserved_by"] if "reserved_by" in keys else None,
             reservation_extensions=int(row["reservation_extensions"]) if "reservation_extensions" in keys and row["reservation_extensions"] is not None else 0,
+            reg_no=row["reg_no"] if "reg_no" in keys and row["reg_no"] else "",
         )
+
+    def delete_yard_car(self, client_id: str, car_id: str) -> bool:
+        cur = self._execute("DELETE FROM yard_cars WHERE client_id=? AND car_id=?", (client_id, car_id))
+        return cur.rowcount > 0
+
+    def remove_yard_cars_listed_elsewhere(self, client_id: str, plates: set[str]) -> list[YardCar]:
+        """Delete the AVAILABLE yard cars whose plate is now in the dealer's app (the app's record takes over).
+        Reserved and sold ones stay: they are not offered to customers anyway, and they carry lead history."""
+        if not plates:
+            return []
+        gone = [yc for yc in self.list_yard_cars(client_id)
+                if yc.reg_no and yc.reg_no in plates and (yc.status or "").strip().lower() == "available"]
+        for yc in gone:
+            self.delete_yard_car(client_id, yc.car_id)
+        return gone
 
     def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None:
         row = self._one("SELECT * FROM yard_cars WHERE client_id=? AND car_id=?", (client_id, car_id))
