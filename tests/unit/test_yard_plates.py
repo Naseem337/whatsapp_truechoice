@@ -15,7 +15,7 @@ from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
 from app.dashboard.service import DashboardError, DashboardService
 from app.inventory import CarletInventoryAdapter, CompositeInventoryAdapter, yard_car_to_car
-from app.inventory.base import clean_plate, is_plate
+from app.inventory.base import clean_plate, format_plate, is_plate
 from app.main import create_app
 from app.runtime import Runtime
 from app.settings import SecretNotFound, get_settings
@@ -46,10 +46,14 @@ def repo(tmp_path: Path):
     r.close()
 
 
-def test_plates_are_compared_without_spaces_or_dashes() -> None:
-    assert clean_plate("kl 14 a-3211") == clean_plate("KL14A3211") == "KL14A3211"
-    assert is_plate("KL14A3211") and is_plate("KL07BX1234") and is_plate("22BH1234AA")
+def test_plates_are_stored_the_app_way_and_compared_without_spaces() -> None:
+    assert format_plate("kl14a3211") == "KL 14 A 3211"  # the dealer app writes "KL 69 D 1011", "KL 05 AW 2937"
+    assert format_plate("KL5AW2937") == "KL 05 AW 2937" and format_plate("22bh1234aa") == "22 BH 1234 AA"
+    assert clean_plate("kl 14 a-3211") == clean_plate("KL 14 A 3211") == "KL14A3211"
+    assert clean_plate("KL 5 AW 2937") == clean_plate("KL 05 AW 2937")  # a missing leading zero still matches
+    assert is_plate("KL14A3211") and is_plate("KL 07 BX 1234") and is_plate("22BH1234AA")
     assert not is_plate("") and not is_plate("SWIFT") and not is_plate("123456")
+    assert format_plate("SWIFT") == "" and clean_plate("SWIFT") == ""
 
 
 @respx.mock
@@ -106,9 +110,9 @@ class _Base:
 
 
 def test_yard_car_is_removed_when_the_same_plate_is_in_the_app(repo: SQLiteRepository) -> None:
-    repo.save_yard_car(_yard("YD-1", "KL14A3211"))
-    repo.save_yard_car(_yard("YD-2", "KL10AB1234"))
-    repo.save_yard_car(_yard("YD-3", "KL53P6002", status="reserved"))
+    repo.save_yard_car(_yard("YD-1", "KL 14 A 3211"))  # stored the app way
+    repo.save_yard_car(_yard("YD-2", "KL 10 AB 1234"))
+    repo.save_yard_car(_yard("YD-3", "KL 53 P 6002", status="reserved"))
     base = _Base(set())
     stock = CompositeInventoryAdapter(base, repo, CID)
     assert {c.id for c in stock.list_all_cars()} == {"yard:YD-1", "yard:YD-2"}
@@ -140,7 +144,7 @@ def test_staff_add_a_yard_car_with_its_plate(repo: SQLiteRepository) -> None:
     service = _service(repo)
     admin = StaffUser(CID, "admin", "", "Admin", role="admin")
     car, _ = _add(service, admin, "kl 14 a 3211")
-    assert car.reg_no == "KL14A3211" and repo.get_yard_car(CID, car.car_id).reg_no == "KL14A3211"
+    assert car.reg_no == "KL 14 A 3211" and repo.get_yard_car(CID, car.car_id).reg_no == "KL 14 A 3211"
 
     with pytest.raises(DashboardError, match="number plate"):
         _add(service, admin, "")
@@ -194,8 +198,8 @@ def test_stock_page_shows_the_yard_form_and_adds_a_car(repo: SQLiteRepository, m
             "model": "Creta", "year": "2021", "fuel": "diesel", "transmission": "manual", "price": "1150000",
             "km_driven": "30000", "owners": "1"})
         assert res.status_code == 303, res.text
-        assert [yc.reg_no for yc in repo.list_yard_cars(CID)] == ["KL14A3211"]
-        assert "KL14A3211" in client.get(f"/d/{CID}/stock").text  # staff see the plate on the dashboard
+        assert [yc.reg_no for yc in repo.list_yard_cars(CID)] == ["KL 14 A 3211"]
+        assert "KL 14 A 3211" in client.get(f"/d/{CID}/stock").text  # staff see the plate on the dashboard
         # Redirect URLs land in the server's access log and the browser history: never the plate.
         dup = client.post(f"/d/{CID}/stock/add", data={
             "csrf_token": token, "reg_no": "kl-14-a-3211", "branch": "Pattambi", "make": "Hyundai",

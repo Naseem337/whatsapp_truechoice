@@ -6,7 +6,8 @@ import logging
 from typing import TYPE_CHECKING
 
 from app.inventory.aliases import ModelAliases
-from app.inventory.base import BodyType, Car, CarQuery, CarStatus, Fuel, InventoryAdapter, Transmission, apply_query
+from app.inventory.base import (BodyType, Car, CarQuery, CarStatus, Fuel, InventoryAdapter, Transmission, apply_query,
+                                clean_plate)
 
 if TYPE_CHECKING:
     from app.storage.models import YardCar
@@ -99,10 +100,16 @@ class CompositeInventoryAdapter(InventoryAdapter):
         self._base.refresh()  # yard cars are read from our own database every time
         # A yard car whose number plate is now in the dealer's app is the same car: delete our temporary entry,
         # the app's record (full details and photos) takes over. Only our own row is deleted, never the app's.
-        remove = getattr(self._repo, "remove_yard_cars_listed_elsewhere", None)
+        # Reserved and sold yard cars stay: they are not offered anyway and they carry lead history.
+        delete = getattr(self._repo, "delete_yard_car", None)
+        list_yard = getattr(self._repo, "list_yard_cars", None)
         plates = self.listed_plates()
-        if remove and plates:
-            gone = remove(self._client_id, plates)
+        if delete and list_yard and plates:
+            gone = [yc for yc in list_yard(self._client_id)
+                    if yc.reg_no and clean_plate(yc.reg_no) in plates
+                    and (yc.status or "").strip().lower() == "available"]
+            for yc in gone:
+                delete(self._client_id, yc.car_id)
             if gone:
                 log.info("Removed %d yard car(s) now listed in the app: %s", len(gone),
                          ", ".join(yc.car_id for yc in gone))
@@ -133,7 +140,7 @@ class CompositeInventoryAdapter(InventoryAdapter):
         for yc in list_yard(self._client_id):
             if (yc.status or "").strip().lower() != "available":
                 continue
-            if yc.reg_no and yc.reg_no in app_plates:
+            if yc.reg_no and clean_plate(yc.reg_no) in app_plates:
                 continue  # already in the app: never show the same car twice (deleted at the next refresh)
             if yc.car_id in claimed_ids or f"yard:{yc.car_id}" in claimed_ids:
                 continue

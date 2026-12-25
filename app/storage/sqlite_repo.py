@@ -2302,17 +2302,6 @@ class SQLiteRepository(SQLiteV2Mixin):
         cur = self._execute("DELETE FROM yard_cars WHERE client_id=? AND car_id=?", (client_id, car_id))
         return cur.rowcount > 0
 
-    def remove_yard_cars_listed_elsewhere(self, client_id: str, plates: set[str]) -> list[YardCar]:
-        """Delete the AVAILABLE yard cars whose plate is now in the dealer's app (the app's record takes over).
-        Reserved and sold ones stay: they are not offered to customers anyway, and they carry lead history."""
-        if not plates:
-            return []
-        gone = [yc for yc in self.list_yard_cars(client_id)
-                if yc.reg_no and yc.reg_no in plates and (yc.status or "").strip().lower() == "available"]
-        for yc in gone:
-            self.delete_yard_car(client_id, yc.car_id)
-        return gone
-
     def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None:
         row = self._one("SELECT * FROM yard_cars WHERE client_id=? AND car_id=?", (client_id, car_id))
         return self._yard_car(row) if row else None

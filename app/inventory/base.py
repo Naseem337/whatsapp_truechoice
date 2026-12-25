@@ -34,18 +34,39 @@ class InventoryError(RuntimeError):
     """The inventory source is unreachable or returned data we can't use."""
 
 
-# Indian number plates once spaces/dashes are gone: KL14A3211, KL07BX1234, KL5A1, or Bharat series 22BH1234AA.
-_PLATE_SHAPE = re.compile(r"^(?:[A-Z]{2}\d{1,2}[A-Z]{0,3}\d{1,4}|\d{2}BH\d{4}[A-Z]{1,2})$")
+# Indian number plates once spaces/dashes are gone: state, district, series, number (KL14A3211), or the Bharat
+# series (22BH1234AA). A plate is for staff and matching only: it is never put on a Car, so the AI and customers
+# never see it.
+_PLATE_PARTS = re.compile(r"^([A-Z]{2})(\d{1,2})([A-Z]{0,3})(\d{1,4})$")
+_BH_PARTS = re.compile(r"^(\d{2})(BH)(\d{4})([A-Z]{1,2})$")
+
+
+def _plate_parts(raw: object) -> tuple[str, ...] | None:
+    s = re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
+    if m := _BH_PARTS.match(s):
+        return m.groups()
+    if m := _PLATE_PARTS.match(s):
+        state, district, series, number = m.groups()
+        return state, district.zfill(2), series, number.zfill(4)
+    return None
+
+
+def format_plate(raw: object) -> str:
+    """The dealer app's own way of writing a plate: 'kl14a3211' → 'KL 14 A 3211', 'KL5AW2937' → 'KL 05 AW 2937'.
+    Yard cars are stored like this. '' if it is not a plate."""
+    parts = _plate_parts(raw)
+    return " ".join(p for p in parts if p) if parts else ""
 
 
 def clean_plate(raw: object) -> str:
-    """'KL 14 a-3211' → 'KL14A3211'. Plates are compared in this form only. A plate is for staff and matching:
-    it is never put on a Car, so the AI and customers never see it."""
-    return re.sub(r"[^A-Z0-9]", "", str(raw or "").upper())
+    """The form plates are COMPARED in: 'KL 5 a-2937' and 'KL 05 AW 2937' both become 'KL05AW2937'-style keys,
+    so spacing, dashes or a missing leading zero never stop a match. '' if it is not a plate."""
+    parts = _plate_parts(raw)
+    return "".join(parts) if parts else ""
 
 
-def is_plate(cleaned: str) -> bool:
-    return bool(_PLATE_SHAPE.match(cleaned))
+def is_plate(raw: object) -> bool:
+    return _plate_parts(raw) is not None
 
 
 def _ordinal(n: int) -> str:

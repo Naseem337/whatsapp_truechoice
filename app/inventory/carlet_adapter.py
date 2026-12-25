@@ -31,7 +31,7 @@ import httpx
 from pydantic import ValidationError
 
 from app.inventory.aliases import ModelAliases
-from app.inventory.base import Car, CarQuery, InventoryAdapter, InventoryError, apply_query, clean_plate, is_plate
+from app.inventory.base import Car, CarQuery, InventoryAdapter, InventoryError, apply_query, clean_plate
 from app.inventory.cached import RETRY_AFTER_S, CachedDownload
 
 log = logging.getLogger(__name__)
@@ -227,8 +227,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
                 data = resp.json().get("data")
             except (ValueError, AttributeError):
                 data = None
-            plate = clean_plate(data.get("regNumber")) if isinstance(data, dict) else ""
-            plates[sid] = plate if is_plate(plate) else ""
+            plates[sid] = clean_plate(data.get("regNumber")) if isinstance(data, dict) else ""  # "" = no plate
 
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self._load().values(), query, self._aliases)

@@ -23,7 +23,7 @@ from app.core.phone import mask_phone, try_normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, hash_pin
 from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.inventory.aliases import ModelAliases
-from app.inventory.base import clean_plate, is_plate
+from app.inventory.base import clean_plate, format_plate
 from app.inventory.composite_adapter import yard_car_to_car
 from app.storage.models import (CLOSED_STAGES, DEFAULT_CAPABILITIES, DEFAULT_SECTIONS, SALES_STAGES,
                                 TEMPERATURES, LeadActivity, Message, Rating, StaffUser, YardCar, new_id)
@@ -1556,13 +1556,13 @@ class DashboardService:
         clean_make, clean_model = make.strip(), model.strip()
         if not clean_branch or not clean_make or not clean_model or price <= 0 or year < 1990:
             raise DashboardError("Please fill branch, make, model, valid year, and price.")
-        plate = clean_plate(reg_no)
-        if not is_plate(plate):
+        plate = clean_plate(reg_no)  # compared in this form; stored the app's way (format_plate)
+        if not plate:
             raise DashboardError("Please enter the car's number plate, e.g. KL 14 A 3211.")
         if plate in (listed_plates or set()):
             raise DashboardError("This number plate is already in the app's stock list, so it needs no yard entry.")
         for other in self.repo.list_yard_cars(self.cid):
-            if other.reg_no == plate and (other.status or "").lower() != "sold":
+            if clean_plate(other.reg_no) == plate and (other.status or "").lower() != "sold":
                 raise DashboardError(f"This number plate is already in the yard list ({other.year} {other.make} {other.model}).")
         now = self.clock.now()
         car = YardCar(
@@ -1584,7 +1584,7 @@ class DashboardService:
             added_by=user.username,
             added_at=now,
             updated_at=now,
-            reg_no=plate,
+            reg_no=format_plate(reg_no),  # e.g. "KL 14 A 3211", as the dealer app writes it
         )
         save_fn(car)
         matched = self.count_matching_requirements(car.make, car.model, car.year, car.fuel, car.price)
