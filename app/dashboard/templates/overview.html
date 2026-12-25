@@ -42,6 +42,34 @@
   {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won") }}
 </section>
 
+{% if data.daily_new %}
+{# Column chart: new leads per day, last 14 days (user, 2026-12-25). One series, one colour; the top gridline gives
+   the scale, hover or tap a column for its date and count, and a hidden table reads it out for screen readers. #}
+{% set top = (data.daily_new | map(attribute=1) | max) or 1 %}
+{% set total = data.daily_new | sum(attribute=1) %}
+<section class="panel cols-panel" style="margin-bottom: 16px;">
+  <header class="panel-h"><h2>New leads</h2><span class="muted-d">Last 14 days · {{ total }} in all</span></header>
+  <div class="cols-wrap">
+    <span class="cols-top num">{{ top }}</span>
+    <div class="cols" aria-hidden="true">
+      {% for d, n in data.daily_new %}
+      <div class="col{% if loop.last %} today{% endif %}" tabindex="0">
+        <span class="col-tip">{{ "Today" if loop.last else d.strftime("%a %d %b") }}: {{ n }} new lead{{ "" if n == 1 else "s" }}</span>
+        <span class="col-bar" style="height: {{ (n * 100 / top) | round(1) }}%"></span>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="cols-x" aria-hidden="true">
+      {% for d, n in data.daily_new %}<span>{{ "Today" if loop.last else (d.day if loop.index0 % 2 == 0 else "") }}</span>{% endfor %}
+    </div>
+    <table class="sr-only"><caption>New leads per day, last 14 days</caption>
+      <tr><th>Day</th><th>New leads</th></tr>
+      {% for d, n in data.daily_new %}<tr><td>{{ d.strftime("%d %b") }}</td><td>{{ n }}</td></tr>{% endfor %}
+    </table>
+  </div>
+</section>
+{% endif %}
+
 {% if data.can_assign %}
 <section class="panel" style="margin-bottom: 16px;">
   <header class="panel-h">

@@ -14,7 +14,7 @@ import hmac
 import logging
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from app.alerts.matcher import match_car, wish_from_requirement
 from app.core.clock import IST, Clock, next_call_window, to_ist
@@ -532,6 +532,23 @@ class DashboardService:
         return rows
 
     def overview(self, user: StaffUser) -> dict:
+        data = self._overview(user)
+        data["daily_new"] = self.new_leads_by_day(user)
+        return data
+
+    def new_leads_by_day(self, user: StaffUser, days: int = 14) -> list[tuple[date, int]]:
+        """New leads per IST day for the last `days` days (today last), only leads this user may see.
+        The home page's column chart (user, 2026-12-25)."""
+        _, visible, today = self._groups(user)
+        first = today - timedelta(days=days - 1)
+        per_day = {first + timedelta(days=i): 0 for i in range(days)}
+        for r in visible:
+            day = to_ist(r.created_at).date()
+            if day in per_day:
+                per_day[day] += 1
+        return list(per_day.items())
+
+    def _overview(self, user: StaffUser) -> dict:
         """Everything the home page shows. Uses SQL aggregate & paged queries when available."""
         counts_fn = getattr(self.repo, "rating_board_counts", None)
         page_fn = getattr(self.repo, "list_ratings_page", None)
