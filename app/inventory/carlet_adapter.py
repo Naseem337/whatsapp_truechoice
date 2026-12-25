@@ -198,9 +198,19 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         return {plate for sid, plate in self._plates.items() if plate and sid in ids}
 
     def _fill_plates(self) -> None:
+        # Customer searches read self._plates from other threads (listed_plates), so the new map is built apart
+        # and swapped in once at the end: a dict is never changed while someone loops over it.
         ids = {c.source_id for c in self._cars.values() if c.source_id}
-        self._plates = {sid: p for sid, p in self._plates.items() if sid in ids}  # forget cars that left the list
-        missing = [sid for sid in ids if sid not in self._plates]
+        plates = {sid: p for sid, p in self._plates.items() if sid in ids}  # forget cars that left the list
+        missing = [sid for sid in ids if sid not in plates]
+        try:
+            self._look_up_plates(missing, plates)
+        finally:
+            self._plates = plates
+        if missing:
+            log.info("Carlet plates: %d known, %d looked up now", sum(1 for p in plates.values() if p), len(missing))
+
+    def _look_up_plates(self, missing: list[str], plates: dict[str, str]) -> None:
         for n, sid in enumerate(missing):
             if n:
                 self._sleep(self._plate_gap_s)
@@ -209,7 +219,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
             except httpx.HTTPError:
                 break  # the rest is tried at the next refresh
             if resp.status_code == 404:
-                self._plates[sid] = ""
+                plates[sid] = ""
                 continue
             if resp.status_code != 200:
                 break  # busy (429) or down: try again next time
@@ -218,10 +228,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
             except (ValueError, AttributeError):
                 data = None
             plate = clean_plate(data.get("regNumber")) if isinstance(data, dict) else ""
-            self._plates[sid] = plate if is_plate(plate) else ""
-        if missing:
-            log.info("Carlet plates: %d known, %d looked up now", sum(1 for p in self._plates.values() if p),
-                     len(missing))
+            plates[sid] = plate if is_plate(plate) else ""
 
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self._load().values(), query, self._aliases)

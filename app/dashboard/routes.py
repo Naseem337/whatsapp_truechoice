@@ -1181,7 +1181,7 @@ def stock_add(
     except DashboardError as exc:
         return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
     background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
-    note = f"Added {car.year} {car.make} {car.model} ({car.reg_no}) to the {car.branch} yard."
+    note = f"Added {car.year} {car.make} {car.model} ({car.car_id}) to the {car.branch} yard."  # never the plate: URLs are logged
     if matched:
         note += f" {matched} waiting customer{'s' if matched != 1 else ''} will be told."
     return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
@@ -1199,7 +1199,7 @@ def stock_update(request: Request, client_id: str, car_id: str, background_tasks
         return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
     if should_trigger:
         background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
-    note = f"Saved {car.make} {car.model} ({car.reg_no or car.car_id}): {car.status}."
+    note = f"Saved {car.make} {car.model} ({car.car_id}): {car.status}."
     return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
 
 
@@ -1212,7 +1212,7 @@ def stock_delete(request: Request, client_id: str, car_id: str):
         car = service.delete_yard_car(user, car_id)
     except DashboardError as exc:
         return RedirectResponse(f"/d/{client_id}/stock?msg={quote(str(exc))}#yard", status_code=303)
-    note = f"Removed {car.year} {car.make} {car.model} ({car.reg_no or car.car_id}) from the yard list."
+    note = f"Removed {car.year} {car.make} {car.model} ({car.car_id}) from the yard list."
     return RedirectResponse(f"/d/{client_id}/stock?msg={quote(note)}#yard", status_code=303)
 
 

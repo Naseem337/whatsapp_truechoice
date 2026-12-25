@@ -196,6 +196,16 @@ def test_stock_page_shows_the_yard_form_and_adds_a_car(repo: SQLiteRepository, m
         assert res.status_code == 303, res.text
         assert [yc.reg_no for yc in repo.list_yard_cars(CID)] == ["KL14A3211"]
         assert "KL14A3211" in client.get(f"/d/{CID}/stock").text  # staff see the plate on the dashboard
+        # Redirect URLs land in the server's access log and the browser history: never the plate.
+        dup = client.post(f"/d/{CID}/stock/add", data={
+            "csrf_token": token, "reg_no": "kl-14-a-3211", "branch": "Pattambi", "make": "Hyundai",
+            "model": "Creta", "year": "2021", "fuel": "diesel", "price": "1150000", "km_driven": "30000"})
+        car_id = repo.list_yard_cars(CID)[0].car_id
+        gone = client.post(f"/d/{CID}/stock/{car_id}/delete", data={"csrf_token": token})
+        assert repo.list_yard_cars(CID) == []
+        for r in (res, dup, gone):
+            location = r.headers["location"].upper()
+            assert "KL14A3211" not in location and "3211" not in location, location
 
 
 def _csrf(html: str) -> str:

@@ -1560,10 +1560,10 @@ class DashboardService:
         if not is_plate(plate):
             raise DashboardError("Please enter the car's number plate, e.g. KL 14 A 3211.")
         if plate in (listed_plates or set()):
-            raise DashboardError(f"{plate} is already in the app's stock list, so it does not need a yard entry.")
+            raise DashboardError("This number plate is already in the app's stock list, so it needs no yard entry.")
         for other in self.repo.list_yard_cars(self.cid):
             if other.reg_no == plate and (other.status or "").lower() != "sold":
-                raise DashboardError(f"{plate} is already in the yard list ({other.year} {other.make} {other.model}).")
+                raise DashboardError(f"This number plate is already in the yard list ({other.year} {other.make} {other.model}).")
         now = self.clock.now()
         car = YardCar(
             client_id=self.cid,
