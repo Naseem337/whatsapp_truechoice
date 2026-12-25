@@ -97,6 +97,7 @@ def env(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, tmp_path: Path, cloc
 def env_with_voice(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, tmp_path: Path, clock: FixedClock,
                    stt: MockSTT):
     tts = MockTTS()
+    monkeypatch.setenv("VOICE_POLICY", "mirror")  # voice replies are off on the live bot (2026-12-25); tested on
     for item in make_env(monkeypatch, clients_dir, tmp_path, clock, stt, tts):
         yield (*item, tts)
 
@@ -312,6 +313,16 @@ def test_profile_name_is_a_hint_for_sir_or_madam_but_never_written(env, stt) -> 
     context = llm.calls[0].messages[-1].content
     assert "WhatsApp profile name Arun (NEVER write their name" in context
     assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Ethu car aanu nokkunnath?"  # the name is cut, sir stays
+
+
+def test_voice_replies_are_off_by_default(monkeypatch, clients_dir, tmp_path, clock, stt) -> None:
+    monkeypatch.delenv("VOICE_POLICY", raising=False)
+    tts = MockTTS()
+    for client, llm, _, sent in make_env(monkeypatch, clients_dir, tmp_path, clock, stt, tts):
+        stt.script.append(Transcript("Swift undo?", "en-IN", 0.95))
+        llm.script.append(MockLLM.text("Ethu budget-il aanu nokkunnath?"))
+        post(client, payload(VOICE))
+        assert [b.get("type", "read") for b in sent_bodies(sent)] == ["read", "text"] and tts.calls == []
 
 
 def test_text_message_gets_text_only(env_with_voice) -> None:
