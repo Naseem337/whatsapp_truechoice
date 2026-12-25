@@ -236,8 +236,9 @@ local `.env` override can't change test results.
 - **Database:** SQLite locally, DynamoDB on AWS (Step 11). The user asked about Supabase. The reasons
   to keep DynamoDB: one AWS account, no server, near-zero cost, and Supabase free projects pause when
   idle. Switching would mean a Postgres repository. Undecided only if the user raises it again.
-- **Inventory = True Choice's app backend, Carlet** (`api.carlet.in`, from 2026-10-20; `.env`
-  `TRUECHOICE_INVENTORY_ADAPTER=carlet`). `app/inventory/carlet_adapter.py` reads `GET /api/car/list`
+- **Inventory = True Choice's app backend, Carlet** (from 2026-10-20; `.env`
+  `TRUECHOICE_INVENTORY_ADAPTER=carlet`; its address is only in the `TRUECHOICE_CARLET_URL` variable, never in the
+  code, docs or commits, by user decision 2026-12-25). `app/inventory/carlet_adapter.py` reads `GET /api/car/list`
   (public, read-only, all cars at once, cached 5 min, last copy kept 1 h).
   - 174 cars in 4 showrooms: Makkaraparamba 113, Panangangara 24, Pattambi 23, Cochin 14. `car.location`
     is the showroom, and the prompt says which showroom. The `showrooms` option in client.yaml filters.

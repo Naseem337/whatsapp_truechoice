@@ -9,7 +9,8 @@ import respx
 from app.inventory import CarletInventoryAdapter, CarQuery, InventoryError, ModelAliases
 from app.inventory.carlet_adapter import parse_cars, pretty
 
-URL = "https://api.carlet.in/api/car/list"
+BASE = "https://stock.test"  # the real address lives only in Railway variables
+URL = BASE + "/api/car/list"
 
 
 def row(_id: str, **kw) -> dict:
@@ -18,8 +19,8 @@ def row(_id: str, **kw) -> dict:
             "bodyType": "sedan", "owners": "3", "insuranceValidity": "2027-01-22T18:30:00.000Z",
             "kmsDriven": 38000, "color": "white", "status": "showroom", "fuel": "Petrol",
             "transmission": "automatic",
-            "image": {"original": "https://carlet-used-cars.s3.ap-south-1.amazonaws.com/cars/original/x.webp",
-                      "thumbnail": "https://carlet-used-cars.s3.ap-south-1.amazonaws.com/cars/thumbnail/x.webp"}}
+            "image": {"original": "https://photos.test/cars/original/x.webp",
+                      "thumbnail": "https://photos.test/cars/thumbnail/x.webp"}}
     return {**base, **kw}
 
 
@@ -72,7 +73,7 @@ def test_showroom_filter_and_pretty_names() -> None:
 def test_adapter_search_details_and_cache() -> None:
     route = respx.get(URL).mock(return_value=ok())
     clock = [0.0]
-    stock = CarletInventoryAdapter(aliases=ModelAliases({"swift": ["maruti swift"]}), monotonic=lambda: clock[0])
+    stock = CarletInventoryAdapter(BASE, aliases=ModelAliases({"swift": ["maruti swift"]}), monotonic=lambda: clock[0])
     assert [c.id for c in stock.search_cars(CarQuery(model="maruti swift"))] == ["TC-1E6434"]
     assert len(stock.list_all_cars()) == 3  # sold and unknown-status cars are never offered
     assert stock.get_car("tc-a72f0b").model == "Ciaz Zeta"
@@ -88,7 +89,7 @@ def test_adapter_search_details_and_cache() -> None:
 def test_outage_uses_last_copy_then_fails() -> None:
     route = respx.get(URL).mock(return_value=ok())
     clock = [0.0]
-    stock = CarletInventoryAdapter(monotonic=lambda: clock[0])
+    stock = CarletInventoryAdapter(BASE, monotonic=lambda: clock[0])
     stock.list_all_cars()
     route.mock(side_effect=httpx.ConnectError("down"))
     clock[0] = 600
@@ -102,7 +103,7 @@ def test_outage_uses_last_copy_then_fails() -> None:
 def test_refresh_downloads_now_and_a_failed_download_is_not_retried_at_once() -> None:
     route = respx.get(URL).mock(return_value=ok())
     clock = [0.0]
-    stock = CarletInventoryAdapter(monotonic=lambda: clock[0])
+    stock = CarletInventoryAdapter(BASE, monotonic=lambda: clock[0])
     stock.list_all_cars()
     clock[0] = 100
     stock.refresh()  # the background job: a new copy even though the old one is still fresh
@@ -120,7 +121,7 @@ def test_refresh_downloads_now_and_a_failed_download_is_not_retried_at_once() ->
 @respx.mock
 def test_no_copy_and_a_recent_failure_answers_at_once() -> None:
     route = respx.get(URL).mock(side_effect=httpx.ConnectError("down"))
-    stock = CarletInventoryAdapter(monotonic=lambda: 0.0)
+    stock = CarletInventoryAdapter(BASE, monotonic=lambda: 0.0)
     for _ in range(2):
         with pytest.raises(InventoryError, match="request failed"):
             stock.list_all_cars()
@@ -137,4 +138,4 @@ def test_no_copy_and_a_recent_failure_answers_at_once() -> None:
 def test_bad_responses_are_errors(response) -> None:
     respx.get(URL).mock(return_value=response)
     with pytest.raises(InventoryError):
-        CarletInventoryAdapter().list_all_cars()
+        CarletInventoryAdapter(BASE).list_all_cars()

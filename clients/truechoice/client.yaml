@@ -39,7 +39,7 @@ whatsapp:
   template_languages: {ml: en, en: en, manglish: en}
 
 inventory:
-  # carlet = True Choice's app backend (api.carlet.in, read-only, same stock as the app);
+  # carlet = True Choice's app backend (read-only, same stock as the app);
   # google_sheet = their Google Sheet; mock = inventory_mock.json below (tests, offline).
   # Chosen in .env: TRUECHOICE_INVENTORY_ADAPTER=carlet
   adapter: "${TRUECHOICE_INVENTORY_ADAPTER:-mock}"
@@ -49,7 +49,7 @@ inventory:
     gid: "${TRUECHOICE_INVENTORY_SHEET_GID}"       # which tab: the number after gid= in its URL; empty = first tab
     cache_seconds: 300          # re-read the stock at most every 5 minutes
     # carlet:
-    base_url: https://api.carlet.in
+    base_url: "${TRUECHOICE_CARLET_URL}"   # kept in Railway variables / .env, never in the code
     id_prefix: "TC-"            # short car ids shown to customers: TC-A72F0B
     showrooms: []               # [] = all showrooms; or e.g. [Makkaraparamba]
     # True Choice's "Location" column is the city the car is REGISTERED in, not where it

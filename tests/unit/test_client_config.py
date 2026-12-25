@@ -24,7 +24,7 @@ def test_truechoice_config_loads(env: pytest.MonkeyPatch, clients_dir: Path) -> 
     assert cfg.is_staff("+919847012345")
     assert cfg.providers.llm_chain == ["deepseek", "openrouter", "anthropic"]
     assert cfg.providers.llm["deepseek"].model == "deepseek-chat"
-    assert cfg.voice.policy == "mirror"
+    assert cfg.voice.policy == "never"  # voice replies off since 2026-12-25 (VOICE_POLICY=mirror turns them on)
     rules = cfg.business_rules
     assert rules.retention_days == 90
     assert rules.bot.auto_resume_hours == 24

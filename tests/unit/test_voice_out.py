@@ -117,6 +117,7 @@ class FakeWhatsApp:
 @pytest.fixture
 def voice_out(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, repo, clock):
     monkeypatch.setattr(voice_out_module, "wav_to_ogg_opus", lambda wav, ffmpeg: b"OggS" + wav)
+    monkeypatch.setenv("VOICE_POLICY", "mirror")  # voice replies are off on the live bot (2026-12-25); tested on
     config = load_client_config("truechoice", clients_dir)
 
     def make(tts=None, whatsapp=None, cap=None, policy=None) -> VoiceOut:

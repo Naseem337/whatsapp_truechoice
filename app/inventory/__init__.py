@@ -41,7 +41,10 @@ def build_inventory_adapter(config: ClientConfig, repo=None) -> InventoryAdapter
                                            cache_seconds=float(options.get("cache_seconds", 300)),
                                            columns=options.get("columns") or {})
     elif config.inventory.adapter == "carlet":
-        base = CarletInventoryAdapter(options.get("base_url") or "https://api.carlet.in", aliases,
+        base_url = options.get("base_url")
+        if not base_url:
+            raise InventoryError("inventory.adapter is carlet but no base_url is set (TRUECHOICE_CARLET_URL)")
+        base = CarletInventoryAdapter(base_url, aliases,
                                       id_prefix=options.get("id_prefix", "TC-"),
                                       showrooms=options.get("showrooms") or [],
                                       cache_seconds=float(options.get("cache_seconds", 300)))

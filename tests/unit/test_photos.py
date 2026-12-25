@@ -19,7 +19,7 @@ from app.providers.images import to_jpeg
 from app.storage.sqlite_repo import SQLiteRepository
 from app.whatsapp.client import WhatsAppClient
 
-PHOTO = "https://carlet-used-cars.s3.ap-south-1.amazonaws.com/cars/original/123-WhatsApp Image 1.webp"
+PHOTO = "https://photos.test/cars/original/123-WhatsApp Image 1.webp"
 PHONE = "+919847012345"
 
 

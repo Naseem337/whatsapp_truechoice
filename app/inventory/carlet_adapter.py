@@ -1,4 +1,5 @@
-"""Inventory from a dealer's Carlet app backend (https://api.carlet.in), read-only.
+"""Inventory from a dealer's Carlet app backend, read-only. Its address comes from the environment
+(TRUECHOICE_CARLET_URL in Railway variables / .env), never from the code.
 
 True Choice's mobile app runs on Carlet. Its public car list is the same stock customers see
 in the app, so the bot reads it instead of a spreadsheet. We never write to it, and our own
@@ -34,7 +35,6 @@ from app.inventory.cached import RETRY_AFTER_S, CachedDownload
 
 log = logging.getLogger(__name__)
 
-DEFAULT_BASE_URL = "https://api.carlet.in"
 LIST_PATH = "/api/car/list"
 
 _STATUS = {"showroom": "available", "available": "available", "in stock": "available", "in showroom": "available",
@@ -144,7 +144,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
 
     _source = "Carlet API"
 
-    def __init__(self, base_url: str = DEFAULT_BASE_URL, aliases: ModelAliases | None = None, *,
+    def __init__(self, base_url: str, aliases: ModelAliases | None = None, *,
                  id_prefix: str = "TC-", showrooms: list[str] | None = None, cache_seconds: float = 300,
                  stale_seconds: float = 3600, retry_after_s: float = RETRY_AFTER_S,
                  http: httpx.Client | None = None, monotonic: Callable[[], float] = time.monotonic) -> None:
@@ -160,7 +160,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         try:
             resp = self._http.get(self.url)
         except httpx.HTTPError as exc:
-            raise InventoryError(f"Carlet API request failed: {exc!r}") from exc
+            raise InventoryError(f"Carlet API request failed: {type(exc).__name__}") from exc  # no URL in logs
         if resp.status_code != 200:
             raise InventoryError(f"Carlet API HTTP {resp.status_code}: {resp.text[:200]}")
         try:
