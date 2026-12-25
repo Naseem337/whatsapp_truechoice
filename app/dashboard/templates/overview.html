@@ -5,44 +5,41 @@
 {% block title %}{% if is_admin %}Overview{% else %}My day{% endif %}{% endblock %}
 {% block crumbs %}<h1>{{ greeting }}, {{ user.name.split()[0] }}</h1><span class="muted-d">{{ today }}</span>{% endblock %}
 {% block actions %}<a class="btn" href="{{ base }}/leads?tab=hot">{{ icon("list") }}All leads</a><a class="btn primary" href="{{ base }}/new-lead">{{ icon("plus") }}New lead</a>{% if is_admin %}<a class="btn" href="{{ base }}/team">{{ icon("users") }}Team</a>{% endif %}{% endblock %}
-{% macro card(label, value, hint, link, tone="", chip="", chip_tone="", viz="spark") -%}
+{# Stat tiles (user, 2026-12-25). Only real numbers are drawn: the old sparklines and gauges were fixed shapes that
+   showed a rising trend even at 0. A split bar shows how one whole divides (each block's count is in the key under
+   it, so colour is never the only label); a tile without a whole to split shows just its number. #}
+{% macro split(parts, label) -%}
+{% set total = parts | sum(attribute=1) %}
+<div class="split" role="img" aria-label="{{ label }}: {% for l, n, c in parts %}{{ n }} {{ l }}{% if not loop.last %}, {% endif %}{% endfor %}">
+  {% if total %}{% for l, n, c in parts if n %}<i class="seg {{ c }}" style="flex: {{ n }}" title="{{ l | capitalize }}: {{ n }}"></i>{% endfor %}
+  {% else %}<i class="seg rest" style="flex: 1" title="None yet"></i>{% endif %}
+</div>
+<span class="split-key">{% for l, n, c in parts %}<span><i class="sw {{ c }}"></i>{{ n }} {{ l }}</span>{% endfor %}</span>
+{%- endmacro %}
+{% macro card(label, value, hint, link, tone="", chip="", chip_tone="") -%}
 <a class="stat {{ tone }}" href="{{ link }}">
   <span class="top"><span class="l">{{ label }}</span>{% if chip %}<span class="chip {{ chip_tone }}">{{ chip }}</span>{% endif %}</span>
-  <div class="stat-row">
-    <span class="v num">{{ value }}</span>
-    {% if viz == "gauge" %}
-    <svg class="stat-viz gauge" viewBox="0 0 64 16" fill="none" aria-hidden="true">
-      <line x1="4" y1="9" x2="4" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".3"/>
-      <line x1="11" y1="9" x2="11" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".35"/>
-      <line x1="18" y1="9" x2="18" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".4"/>
-      <line x1="25" y1="9" x2="25" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".5"/>
-      <line x1="32" y1="9" x2="32" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".6"/>
-      <line x1="39" y1="9" x2="39" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".7"/>
-      <line x1="46" y1="9" x2="46" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".8"/>
-      <line x1="53" y1="9" x2="53" y2="14" stroke="currentColor" stroke-width="1.5" opacity=".9"/>
-      <line x1="60" y1="9" x2="60" y2="14" stroke="currentColor" stroke-width="1.5"/>
-      <path d="M39 2L42 6H36L39 2Z" fill="#18181B"/>
-    </svg>
-    {% else %}
-    <svg class="stat-viz" viewBox="0 0 56 18" fill="none" aria-hidden="true">
-      <path d="M2 14C10 14 14 10 22 11C30 12 36 5 54 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
-    </svg>
-    {% endif %}
-  </div>
-  <span class="h">{{ hint }}</span>
+  <div class="stat-row"><span class="v num">{{ value }}</span></div>
+  {% if caller is defined %}{{ caller() }}{% else %}<span class="h">{{ hint }}</span>{% endif %}
 </a>
 {%- endmacro %}
 {% block page %}
 {% if msg %}<div class="notice" role="status">{{ icon("check-circle") }}{{ msg }}</div>{% endif %}
 <section class="stats" aria-label="Numbers">
-  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up", "spark") }}
+  {% call card("Open leads", counts.open, "", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up") %}
+    {{ split([("hot", counts.hot, "hot"), ("warm", counts.warm, "warm"), ("cold", counts.cold, "cold")], "Open leads by rating") }}
+  {% endcall %}
+  {{ card("Hot leads", counts.hot, "Need a call now", base ~ "/leads?tab=hot", "hot", ("↑ " ~ counts.hot_today ~ " today") if counts.hot_today else "", "up") }}
+  {% call card("Follow-ups due", counts.followups, "", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up") %}
+    {{ split([("overdue", counts.overdue, "hot"), ("on time", [counts.followups - counts.overdue, 0] | max, "rest")], "Follow-ups due") }}
+  {% endcall %}
+  {% call card("Called today", counts.called_today, "", base ~ "/leads?tab=followups") %}
+    {{ split([("called", counts.called_today, "done"), ("not called yet", [counts.open - counts.called_today, 0] | max, "rest")], "Open leads called today") }}
+  {% endcall %}
   {% if data.can_assign or counts.forwarded %}
-  {{ card("Forwarded to Sales", counts.forwarded, "Ready to assign", base ~ "/leads?tab=forwarded", "warm" if counts.forwarded else "", (counts.forwarded ~ " waiting") if counts.forwarded else "Clear", "up" if not counts.forwarded else "", "spark") }}
+  {{ card("Forwarded to Sales", counts.forwarded, "Ready to assign", base ~ "/leads?tab=forwarded", "warm" if counts.forwarded else "", (counts.forwarded ~ " waiting") if counts.forwarded else "Clear", "up" if not counts.forwarded else "") }}
   {% endif %}
-  {{ card("Follow-ups due", counts.followups, (counts.overdue ~ " overdue") if counts.overdue else "All on time", base ~ "/leads?tab=followups", "late" if counts.overdue else "", "" if counts.overdue else "On time", "up", "gauge") }}
-  {{ card("Open leads", counts.open, "Not sold or lost yet", base ~ "/leads?tab=warm", "", ("↑ " ~ counts.new_today ~ " new today") if counts.new_today else "", "up", "spark") }}
-  {{ card("Called today", counts.called_today, "Leads the team called", base ~ "/leads?tab=followups", "", "", "", "gauge") }}
-  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won", "", "", "spark") }}
+  {{ card("Sold this month", counts.sold_month, "Marked as sold", base ~ "/leads?tab=closed", "won") }}
 </section>
 
 {% if data.can_assign %}

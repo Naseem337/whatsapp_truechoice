@@ -273,6 +273,13 @@ body { font-size: 13.5px; }
 .stat-row { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; margin-top: 2px; }
 .stat .v { font-size: 23px; line-height: 1.2; font-weight: 600; letter-spacing: -.02em; color: var(--text); }
 .stat-viz { width: 56px; height: 18px; color: #9CA3AF; flex: none; }
+/* Split bar in a stat tile: one whole and its parts, 2px gaps, counts in the key (colours checked for colour blindness). */
+.split { display: flex; gap: 2px; height: 10px; margin: 10px 0 8px; }
+.split .seg { display: block; height: 100%; border-radius: 4px; min-width: 6px; }
+.seg.hot, .sw.hot { background: #DC2626; } .seg.warm, .sw.warm { background: #F59E0B; } .seg.cold, .sw.cold { background: #0369A1; }
+.seg.done, .sw.done { background: var(--brand); } .seg.rest, .sw.rest { background: var(--hover); box-shadow: inset 0 0 0 1px var(--border); }
+.split-key { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12.5px; color: var(--muted); }
+.split-key .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
 .stat.won .stat-viz { color: var(--won); }
 .stat .h { font-size: 12px; color: var(--muted); }
 .chip { display: inline-flex; align-items: center; gap: 3px; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 500; background: var(--hover); color: var(--lost); white-space: nowrap; }
