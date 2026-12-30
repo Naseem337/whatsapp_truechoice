@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch, downloadExport } from "@/lib/api";
+import { apiFetch, downloadExport, leadHref } from "@/lib/api";
 
 interface LeadCard {
   key: string;
@@ -112,7 +112,7 @@ export default function LeadsPage() {
                 {(data?.cards || []).map((c) => (
                   <tr key={c.key} className={c.retry_overdue ? "bg-red-50" : "hover:bg-slate-50"}>
                     <td className="p-3">
-                      <Link href={`/lead/${c.key}`} className="font-semibold text-slate-900 hover:underline">{c.name}</Link>
+                      <Link href={leadHref(c.key)} className="font-semibold text-slate-900 hover:underline">{c.name}</Link>
                       <div className="text-xs text-slate-500">{c.phone_shown}</div>
                     </td>
                     <td className="p-3 space-x-1">

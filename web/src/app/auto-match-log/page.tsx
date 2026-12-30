@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch, downloadExport } from "@/lib/api";
+import { apiFetch, downloadExport, leadHref } from "@/lib/api";
 
 interface LogRow {
   customer_name: string;
@@ -64,7 +64,7 @@ export default function AutoMatchLogPage() {
               <tbody className="divide-y divide-slate-100">
                 {(data?.rows || []).map((r, idx) => (
                   <tr key={idx}>
-                    <td className="p-3"><Link href={`/lead/${r.lead_key}`} className="font-medium hover:underline">{r.customer_name}</Link></td>
+                    <td className="p-3"><Link href={leadHref(r.lead_key)} className="font-medium hover:underline">{r.customer_name}</Link></td>
                     <td className="p-3">
                       {r.car_id} {r.car_sold ? <span className="ml-1 px-1.5 py-0.5 text-xs bg-amber-100 text-amber-800 rounded">Sold</span> : null}
                     </td>

@@ -17,12 +17,14 @@ from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
-from app.dashboard.routes import (
+from app.api.common import (
     COOKIE,
     PAGE_SIZE,
+    _api_current,
     _client,
     _client_ip,
     _service,
+    _token_from_request,
     _trigger_call_retries,
     _trigger_car_alerts,
 )
@@ -55,32 +57,6 @@ def _json_val(v: Any) -> Any:
     return v
 
 
-def _token_from_request(request: Request) -> str | None:
-    auth = request.headers.get("authorization") or ""
-    if auth.lower().startswith("bearer "):
-        tok = auth[7:].strip()
-        if tok:
-            return tok
-    return request.cookies.get(COOKIE)
-
-
-def _api_current(request: Request, client_id: str) -> tuple[DashboardService, Sessions, StaffUser]:
-    service, sessions = _service(request, client_id)
-    token = _token_from_request(request)
-    parsed = sessions.read_session(token, client_id)
-    if not parsed:
-        raise HTTPException(401, "Authentication required.")
-    username, token_ver = parsed
-    user = service.user(username)
-    if not user or not user.active or normalize_role(user.role) not in CANONICAL_ROLES:
-        raise HTTPException(401, "Authentication required.")
-    get_ver = getattr(service.repo, "get_auth_version", None)
-    if callable(get_ver) and get_ver(client_id, user.username) != token_ver:
-        raise HTTPException(401, "Session invalidated.")
-    is_revoked = getattr(service.repo, "is_session_revoked", None)
-    if callable(is_revoked) and is_revoked(token):
-        raise HTTPException(401, "Session revoked.")
-    return service, sessions, user
 
 
 def _serialize_user(user: StaffUser) -> dict[str, Any]:

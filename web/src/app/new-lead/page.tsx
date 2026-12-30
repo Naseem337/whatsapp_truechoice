@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, leadHref } from "@/lib/api";
 
 export default function NewLeadPage() {
   const router = useRouter();
@@ -23,7 +23,7 @@ export default function NewLeadPage() {
         method: "POST",
         body: JSON.stringify({ phone, name, models, budget_lakhs: budgetLakhs, showroom, consent }),
       });
-      router.push(`/lead/${res.lead_key}`);
+      router.push(leadHref(res.lead_key));
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "Failed to create lead");
     }

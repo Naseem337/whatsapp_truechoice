@@ -19,6 +19,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api import staff as api_staff
 from app.api import v1 as api_v1
 from app.dashboard import routes as dashboard_routes
 from app.dashboard.routes import CsrfError
@@ -26,6 +27,12 @@ from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
 from app.whatsapp import webhook
+
+
+# For the staff website served at "/" (Next.js inlines small boot scripts, hence 'unsafe-inline').
+WEB_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self'; "
+           "font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
@@ -87,20 +94,21 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        if path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
+        elif path.startswith("/_next/static/"):  # file names carry a content hash
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif not path.startswith(("/d/", "/dash-static/", "/webhook", "/health")):
+            response.headers.setdefault("Cache-Control", "no-cache")  # pages: always check for a new deploy
+            response.headers.setdefault("Content-Security-Policy", WEB_CSP)
         return response
 
     app.include_router(webhook.router)
     app.include_router(dashboard_routes.router)
     app.include_router(api_v1.router)
+    app.include_router(api_staff.router)
     app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
-
-    @app.get("/")
-    def root() -> RedirectResponse:
-        clients = sorted(runtime.clients)
-        target = f"/d/{clients[0]}/" if clients else "/health"
-        return RedirectResponse(url=target, status_code=302)
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -151,6 +159,16 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                     return JSONResponse({"detail": "Admin role required for system metrics."}, status_code=403)
                 return collect_system_health(runtime.repo, settings, include_global=True)
         return JSONResponse({"detail": "Authentication required for system metrics."}, status_code=401)
+
+    # The staff website (Next.js in web/, built to plain files) at "/". Mounted last, so every route above
+    # (webhook, /api/v1, /health, ...) wins. Without a build (tests, bare checkout) "/" points to /health.
+    web_dist = settings.web_dist
+    if (web_dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")
+    else:
+        @app.get("/")
+        def root() -> RedirectResponse:
+            return RedirectResponse(url="/health", status_code=302)
 
     return app
 

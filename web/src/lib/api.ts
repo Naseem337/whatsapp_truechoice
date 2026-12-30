@@ -1,4 +1,10 @@
-export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000").replace(/\/$/, "");
+// Empty = same address as the page (the bot server serves this site). Set NEXT_PUBLIC_API_URL only for `npm run dev`.
+export const API_BASE = (process.env.NEXT_PUBLIC_API_URL || "").replace(/\/$/, "");
+
+/** Address of one lead's page; extra is e.g. "stage=sold". */
+export function leadHref(key: string, extra = ""): string {
+  return `/lead/?key=${encodeURIComponent(key)}${extra ? `&${extra}` : ""}`;
+}
 export const CLIENT_ID = process.env.NEXT_PUBLIC_CLIENT_ID || "truechoice";
 
 const TOKEN_KEY = "tc_api_token";
@@ -77,11 +83,11 @@ export async function apiFetch<T = unknown>(
   return data as T;
 }
 
-export async function downloadExport(dashboardSubPath: string, filename: string): Promise<void> {
+export async function downloadExport(dashboardSubPath: string /* path under /api/v1/<client> */, filename: string): Promise<void> {
   const token = getToken();
   const headers = new Headers();
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  const res = await fetch(`${API_BASE}/d/${CLIENT_ID}${dashboardSubPath}`, { headers });
+  const res = await fetch(`${API_BASE}/api/v1/${CLIENT_ID}${dashboardSubPath}`, { headers });
   if (!res.ok) throw new ApiError(res.status, `Export failed (${res.status})`);
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);

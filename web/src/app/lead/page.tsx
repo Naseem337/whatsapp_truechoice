@@ -1,6 +1,5 @@
 "use client";
 
-import { useParams } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import Shell from "@/components/Shell";
 import { apiFetch } from "@/lib/api";
@@ -38,7 +37,11 @@ interface LeadDetailRes {
 }
 
 export default function LeadDetailPage() {
-  const { key } = useParams<{ key: string }>();
+  // Static build: the lead is picked by ?key= (no per-lead page address).
+  const [key, setKey] = useState("");
+  useEffect(() => {
+    setKey(new URLSearchParams(window.location.search).get("key") || "");
+  }, []);
   const [data, setData] = useState<LeadDetailRes | null>(null);
   const [msg, setMsg] = useState("");
   const [callOutcome, setCallOutcome] = useState("");
@@ -58,7 +61,7 @@ export default function LeadDetailPage() {
   }
 
   useEffect(() => {
-    load();
+    if (key) load();
   }, [key]);
 
   async function saveUpdate(e: FormEvent) {

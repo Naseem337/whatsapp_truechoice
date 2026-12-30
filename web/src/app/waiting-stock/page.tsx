@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch, downloadExport } from "@/lib/api";
+import { apiFetch, downloadExport, leadHref } from "@/lib/api";
 
 interface WaitingRow {
   id: string;
@@ -79,7 +79,7 @@ export default function WaitingStockPage() {
                 {(data?.rows || []).map((r) => (
                   <tr key={r.id}>
                     <td className="p-3">
-                      <Link href={`/lead/${r.lead_key}`} className="font-medium hover:underline">{r.customer_name}</Link>
+                      <Link href={leadHref(r.lead_key)} className="font-medium hover:underline">{r.customer_name}</Link>
                       <div className="text-xs text-slate-500">{r.phone_shown}</div>
                     </td>
                     <td className="p-3">{r.model} ({r.year_range})</td>

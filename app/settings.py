@@ -47,6 +47,7 @@ class Settings(BaseSettings):
     alerts_every_minutes: int = 0
     trusted_proxy_hops: int = 1
     cors_origins: str = ""
+    web_dist: Path = PROJECT_ROOT / "web" / "out"  # the built staff website (npm run build in web/)
     aws_region: str = "ap-south-1"
 
     @property
