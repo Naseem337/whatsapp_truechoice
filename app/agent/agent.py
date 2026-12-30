@@ -27,6 +27,7 @@ from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import (MAX_GALLERY_PHOTOS, MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest,
                              ToolContext, run_tool, search_cars, send_car_photo)
 from app.inventory.aliases import ModelAliases
+from app.inventory.base import plate_in_text
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
 from app.core.language import asks_for_voice, detect_language, is_greeting, is_language_neutral, reply_language_problem
@@ -209,6 +210,20 @@ def split_after_cars(text: str) -> tuple[str, str]:
     if not after:
         return text, ""
     return "\n".join(lines[:end]).strip(), after
+
+
+def number_plate_note(ctx: ToolContext, text: str) -> str | None:
+    """A customer asking by number plate (user, 2026-12-30) gets that very car. The plate is matched in code; only
+    the car's id goes to the model (for the tools), and the customer already knows the plate they typed."""
+    plate = plate_in_text(text)
+    if not plate:
+        return None
+    car = ctx.inventory.find_car_by_plate(plate)
+    if car is None:
+        return ("The customer gave a vehicle number that is not in our current stock list: say so in one short "
+                "line and ask for the model or year, or offer the sales team number. Don't search by the number.")
+    return (f"The customer gave the vehicle number of our car {car.id}: call get_car_details with car_id {car.id} "
+            "and answer about that car only.")
 
 
 def without_repeated_photo_cars(text: str, cars: Iterable[Car]) -> str:
@@ -695,6 +710,9 @@ class Agent:
         stock = stock_note(ctx, text, self.config.business_rules.model_aliases) if source != "voice" or text else None
         if stock:
             notes.append(stock[0])
+        plate_note = number_plate_note(ctx, text)
+        if plate_note:
+            notes.append(plate_note)
         facts_fn = getattr(self.repo, "get_customer_facing_opportunity_facts", None)
         if facts_fn is not None:
             opp_facts = facts_fn(cid, phone, number_id=number_id)
@@ -760,7 +778,8 @@ class Agent:
         reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
         if reply.guardrail in ("ok", "rewritten"):
             pictured = [*ctx.photos, *([ctx.gallery[0]] if ctx.gallery else [])]
-            repeats = [c for c in map(ctx.inventory.get_car, [i for i in pictured if i in ctx.recent_cars]) if c]
+            repeats = [c for c in map(ctx.inventory.get_car, [i for i in pictured if i in ctx.recent_cars
+                                                              and i not in ctx.detailed]) if c]
             if repeats:  # their photo caption carries the summary: don't repeat the details we just sent
                 reply.text = (without_repeated_photo_cars(reply.text, repeats)
                               or prompts.PHOTO_ONLY_REPLY.get(language, prompts.PHOTO_ONLY_REPLY["en"]))

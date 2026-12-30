@@ -155,6 +155,21 @@ class CompositeInventoryAdapter(InventoryAdapter):
             merged.append(car)
         return merged
 
+    def find_car_by_plate(self, plate: str) -> Car | None:
+        """App car first (its plate from the background refresh), then a yard car staff added with that plate.
+        Goes through get_car, so a car sold or claimed here is not found either."""
+        key = clean_plate(plate)
+        if not key:
+            return None
+        car = self._base.find_car_by_plate(key)
+        if car is not None:
+            return self.get_car(car.id)
+        list_yard = getattr(self._repo, "list_yard_cars", None)
+        for yc in list_yard(self._client_id) if list_yard else []:
+            if yc.reg_no and clean_plate(yc.reg_no) == key:
+                return self.get_car(yard_car_to_car(yc).id)
+        return None
+
     def get_car_photos(self, car_id: str) -> list[str]:
         """Yard cars have no gallery; app cars ask the base adapter (only if the car is still offered here)."""
         if car_id.startswith("yard:"):

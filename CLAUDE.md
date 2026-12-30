@@ -277,8 +277,9 @@ local `.env` override can't change test results.
     the WebP → ffmpeg JPEG ≤1280 px (~140 KB) → upload → `send_image` with a caption. The media id is
     cached 25 days. **More photos (user, 2026-12-30):** `send_car_photo(all_photos=true)` sends every photo of
     one car, fetched on demand by `get_car_photos` (one `/api/car?search=<model>` call, cached 6 h, no polling).
-    Video → sales team number. Live-checked: 311 KB WebP → 136 KB JPEG →
-    WhatsApp upload OK. The user confirmed: offer cars from all 4 showrooms.
+    Video → sales team number. **Details → photo (user, 2026-12-30):** get_car_details queues the car's main photo after the text (once per chat; the duplicate-trim skips cars detailed this turn).
+  - **Asked by vehicle number (user, 2026-12-30):** `plate_in_text` (needs a real state code, so TC- ids and years never match) finds a plate the customer typed; `find_car_by_plate` matches it against the plates the background refresh read (app cars) or yard cars, with no download in a reply. Only the car id goes to the AI, never other plates.
+  - Photo pipeline live-checked: 311 KB WebP → 136 KB JPEG → WhatsApp upload OK. The user confirmed: offer cars from all 4 showrooms.
   - The app also has POST /api/car/test-drive and /api/enquiry; pushing bookings there is an idea. Their
     format is unknown, so ask the app developer first.
   - Our own data (chats, leads, alerts) stays in our own DB, by user decision.
