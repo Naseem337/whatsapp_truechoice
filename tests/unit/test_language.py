@@ -126,3 +126,18 @@ def test_reply_language_problem(reply: str, language: str, wrong: bool) -> None:
 def test_is_emoji_only(text: str, expected: bool) -> None:
     from app.core.language import is_emoji_only
     assert is_emoji_only(text) is expected
+
+
+# English customers get English; Manglish only when clearly confirmed (user, 2026-12-30).
+@pytest.mark.parametrize("text, default, expected", [
+    ("Thanks bro, superb", "en", "en"),          # these four were answered in Manglish before
+    ("kindly revert asap", "en", "en"),
+    ("Wht abt mileage", "en", "en"),
+    ("Hyundai Venue sunroof variant?", "en", "en"),
+    ("Swift undo?", "en", "manglish"),          # a known Manglish word confirms it
+    ("ethra aanu price", "en", "manglish"),
+    ("avdunnu", "manglish", "manglish"),        # unknown spelling: a confirmed Manglish customer stays Manglish
+    ("avdunnu", "en", "en"),                    # ...but it never turns an English customer into Manglish
+])
+def test_manglish_only_when_confirmed(text: str, default: str, expected: str) -> None:
+    assert detect_language(text, default=default) == expected
