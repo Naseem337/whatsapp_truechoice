@@ -5,12 +5,14 @@ from __future__ import annotations
 from dataclasses import asdict
 from datetime import date, datetime
 import json
+import re
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from app.core import sales_numbers
 from app.core.clock import to_ist
 from app.core.money import format_lakh
 from app.core.phone import normalize_phone
@@ -864,6 +866,43 @@ def api_reports(request: Request, client_id: str, date_from: str = "", date_to: 
     if not DashboardService.can_view_reports(user):
         raise HTTPException(403, "Forbidden")
     return _json_val(service.reports_data(user, date_from=date_from, date_to=date_to))
+
+
+class _SalesNumbersBody(BaseModel):
+    default: str = ""
+    showrooms: dict[str, str] = {}
+
+
+def _showroom_names(runtime: Any) -> list[str]:
+    try:
+        cars = runtime.inventory.list_all_cars()
+    except Exception:  # stock unreachable: the page still works with the saved names
+        cars = []
+    return sorted({re.sub(r"(?i)\s*showroom$", "", c.location).strip() for c in cars if c.location})
+
+
+@router.get("/settings/sales-numbers")
+def api_sales_numbers(request: Request, client_id: str):
+    _, _, user = _api_current(request, client_id)
+    if not user.is_admin:
+        raise HTTPException(403, "Boss access required.")
+    runtime = _client(request, client_id)
+    data = sales_numbers.load(runtime.repo, client_id)
+    names = sorted(set(_showroom_names(runtime)) | set(data["showrooms"]))
+    return {**data, "showroom_names": names, "demo_number": sales_numbers.DEMO_SALES_NUMBER}
+
+
+@router.put("/settings/sales-numbers")
+def api_save_sales_numbers(request: Request, client_id: str, body: _SalesNumbersBody):
+    _, _, user = _api_current(request, client_id)
+    if not user.is_admin:
+        raise HTTPException(403, "Boss access required.")
+    runtime = _client(request, client_id)
+    try:
+        data = sales_numbers.save(runtime.repo, client_id, body.default, body.showrooms, runtime.clock.now())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return data
 
 
 @router.get("/team")

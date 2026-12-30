@@ -375,8 +375,9 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         **({"no_photo_for": missing} if missing else {}),
         **({"not_available_now": unavailable,
             "say": "tell the customer that car is no longer available; do not send its photo"} if unavailable else {}),
-        "note": "One main photo per car is sent after your reply; don't describe it. More photos or a video: "
-                "the team sends them (handoff_to_human if they want them).",
+        "note": "One main photo per car is sent after your reply; don't describe it or repeat its details. "
+                "Only this one photo exists here: if they want more photos or a video, say so in one short line "
+                "and offer to share the sales team number (handoff_to_human if they say yes).",
     }))
 
 
@@ -385,8 +386,9 @@ def handoff_to_human(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                                  _text(args, "summary") or "")
     return ToolResult(_dump({
         "status": "handed_off",
-        "instruction": "Tell the customer a member of the sales team will contact them "
-                       "(today if the showroom is open, otherwise the next working morning).",
+        "instruction": "The team is told. Don't say they will call. Ask in your own words, in one short line, "
+                       "whether they'd like the sales team number (e.g. 'Shall I share our sales team number?'); "
+                       "if they already asked for it, give it now.",
     }))
 
 
