@@ -19,6 +19,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+WEAK_SESSION_SECRETS = {"", "change-me", "changeme", "secret"}
+MIN_SESSION_SECRET_LEN = 32
 log = logging.getLogger(__name__)
 
 
@@ -80,6 +82,24 @@ class Settings(BaseSettings):
             msg = f"Refusing to start in production: DATA_DIR '{self.data_dir}' is not writable ({exc})."
             log.error(msg)
             raise RuntimeError(msg) from exc
+
+    @property
+    def is_deployed(self) -> bool:
+        """Running on a real server (Railway/AWS/production), not on a laptop or in tests."""
+        return self.is_production or self.app_env in ("railway", "aws")
+
+    def validate_session_secret(self) -> None:
+        """SESSION_SECRET signs every login cookie and keys stored lead data (and is the backup key when
+        BACKUP_ENCRYPTION_KEY is unset). On a server, refuse to start with the default or a short one."""
+        if not self.is_deployed:
+            return
+        secret = self.session_secret.strip()
+        if secret in WEAK_SESSION_SECRETS or len(secret) < MIN_SESSION_SECRET_LEN:
+            msg = (f"Refusing to start: SESSION_SECRET is missing, the default, or shorter than "
+                   f"{MIN_SESSION_SECRET_LEN} characters. Generate one with: "
+                   f"python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
+            log.error(msg)
+            raise RuntimeError(msg)
 
     def validate_database_config(self) -> None:
         """Fail closed if PostgreSQL is selected without valid DSN (never fall back to SQLite)."""

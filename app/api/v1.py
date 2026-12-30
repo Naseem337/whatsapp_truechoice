@@ -112,7 +112,8 @@ def api_login(request: Request, client_id: str, body: _LoginBody):
     token = sessions.make(client_id, clean_user, auth_version=auth_ver)
     user = service.user(clean_user)
     resp = JSONResponse({"token": token, "user": _serialize_user(user) if user else None})
-    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=30 * 86400)
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=30 * 86400, secure=secure)
     return resp
 
 

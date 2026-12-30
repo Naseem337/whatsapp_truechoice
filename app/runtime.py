@@ -38,6 +38,7 @@ log = logging.getLogger(__name__)
 
 
 def build_repository(settings: Settings) -> Repository:
+    settings.validate_session_secret()
     settings.validate_database_config()
     if settings.database_backend == "postgresql":
         from app.storage.pg_repo import PostgresRepository
