@@ -286,12 +286,12 @@ def test_active_sse_stream_terminates_immediately_on_mid_stream_revocation(
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(t0), events=bus)
         app = create_app(rt)
 
-        # Log in as mm_arun to obtain session cookie & CSRF
-        from app.dashboard.routes import COOKIE, inbox_events
+        # Log in as mm_arun through the staff API to get a token, as website B does
+        from app.api.staff import inbox_events
         with TestClient(app, follow_redirects=False) as client:
-            assert client.post(f"/d/{CID}/login", data={"username": "mm_arun", "pin": "1111"}).status_code == 303
-            cookie = client.cookies.get(COOKIE)
-            assert cookie is not None
+            login = client.post(f"/api/v1/{CID}/auth/login", json={"username": "mm_arun", "pin": "1111"})
+            assert login.status_code == 200
+            token = login.json()["token"]
 
         # Simulate active SSE subscriber via the real inbox_events route handler
         from starlette.requests import Request
@@ -299,8 +299,8 @@ def test_active_sse_stream_terminates_immediately_on_mid_stream_revocation(
         scope = {
             "type": "http",
             "method": "GET",
-            "path": f"/d/{CID}/api/events",
-            "headers": [(b"cookie", f"{COOKIE}={cookie}".encode())],
+            "path": f"/api/v1/{CID}/inbox/events",
+            "headers": [(b"authorization", f"Bearer {token}".encode())],
             "query_string": b"last_event_id=0",
             "app": app,
         }

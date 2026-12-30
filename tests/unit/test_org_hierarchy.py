@@ -12,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard.auth import Sessions
 from app.dashboard.inbox import InboxService
 from app.dashboard.service import DashboardService
 from app.main import create_app
@@ -37,24 +36,6 @@ class _Secrets:
         raise SecretNotFound(name)
 
 
-def _csrf_client(raw_client: TestClient, secret: str):
-    sessions = Sessions(secret)
-
-    class _Wrapped:
-        def post(self, url: str, *, data=None, **kw):
-            if "/login" not in url and "/api/" not in url and "json" not in kw:
-                ck = raw_client.cookies.get("tc_session")
-                u = sessions.read(ck, CID) if ck else None
-                if u:
-                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-            return raw_client.post(url, data=data, **kw)
-
-        def __getattr__(self, name: str):
-            return getattr(raw_client, name)
-
-    return _Wrapped()
-
-
 def test_truechoice_org_config_has_5_branches_and_5_roles():
     cfg = load_client_config(CID, CLIENTS_DIR)
     org = cfg.organization
@@ -71,7 +52,7 @@ def test_truechoice_org_config_has_5_branches_and_5_roles():
     assert org.crms == []
 
 
-def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monkeypatch):
+def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
     monkeypatch.setenv("SESSION_SECRET", "org-test-secret")
     get_settings.cache_clear()
@@ -124,69 +105,45 @@ def test_dynamic_section_logins_and_permission_enforcement(tmp_path: Path, monke
             graph.post(f"https://graph.facebook.com/v25.0/{PHONE_ID}/messages").mock(
                 return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.99"}]})
             )
-            with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-                client = _csrf_client(raw_client, "org-test-secret")
-                # Boss sees only the 5 trimmed roles on /team and no Auto-assign toggle on /leads
-                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-                team_html = client.get(f"/d/{CID}/team").text
-                for expected in ("Admin", "Marketing Manager", "Branch Manager", "Sales Executive", "Branch 5"):
-                    assert expected in team_html
-                for removed in ("Sales Manager", "Technical Staff", "Purchase Manager", "Purchase Handler"):
-                    assert removed not in team_html
-                assert "Allowed sections" not in team_html
-
-                leads_html = client.get(f"/d/{CID}/leads?tab=hot").text
-                assert "Auto-assign" not in leads_html
-                assert client.post(f"/d/{CID}/leads/auto-assign", data={"enabled": "1"}).status_code == 404
-
-                # Sales Executive cannot access private WhatsApp inbox (403)
-                assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "4822"}).status_code == 303
-                assert client.get(f"/d/{CID}/inbox").status_code == 403
-                import re
-                se_leads_html = client.get(f"/d/{CID}/leads").text
-                se_csrf_m = re.search(r'name="csrf_token" value="([^"]+)"', se_leads_html)
-                se_csrf = se_csrf_m.group(1) if se_csrf_m else ""
+            with TestClient(create_app(rt), follow_redirects=False) as client:
+                api = f"/api/v1/{CID}"
                 key = hmac.new(b"org-test-secret", cust_phone.encode(), hashlib.sha256).hexdigest()[:16]
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Blocked"},
-                    headers={"X-CSRF-Token": se_csrf},
-                ).status_code == 403
+                # Boss sees only the 5 trimmed roles and the 5 branches on the team screen
+                api_login(client, CID, "admin", "boss-pass")
+                options = client.get(f"{api}/team/options")
+                assert options.status_code == 200
+                for expected in ("Admin", "Marketing Manager", "Branch Manager", "Sales Executive", "Branch 5"):
+                    assert expected in options.text
+                for removed in ("Sales Manager", "Technical Staff", "Purchase Manager", "Purchase Handler"):
+                    assert removed not in options.text
+                # The retired auto-assign switch does not exist
+                assert client.post(f"{api}/leads/auto-assign", json={"enabled": True}).status_code in (404, 405)
 
-                # Admin sends WhatsApp reply -> allowed; staff reply automatically pauses AI on that conversation
-                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-                inbox_res = client.get(f"/d/{CID}/inbox")
-                assert inbox_res.status_code == 200
-                csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
-                send_res = client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "We have a Swift ready at Cochin."},
-                    headers={"X-CSRF-Token": csrf},
-                )
-                assert send_res.status_code == 200
-                out_msg = repo.get_message(CID, "wamid.out.99")
-                assert out_msg is not None
-                # Staff reply automatically pauses AI on that conversation
+                # Sales Executive cannot open or reply in the private WhatsApp inbox (403)
+                api_login(client, CID, "se1", "4822")
+                assert client.get(f"{api}/inbox/conversations").status_code == 403
+                assert client.post(f"{api}/inbox/{key}/reply", json={"text": "Blocked"}).status_code == 403
+
+                # Admin sends a WhatsApp reply -> allowed; a staff reply pauses the AI on that conversation
+                api_login(client, CID, "admin", "boss-pass")
+                assert client.get(f"{api}/inbox/conversations").status_code == 200
+                send_res = client.post(f"{api}/inbox/{key}/reply", json={"text": "We have a Swift ready at Cochin."})
+                assert send_res.status_code == 200, send_res.text
+                assert repo.get_message(CID, "wamid.out.99") is not None
                 cust_after = repo.get_customer(CID, cust_phone)
                 assert cust_after is not None and cust_after.bot_paused is True
 
-                # Marketing Manager has read-only inbox (blocked 403 on whatsapp_reply), allowed on /leads & /new-lead
-                assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "4821"}).status_code == 303
-                assert client.get(f"/d/{CID}/leads?tab=hot").status_code == 200
-                assert client.get(f"/d/{CID}/new-lead").status_code == 200
-                mkt_inbox = client.get(f"/d/{CID}/inbox")
-                assert mkt_inbox.status_code == 200
-                mkt_csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', mkt_inbox.text).group(1)
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Blocked"},
-                    headers={"X-CSRF-Token": mkt_csrf},
-                ).status_code == 403
+                # Marketing Manager: leads and new-lead allowed, inbox read-only (reply 403)
+                me = api_login(client, CID, "mkt1", "4821").json()["user"]
+                assert "new_lead" in me["sections"]
+                assert client.get(f"{api}/leads?tab=hot").status_code == 200
+                assert client.get(f"{api}/inbox/conversations").status_code == 200
+                assert client.post(f"{api}/inbox/{key}/reply", json={"text": "Blocked"}).status_code == 403
     finally:
         repo.close()
 
 
-def test_removed_roles_migration_deactivates_without_deleting_and_reassigns_crm_leads(tmp_path: Path):
+def test_removed_roles_migration_deactivates_without_deleting_and_reassigns_crm_leads(tmp_path: Path, api_login):
     from app.dashboard.service import REMOVED_ROLES
 
     repo = SQLiteRepository(tmp_path / "mig_roles.sqlite3", lead_key_secret="mig-secret")
@@ -222,14 +179,16 @@ def test_removed_roles_migration_deactivates_without_deleting_and_reassigns_crm_
         # Deactivated removed-role users appear on /team with 'Deactivated – role removed'
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            team_html = client.get(f"/d/{CID}/team").text
-            assert "Deactivated – role removed" in team_html
+            api_login(client, CID, "admin", "boss-pass")
+            team = client.get(f"/api/v1/{CID}/team").json()
+            removed = set(team["removed_roles"])
+            shown = {r["user"]["username"] for r in team["rows"] if not r["user"]["active"] and r["user"]["role"] in removed}
+            assert shown == {"crm1", "pm1", "tech1"}  # B labels these "Deactivated – role removed"
     finally:
         repo.close()
 
 
-def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypatch):
+def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
     monkeypatch.setenv("SESSION_SECRET", "wf-test-secret")
     get_settings.cache_clear()
@@ -243,20 +202,17 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
         key = svc.key(cust_phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "wf-test-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api = f"/api/v1/{CID}"
             # Admin creates logins using only the simple Team form (role dropdown only)
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            api_login(client, CID, "admin", "boss-pass")
             for uname, full_name, role, branch, pin in (
                 ("mkt1", "Vijisha", "marketing_manager", "Makkaraparamba", "1111"),
                 ("sm1", "Suresh", "branch_manager", "Cochin", "2222"),
                 ("se1", "Anil", "sales_executive", "Cochin", "3333"),
             ):
-                res = client.post(
-                    f"/d/{CID}/team/add",
-                    data={"name": full_name, "username": uname, "role": role, "showroom": branch, "pin": pin},
-                )
-                assert res.status_code == 303
+                res = client.post(f"{api}/team/add", json={"name": full_name, "username": uname, "role": role, "showroom": branch, "pin": pin})
+                assert res.status_code == 200, res.text
 
             mkt = repo.get_staff(CID, "mkt1")
             sm = repo.get_staff(CID, "sm1")
@@ -267,46 +223,35 @@ def test_role_defaults_and_marketing_to_sales_workflow(tmp_path: Path, monkeypat
             assert mkt.has_capability("assign")
             assert [u.username for u in svc.assignable_staff()] == ["se1", "sm1"]
 
-            # Marketing Manager logs in, cannot use retired /forward
-            assert client.post(f"/d/{CID}/login", data={"username": "mkt1", "pin": "1111"}).status_code == 303
-            mkt_lead_html = client.get(f"/d/{CID}/lead/{key}").text
-            assert "Report to Sales Manager" not in mkt_lead_html
-
-            # Legacy forward-to-sales-manager is retired and rejected
-            fwd = client.post(
-                f"/d/{CID}/lead/{key}/forward",
-                data={"forward_type": "converted", "note": "Legacy forward"},
-            )
-            assert fwd.status_code == 303
+            # Legacy forward-to-sales-manager is retired: refused, nothing recorded
+            api_login(client, CID, "mkt1", "1111")
+            fwd = client.post(f"{api}/lead/{key}/forward", json={"forward_type": "converted", "note": "Legacy forward"})
+            assert fwd.status_code == 400
             assert repo.get_rating(CID, cust_phone).forwarded_by is None
 
             # Branch Manager assigns directly to Sales Executive in their branch
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
-            assign = client.post(f"/d/{CID}/lead/{key}/assign", data={"assigned_to": "se1", "back": f"/d/{CID}/"})
-            assert assign.status_code == 303
-            assert assign.headers["location"].startswith(f"/d/{CID}/?")
+            api_login(client, CID, "sm1", "2222")
+            assign = client.post(f"{api}/lead/{key}/assign", json={"assigned_to": "se1"})
+            assert assign.status_code == 200 and assign.json()["assigned_to"] == "se1"
             assert repo.get_rating(CID, cust_phone).assigned_to == "se1"
 
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "3333"}).status_code == 303
-            se_leads = client.get(f"/d/{CID}/leads?tab=hot&assigned=me")
+            api_login(client, CID, "se1", "3333")
+            se_leads = client.get(f"{api}/leads?tab=hot&assigned=me")
             assert se_leads.status_code == 200
             assert cust_phone[-4:] in se_leads.text
 
-            # Team page reflects added roles and allows updating an existing member's role
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            assert client.post(
-                f"/d/{CID}/team/se1/role",
-                data={"role": "branch_manager", "showroom": "Pattambi"},
-            ).status_code == 303
+            # Admin updates an existing member's role
+            api_login(client, CID, "admin", "boss-pass")
+            assert client.post(f"{api}/team/se1/role", json={"role": "branch_manager", "showroom": "Pattambi"}).status_code == 200
             updated_se = repo.get_staff(CID, "se1")
             assert updated_se is not None and updated_se.role == "branch_manager" and updated_se.has_capability("assign")
-            team_page = client.get(f"/d/{CID}/team").text
-            assert "Anil (Branch Manager)" in team_page
+            row = next(r for r in client.get(f"{api}/team").json()["rows"] if r["user"]["username"] == "se1")
+            assert row["user"]["role"] == "branch_manager" and row["user"]["showroom"] == "Pattambi"
     finally:
         repo.close()
 
 
-def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkeypatch):
+def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkeypatch, api_login):
     from datetime import timedelta
     from app.storage.models import Customer, Requirement
 
@@ -338,34 +283,33 @@ def test_executive_isolation_ownership_sla_and_yard_stock(tmp_path: Path, monkey
         ))
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "crm-spec-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api = f"/api/v1/{CID}"
             # 1. Sales Executive se1 sees ONLY p1 (not p2) and cannot change temperature
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
-            se_hot = client.get(f"/d/{CID}/leads?tab=hot").text
+            api_login(client, CID, "se1", "2222")
+            se_hot = client.get(f"{api}/leads?tab=hot").text
             assert "Creta SX" in se_hot
             assert "Seltos HTX" not in se_hot
 
             k1 = svc.key(p1)
-            se_lead_html = client.get(f"/d/{CID}/lead/{k1}").text
-            assert 'name="temp"' not in se_lead_html
-            client.post(f"/d/{CID}/lead/{k1}/update", data={"temp": "cold", "stage": "test_drive", "comment": "Test drive booked"})
+            assert client.get(f"{api}/lead/{k1}").status_code == 200
+            client.post(f"{api}/lead/{k1}/update", json={"temp": "cold", "stage": "test_drive", "comment": "Test drive booked"})
             assert repo.get_rating(CID, p1).temp == "hot"  # unchanged
 
-            # 2. Branch Manager accepts ownership on Cochin lead p2 and sees SLA alerts on My Day
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            sm_home = client.get(f"/d/{CID}/").text
-            assert "SLA Alerts" in sm_home
+            # 2. Branch Manager sees SLA alerts on the overview and accepts ownership of Cochin lead p2
+            api_login(client, CID, "sm1", "1111")
+            ov = client.get(f"{api}/overview").json()["overview"]
+            assert ov["sla_count"] >= 1 and any(c["reason"] == "Seltos HTX" for c in ov["sla_alerts"])
 
             k2 = svc.key(p2)
-            assert client.post(f"/d/{CID}/lead/{k2}/accept", data={"back": f"/d/{CID}/"}).status_code == 303
+            assert client.post(f"{api}/lead/{k2}/accept").status_code == 200
             r2 = repo.get_rating(CID, p2)
             assert r2.accepted_by == "sm1" and r2.accepted_at is not None
     finally:
         repo.close()
 
 
-def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkeypatch):
+def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
     monkeypatch.setenv("SESSION_SECRET", "scope-secret")
     get_settings.cache_clear()
@@ -388,43 +332,42 @@ def test_unlock_account_and_branch_executive_data_scoping(tmp_path: Path, monkey
         repo.add_message(Message(CID, p_pattambi, "in", "Pattambi msg", NOW, id="m-p1"))
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "scope-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api = f"/api/v1/{CID}"
             k_c = svc.key(p_cochin)
             k_p = svc.key(p_pattambi)
 
             # 1. Lock out se_cochin, then Boss unlocks via POST /team/se_cochin/unlock
             for _ in range(5):
-                client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "0000"})
-            locked = client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"})
-            assert locked.status_code == 200 and "Too many attempts" in locked.text
+                api_login(client, CID, "se_cochin", "0000", expect_ok=False)
+            locked = api_login(client, CID, "se_cochin", "2222", expect_ok=False)
+            assert locked.status_code == 429 and "Too many attempts" in locked.text
 
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            assert client.post(f"/d/{CID}/team/se_cochin/unlock").status_code == 303
-            assert client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"}).status_code == 303
+            api_login(client, CID, "admin", "boss-pass")
+            assert client.post(f"{api}/team/se_cochin/unlock").status_code == 200
+            api_login(client, CID, "se_cochin", "2222")
 
-            # 2. Sales Executive sees ONLY own lead in leads, overview counts, and inbox
+            # 2. Sales Executive sees ONLY own lead in leads, overview counts, and no inbox
             assert svc.sidebar_counts(repo.get_staff(CID, "se_cochin"))["hot"] == 1
-            se_leads = client.get(f"/d/{CID}/leads?tab=hot").text
-            assert "Cochin msg" in se_leads and "Pattambi msg" not in se_leads
-            assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404  # blocked by URL
+            se_leads = client.get(f"{api}/leads?tab=hot").text
+            assert "Cochin Creta" in se_leads and "Pattambi Swift" not in se_leads
+            assert client.get(f"{api}/lead/{k_p}").status_code == 404  # blocked by URL
+            assert client.get(f"{api}/inbox/conversations").status_code == 403
+            assert client.get(f"{api}/inbox/{k_p}/messages").status_code == 403
 
-            assert client.get(f"/d/{CID}/api/conversations").status_code == 403
-            assert client.get(f"/d/{CID}/api/conversations/{k_p}/messages").status_code == 403
-
-            # 3. Branch Manager sees and assigns ONLY within Cochin branch; blocked on Pattambi lead URL and private WhatsApp inbox
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_cochin", "pin": "1111"}).status_code == 303
-            bm_leads = client.get(f"/d/{CID}/leads?tab=hot").text
-            assert "Cochin msg" in bm_leads and "Pattambi msg" not in bm_leads
-            assert client.get(f"/d/{CID}/lead/{k_p}").status_code == 404
-            assert client.get(f"/d/{CID}/api/conversations").status_code == 403
+            # 3. Branch Manager sees and assigns ONLY within Cochin; blocked on the Pattambi lead and the private inbox
+            api_login(client, CID, "bm_cochin", "1111")
+            bm_leads = client.get(f"{api}/leads?tab=hot").text
+            assert "Cochin Creta" in bm_leads and "Pattambi Swift" not in bm_leads
+            assert client.get(f"{api}/lead/{k_p}").status_code == 404
+            assert client.get(f"{api}/inbox/conversations").status_code == 403
             bm_assignable = [u.username for u in svc.assignable_staff(repo.get_staff(CID, "bm_cochin"))]
             assert "se_cochin" in bm_assignable and "se_pattambi" not in bm_assignable
     finally:
         repo.close()
 
 
-def test_executive_and_branch_manager_scoping_across_overview_sidebar_search_and_stock(tmp_path: Path, monkeypatch):
+def test_executive_and_branch_manager_scoping_across_overview_sidebar_search_and_stock(tmp_path: Path, monkeypatch, api_login):
     from app.storage.models import YardCar
 
     monkeypatch.setenv("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", PHONE_ID)
@@ -460,29 +403,33 @@ def test_executive_and_branch_manager_scoping_across_overview_sidebar_search_and
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            # se_cochin searching q=PattambiSwift must find 0 results; stock shows only Cochin yard cars
-            assert client.post(f"/d/{CID}/login", data={"username": "se_cochin", "pin": "2222"}).status_code == 303
-            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
-            assert "CochinBaleno" in client.get(f"/d/{CID}/leads?tab=hot&q=CochinBaleno").text
-            st_c = client.get(f"/d/{CID}/stock").text
+            api = f"/api/v1/{CID}"
+
+            def hot_search(q: str) -> list[str]:
+                return [c["reason"] for c in client.get(f"{api}/leads?tab=hot&q={q}").json()["cards"]]
+
+            # se_cochin searching q=PattambiSwift finds nothing; stock shows only Cochin yard cars
+            api_login(client, CID, "se_cochin", "2222")
+            assert hot_search("PattambiSwift") == []
+            assert hot_search("CochinBaleno") == ["CochinBaleno"]
+            st_c = client.get(f"{api}/stock").text
             assert "Baleno" in st_c and "Y_PATTAMBI" not in st_c and "PattambiSwift" not in st_c
 
             # se_pattambi sees ONLY Pattambi leads & Pattambi stock, NOT Cochin
-            assert client.post(f"/d/{CID}/login", data={"username": "se_pattambi", "pin": "3333"}).status_code == 303
-            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=CochinBaleno").text
-            assert "PattambiSwift" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
-            st_p = client.get(f"/d/{CID}/stock").text
-            assert "Swift" in st_p and "CochinBaleno" not in st_p
+            api_login(client, CID, "se_pattambi", "3333")
+            assert hot_search("CochinBaleno") == []
+            assert hot_search("PattambiSwift") == ["PattambiSwift"]
+            st_p = client.get(f"{api}/stock").text
+            assert "Swift" in st_p and "CochinBaleno" not in st_p and "Y_COCHIN" not in st_p
 
-            # bm_cochin searching q=PattambiSwift must find 0 results
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_cochin", "pin": "1111"}).status_code == 303
-            assert "No hot leads right now" in client.get(f"/d/{CID}/leads?tab=hot&q=PattambiSwift").text
+            # bm_cochin searching q=PattambiSwift finds nothing
+            api_login(client, CID, "bm_cochin", "1111")
+            assert hot_search("PattambiSwift") == []
     finally:
         repo.close()
 
 
-def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp_path: Path, monkeypatch):
-    import re
+def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp_path: Path, monkeypatch, api_login):
     from datetime import timedelta
     from app.inventory import Car
     from app.storage.models import Customer, Requirement
@@ -521,28 +468,16 @@ def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp
                 return_value=httpx.Response(200, json={"messages": [{"id": "wamid.out.pause"}]})
             )
             with TestClient(create_app(rt), follow_redirects=False) as client:
+                api = f"/api/v1/{CID}"
                 key = svc.key(phone)
-                # Sales Executive cannot send via private WhatsApp inbox (403)
-                assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
-                assert client.get(f"/d/{CID}/inbox").status_code == 403
-                se_csrf = re.search(r'name="csrf_token" value="([^"]+)"', client.get(f"/d/{CID}/leads").text).group(1)
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Hi"},
-                    headers={"X-CSRF-Token": se_csrf},
-                ).status_code == 403
+                # Sales Executive cannot open or send via the private WhatsApp inbox (403)
+                api_login(client, CID, "se1", "2222")
+                assert client.get(f"{api}/inbox/conversations").status_code == 403
+                assert client.post(f"{api}/inbox/{key}/reply", json={"text": "Hi"}).status_code == 403
 
-                # Admin (or assigned Marketing Manager) replies from inbox -> pauses AI (paused_reason="dashboard_reply")
-                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-                inbox_res = client.get(f"/d/{CID}/inbox")
-                csrf = re.search(r'<meta name="csrf-token" content="([^"]+)">', inbox_res.text).group(1)
-
-                # Staff reply pauses AI (paused_reason="dashboard_reply")
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Hi, I can show you the Creta today."},
-                    headers={"X-CSRF-Token": csrf},
-                ).status_code == 200
+                # Admin replies from the inbox -> pauses AI (paused_reason="dashboard_reply")
+                api_login(client, CID, "admin", "boss-pass")
+                assert client.post(f"{api}/inbox/{key}/reply", json={"text": "Hi, I can show you the Creta today."}).status_code == 200
                 cust = repo.get_customer(CID, phone)
                 assert cust is not None and cust.bot_paused is True and cust.paused_reason == "dashboard_reply"
 
@@ -559,18 +494,11 @@ def test_staff_reply_pause_auto_resumes_manual_resumes_and_allows_auto_match(tmp
                 assert len(repo.list_alerts(CID, phone=phone)) == 1
 
                 # Manual "Resume AI" button unpauses immediately
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/resume-ai",
-                    headers={"X-CSRF-Token": csrf},
-                ).status_code == 200
+                assert client.post(f"{api}/inbox/{key}/ai", json={"paused": False}).status_code == 200
                 assert repo.get_customer(CID, phone).bot_paused is False
 
                 # Reply again -> paused; after auto_resume_hours (24h) of no staff message -> auto_resume_all() resumes AI
-                assert client.post(
-                    f"/d/{CID}/api/conversations/{key}/messages",
-                    json={"text": "Following up again."},
-                    headers={"X-CSRF-Token": csrf},
-                ).status_code == 200
+                assert client.post(f"{api}/inbox/{key}/reply", json={"text": "Following up again."}).status_code == 200
                 assert repo.get_customer(CID, phone).bot_paused is True
 
                 mclock.advance(hours=cfg.business_rules.bot.auto_resume_hours + 1)

@@ -16,6 +16,7 @@ interface LeadCard {
   showroom: string | null;
   assigned_name: string;
   call_attempts: number;
+  retry_max_attempts: number;
   retry_overdue: boolean;
   sla_breach: string;
 }
@@ -179,7 +180,7 @@ export default function LeadsPage() {
                       <span className="px-2 py-0.5 rounded text-xs bg-slate-100">{c.temp}</span>
                       {c.call_attempts ? (
                         <span className={`px-2 py-0.5 rounded text-xs ${c.retry_overdue ? "bg-red-100 text-red-700" : "bg-amber-50 text-amber-700"}`}>
-                          Attempt {c.call_attempts} of 3
+                          Attempt {c.call_attempts} of {c.retry_max_attempts || 3}{c.retry_overdue ? " · Overdue" : ""}
                         </span>
                       ) : null}
                       {c.sla_breach ? <span className="px-2 py-0.5 rounded text-xs bg-red-100 text-red-700">{c.sla_breach}</span> : null}

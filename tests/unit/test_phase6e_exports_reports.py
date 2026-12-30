@@ -28,7 +28,7 @@ class _Secrets:
         raise SecretNotFound(name)
 
 
-def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch):
+def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6e-secret")
     get_settings.cache_clear()
 
@@ -51,22 +51,22 @@ def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch)
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
             # Executive exports only own leads and gets 403 on /reports
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303
-            csv_se = client.get(f"/d/{CID}/leads/export?format=csv&tab=hot").text
+            api_login(client, CID, "se_c", "3333")
+            csv_se = client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot").text
             assert "CochinLead" in csv_se and "PattambiLead" not in csv_se
-            assert client.get(f"/d/{CID}/reports").status_code == 403
-            assert client.get(f"/d/{CID}/reports/export?table=conversion_funnel").status_code == 403
+            assert client.get(f"/api/v1/{CID}/reports").status_code == 403
+            assert client.get(f"/api/v1/{CID}/reports/export?table=conversion_funnel").status_code == 403
 
             # Branch manager exports only own branch and gets 403 on /reports
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_c", "pin": "2222"}).status_code == 303
-            csv_bm = client.get(f"/d/{CID}/pipeline/export?format=csv").text
+            api_login(client, CID, "bm_c", "2222")
+            csv_bm = client.get(f"/api/v1/{CID}/pipeline/export?format=csv").text
             assert "CochinLead" in csv_bm and "PattambiLead" not in csv_bm
-            assert client.get(f"/d/{CID}/reports").status_code == 403
+            assert client.get(f"/api/v1/{CID}/reports").status_code == 403
 
             # Admin sees /reports and can export valid XLSX
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            assert client.get(f"/d/{CID}/reports").status_code == 200
-            xlsx_resp = client.get(f"/d/{CID}/leads/export?format=xlsx&tab=hot")
+            api_login(client, CID, "admin", "boss-pass")
+            assert client.get(f"/api/v1/{CID}/reports").status_code == 200
+            xlsx_resp = client.get(f"/api/v1/{CID}/leads/export?format=xlsx&tab=hot")
             assert xlsx_resp.status_code == 200
             wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
             rows = list(wb.active.iter_rows(values_only=True))
@@ -77,7 +77,7 @@ def test_export_scoping_per_role_and_reports_access(tmp_path: Path, monkeypatch)
         repo.close()
 
 
-def test_export_phone_masking_by_role(tmp_path: Path, monkeypatch):
+def test_export_phone_masking_by_role(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6e-secret")
     get_settings.cache_clear()
 
@@ -97,23 +97,23 @@ def test_export_phone_masking_by_role(tmp_path: Path, monkeypatch):
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
             # Executive & branch manager get masked phones
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303
-            se_csv = client.get(f"/d/{CID}/leads/export?format=csv&tab=hot").text
+            api_login(client, CID, "se_c", "3333")
+            se_csv = client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot").text
             assert full_phone not in se_csv and "******0123" in se_csv
 
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_c", "pin": "2222"}).status_code == 303
-            bm_csv = client.get(f"/d/{CID}/leads/export?format=csv&tab=hot").text
+            api_login(client, CID, "bm_c", "2222")
+            bm_csv = client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot").text
             assert full_phone not in bm_csv and "******0123" in bm_csv
 
             # Marketing manager and boss get full phones
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
-            mm_csv = client.get(f"/d/{CID}/leads/export?format=csv&tab=hot").text
+            api_login(client, CID, "mm1", "1111")
+            mm_csv = client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot").text
             assert full_phone in mm_csv
     finally:
         repo.close()
 
 
-def test_export_formula_injection_escaping(tmp_path: Path, monkeypatch):
+def test_export_formula_injection_escaping(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6e-secret")
     get_settings.cache_clear()
 
@@ -131,14 +131,14 @@ def test_export_formula_injection_escaping(tmp_path: Path, monkeypatch):
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            csv_txt = client.get(f"/d/{CID}/leads/export?format=csv&tab=hot").text
+            api_login(client, CID, "sm1", "1111")
+            csv_txt = client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot").text
             assert "'=CMD()" in csv_txt
             assert "'+SUM(1,2)" in csv_txt
             assert "'-1+1" in csv_txt
             assert "'@SUM(A1)" in csv_txt
 
-            xlsx_resp = client.get(f"/d/{CID}/leads/export?format=xlsx&tab=hot")
+            xlsx_resp = client.get(f"/api/v1/{CID}/leads/export?format=xlsx&tab=hot")
             wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
             vals = [r[0] for r in list(wb.active.iter_rows(values_only=True))[1:]]
             assert all(str(v).startswith("'") for v in vals)
@@ -146,7 +146,7 @@ def test_export_formula_injection_escaping(tmp_path: Path, monkeypatch):
         repo.close()
 
 
-def test_export_audit_log_written_and_visible_to_boss(tmp_path: Path, monkeypatch):
+def test_export_audit_log_written_and_visible_to_boss(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6e-secret")
     get_settings.cache_clear()
 
@@ -163,10 +163,10 @@ def test_export_audit_log_written_and_visible_to_boss(tmp_path: Path, monkeypatc
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            assert client.get(f"/d/{CID}/leads/export?format=csv&tab=hot&showroom=Cochin").status_code == 200
-            sm_rep = client.get(f"/d/{CID}/reports").text
-            assert "Export Audit Log" not in sm_rep
+            api_login(client, CID, "sm1", "1111")
+            assert client.get(f"/api/v1/{CID}/leads/export?format=csv&tab=hot&showroom=Cochin").status_code == 200
+            # A branch manager cannot open reports (where the export audit log lives)
+            assert client.get(f"/api/v1/{CID}/reports").status_code == 403
 
             logs = repo.list_export_audit_logs(CID)
             assert len(logs) == 1
@@ -177,10 +177,9 @@ def test_export_audit_log_written_and_visible_to_boss(tmp_path: Path, monkeypatc
             assert "showroom=Cochin" in logs[0]["filters"]
 
             # Boss sees Export Audit Log on /reports
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            boss_rep = client.get(f"/d/{CID}/reports").text
-            assert "Export Audit Log" in boss_rep
-            assert "sm1" in boss_rep
+            api_login(client, CID, "admin", "boss-pass")
+            boss_rep = client.get(f"/api/v1/{CID}/reports").json()
+            assert [a["username"] for a in boss_rep["audit_logs"]] == ["sm1"]
     finally:
         repo.close()
 

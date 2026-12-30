@@ -47,12 +47,19 @@ def _client_ip(request: Request) -> str:
 
 
 def _token_from_request(request: Request) -> str | None:
+    """The login token: the Authorization header, or the session cookie for read-only requests.
+
+    Anything that changes data needs the header, which another website cannot add, so a forged
+    cross-site form or request carrying only the cookie is refused (no CSRF tokens needed).
+    """
     auth = request.headers.get("authorization") or ""
     if auth.lower().startswith("bearer "):
         tok = auth[7:].strip()
         if tok:
             return tok
-    return request.cookies.get(COOKIE)
+    if request.method in ("GET", "HEAD"):
+        return request.cookies.get(COOKIE)
+    return None
 
 
 def _api_current(request: Request, client_id: str) -> tuple[DashboardService, Sessions, StaffUser]:

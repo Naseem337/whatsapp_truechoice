@@ -1,4 +1,4 @@
-"""FastAPI app factory: health check and the WhatsApp webhook (dashboard comes in step 12).
+"""FastAPI app factory: the WhatsApp webhook, the staff JSON API (/api/v1) and the staff website at "/".
 
 Run locally:  uvicorn app.main:app --port 8000
 """
@@ -16,13 +16,11 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api import staff as api_staff
 from app.api import v1 as api_v1
-from app.dashboard import routes as dashboard_routes
-from app.dashboard.routes import CsrfError
 from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
@@ -71,18 +69,6 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
-    @app.exception_handler(CsrfError)
-    async def _csrf_error_handler(_: Request, exc: CsrfError) -> HTMLResponse:
-        html = (
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<title>Session expired</title></head><body style='font-family:sans-serif;padding:40px;'>"
-            "<h1>Session expired, please reload the page</h1>"
-            "<p>Your security token expired or was missing. Please go back, reload the page, and try again.</p>"
-            f"<p><a href='/d/{exc.client_id}/'>Reload dashboard</a></p>"
-            "</body></html>"
-        )
-        return HTMLResponse(html, status_code=403)
-
     _REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
     @app.middleware("http")
@@ -99,16 +85,19 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             response.headers.setdefault("Cache-Control", "no-store")
         elif path.startswith("/_next/static/"):  # file names carry a content hash
             response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        elif not path.startswith(("/d/", "/dash-static/", "/webhook", "/health")):
+        elif not path.startswith(("/webhook", "/health")):
             response.headers.setdefault("Cache-Control", "no-cache")  # pages: always check for a new deploy
             response.headers.setdefault("Content-Security-Policy", WEB_CSP)
         return response
 
     app.include_router(webhook.router)
-    app.include_router(dashboard_routes.router)
     app.include_router(api_v1.router)
     app.include_router(api_staff.router)
-    app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
+
+    @app.get("/d/{rest:path}")
+    def old_dashboard(rest: str) -> RedirectResponse:
+        """The old server-rendered dashboard is gone; saved links and installed phone apps land on the new site."""
+        return RedirectResponse(url="/", status_code=301)
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -133,7 +122,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         from fastapi.responses import JSONResponse
         from app.dashboard.auth import Sessions
         from app.dashboard.authz import normalize_role
-        from app.dashboard.routes import COOKIE
+        from app.api.common import COOKIE
         from app.storage.pg_backup import collect_system_health
 
         metrics_token = (os.environ.get("METRICS_TOKEN") or "").strip()

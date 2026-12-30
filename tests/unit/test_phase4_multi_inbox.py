@@ -252,7 +252,7 @@ def test_multi_number_api_isolation_handover_revocation_and_unresolved_reconcile
 
 
 def test_sse_revocation_and_ai_summary_isolation_after_reassignment(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, api_login
 ) -> None:
     monkeypatch.setenv("SESSION_SECRET", "p4-secret")
     get_settings.cache_clear()
@@ -289,23 +289,23 @@ def test_sse_revocation_and_ai_summary_isolation_after_reassignment(
 
         with TestClient(create_app(rt), follow_redirects=False) as client:
             # mm_c logs in; derived handoff_summary from Period 1 must NOT leak in conversation header
-            assert client.post(f"/d/{CID}/login", data={"username": "mm_c", "pin": "3333"}).status_code == 303
-            inbox_c = client.get(f"/d/{CID}/api/conversations").json()
+            api_login(client, CID, "mm_c", "3333")
+            inbox_c = client.get(f"/api/v1/{CID}/inbox/conversations").json()
             assert len(inbox_c["conversations"]) == 1
             key_a = inbox_c["conversations"][0]["key"]
-            hdr = client.get(f"/d/{CID}/api/conversations/{key_a}/messages").json()["conversation"]
+            hdr = client.get(f"/api/v1/{CID}/inbox/{key_a}/messages").json()["conversation"]
             assert hdr.get("handoff_summary") != "Secret P1 summary"
 
             # Publish an event for NUM_A while mm_c is connected -> mm_c receives it;
             # then reassign NUM_A away from mm_c -> mm_c's SSE stream must reject/stop!
             rt.events.publish(CID, "message.created", {"phone": p_a, "number_id": NUM_A, "message_id": "m_ev1"})
-            ev_ok = client.get(f"/d/{CID}/api/events?last_event_id=0&once=1")
+            ev_ok = client.get(f"/api/v1/{CID}/inbox/events?last_event_id=0&once=1")
             assert ev_ok.status_code == 200
             assert "m_ev1" in ev_ok.text
 
             repo.assign_whatsapp_number_strict(admin_ctx, CID, NUM_A, "mm_b", at=t2)
-            # Reusing mm_c's cookie on /api/events now fails 401 because auth_version bumped
-            ev_revoked = client.get(f"/d/{CID}/api/events?once=1")
+            # Reusing mm_c's token on the stream now fails 401 because auth_version bumped
+            ev_revoked = client.get(f"/api/v1/{CID}/inbox/events?once=1")
             assert ev_revoked.status_code == 401
     finally:
         repo.close()

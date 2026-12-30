@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard.auth import Sessions
 from app.dashboard.service import DashboardService
 from app.inventory import Car, CarQuery, CompositeInventoryAdapter
 from app.main import create_app
@@ -40,24 +39,6 @@ class _EmptyBaseInventory:
         return None
 
 
-def _csrf_client(raw_client: TestClient, secret: str):
-    sessions = Sessions(secret)
-
-    class _Wrapped:
-        def post(self, url: str, *, data=None, **kw):
-            if "/login" not in url and "/api/" not in url and "json" not in kw:
-                ck = raw_client.cookies.get("tc_session")
-                u = sessions.read(ck, CID) if ck else None
-                if u:
-                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-            return raw_client.post(url, data=data, **kw)
-
-        def __getattr__(self, name: str):
-            return getattr(raw_client, name)
-
-    return _Wrapped()
-
-
 def _yard_car(car_id: str = "YC-1001", branch: str = "Cochin", model: str = "Creta") -> YardCar:
     return YardCar(
         client_id=CID, car_id=car_id, branch=branch, make="Hyundai", model=model,
@@ -67,7 +48,7 @@ def _yard_car(car_id: str = "YC-1001", branch: str = "Cochin", model: str = "Cre
     )
 
 
-def test_sold_updates_both_records_atomically_and_closes_requirement(tmp_path: Path, monkeypatch):
+def test_sold_updates_both_records_atomically_and_closes_requirement(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -97,15 +78,14 @@ def test_sold_updates_both_records_atomically_and_closes_requirement(tmp_path: P
         key = svc.key(phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "2222"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se_c", "2222")
 
             resp = client.post(
-                f"/d/{CID}/lead/{key}/sell",
-                data={"car_id": "YC-1001", "sold_price": "840000", "sale_date": "2026-12-07"},
+                f"/api/v1/{CID}/lead/{key}/sell",
+                json={"car_id": "YC-1001", "sold_price": "840000", "sale_date": "2026-12-07"},
             )
-            assert resp.status_code == 303
+            assert resp.status_code == 200
 
             r = repo.get_rating(CID, phone)
             yc = repo.get_yard_car(CID, "YC-1001")
@@ -119,10 +99,10 @@ def test_sold_updates_both_records_atomically_and_closes_requirement(tmp_path: P
             assert repo.list_requirements(CID, status="active", phone=phone) == []
 
             # Auto-match log shows Sold badge for WatcherTwo without messaging them
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
-            am_html = client.get(f"/d/{CID}/auto-match-log").text
-            assert "WatcherTwo" in am_html
-            assert "Sold" in am_html
+            api_login(client, CID, "mm1", "1111")
+            am_rows = client.get(f"/api/v1/{CID}/auto-match-log").json()["rows"]
+            watcher = next(r for r in am_rows if r["customer_name"] == "WatcherTwo")
+            assert watcher["car_sold"] is True
 
             # Other car (not in yard) also works
             phone_other = "+919877730003"
@@ -131,18 +111,18 @@ def test_sold_updates_both_records_atomically_and_closes_requirement(tmp_path: P
                 CID, phone_other, NOW, temp="hot", reason="City", showroom="Cochin",
                 stage="negotiation", assigned_to="se_c",
             ))
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "2222"}).status_code == 303
+            api_login(client, CID, "se_c", "2222")
             resp_other = client.post(
-                f"/d/{CID}/lead/{svc.key(phone_other)}/sell",
-                data={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "other_year": "2021", "other_reg": "KL07AB1234", "sold_price": "750000"},
+                f"/api/v1/{CID}/lead/{svc.key(phone_other)}/sell",
+                json={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "other_year": "2021", "other_reg": "KL07AB1234", "sold_price": "750000"},
             )
-            assert resp_other.status_code == 303
+            assert resp_other.status_code == 200
             assert repo.get_rating(CID, phone_other).stage == "sold"
     finally:
         repo.close()
 
 
-def test_double_sale_race_is_rejected(tmp_path: Path, monkeypatch):
+def test_double_sale_race_is_rejected(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -160,19 +140,17 @@ def test_double_sale_race_is_rejected(tmp_path: Path, monkeypatch):
         repo.save_yard_car(_yard_car("YC-RACE", "Cochin", "Creta"))
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "1111"}).status_code == 303
-            assert client.post(f"/d/{CID}/lead/{svc.key(p1)}/sell", data={"car_id": "YC-RACE", "sold_price": "850000"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se1", "1111")
+            assert client.post(f"/api/v1/{CID}/lead/{svc.key(p1)}/sell", json={"car_id": "YC-RACE", "sold_price": "850000"}).status_code == 200
 
-            assert client.post(f"/d/{CID}/login", data={"username": "se2", "pin": "2222"}).status_code == 303
+            api_login(client, CID, "se2", "2222")
             r2 = client.post(
-                f"/d/{CID}/lead/{svc.key(p2)}/sell",
-                data={"car_id": "YC-RACE", "sold_price": "860000"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{svc.key(p2)}/sell",
+                json={"car_id": "YC-RACE", "sold_price": "860000"},
             )
             assert r2.status_code == 400
-            assert "already sold" in r2.json()["error"].lower()
+            assert "already sold" in r2.json()["detail"].lower()
             assert repo.get_rating(CID, p2).stage == "negotiation"
             assert repo.get_yard_car(CID, "YC-RACE").sold_to_lead_key == svc.key(p1)
     finally:
@@ -203,7 +181,7 @@ def test_sold_car_dropped_from_bot_search_and_auto_match(tmp_path: Path):
         repo.close()
 
 
-def test_undo_restores_car_and_lead(tmp_path: Path, monkeypatch):
+def test_undo_restores_car_and_lead(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -222,11 +200,10 @@ def test_undo_restores_car_and_lead(tmp_path: Path, monkeypatch):
         svc.sell_lead(repo.get_staff(CID, "se1"), key, car_id="YC-UNDO", sold_price=850000)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            resp = client.post(f"/d/{CID}/lead/{key}/undo-sale", data={"reason": "Loan cancelled"})
-            assert resp.status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "sm1", "1111")
+            resp = client.post(f"/api/v1/{CID}/lead/{key}/undo-sale", json={"reason": "Loan cancelled"})
+            assert resp.status_code == 200
 
             yc = repo.get_yard_car(CID, "YC-UNDO")
             r = repo.get_rating(CID, phone)
@@ -240,7 +217,7 @@ def test_undo_restores_car_and_lead(tmp_path: Path, monkeypatch):
         repo.close()
 
 
-def test_executive_cannot_undo_sale(tmp_path: Path, monkeypatch):
+def test_executive_cannot_undo_sale(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -258,10 +235,9 @@ def test_executive_cannot_undo_sale(tmp_path: Path, monkeypatch):
         svc.sell_lead(repo.get_staff(CID, "se1"), key, car_id="YC-LOCK", sold_price=850000)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
-            resp = client.post(f"/d/{CID}/lead/{key}/undo-sale", data={"reason": "Mistake"})
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se1", "2222")
+            resp = client.post(f"/api/v1/{CID}/lead/{key}/undo-sale", json={"reason": "Mistake"})
             assert resp.status_code == 403
             assert repo.get_yard_car(CID, "YC-LOCK").status == "sold"
             assert repo.get_rating(CID, phone).stage == "sold"
@@ -269,7 +245,7 @@ def test_executive_cannot_undo_sale(tmp_path: Path, monkeypatch):
         repo.close()
 
 
-def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Path, monkeypatch):
+def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -287,11 +263,10 @@ def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Pa
         key = svc.key(phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), clock)
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
-            resp = client.post(f"/d/{CID}/lead/{key}/reserve", data={"car_id": "YC-RES"})
-            assert resp.status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se1", "2222")
+            resp = client.post(f"/api/v1/{CID}/lead/{key}/reserve", json={"car_id": "YC-RES"})
+            assert resp.status_code == 200
 
             yc = repo.get_yard_car(CID, "YC-RES")
             assert yc.status == "reserved"
@@ -301,7 +276,7 @@ def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Pa
             # Hidden from auto-match / bot search while reserved, visible to staff in /stock
             adapter = CompositeInventoryAdapter(_EmptyBaseInventory(), repo, CID)
             assert adapter.list_all_cars() == []
-            assert "YC-RES" in client.get(f"/d/{CID}/stock").text or "Creta" in client.get(f"/d/{CID}/stock").text
+            assert "YC-RES" in client.get(f"/api/v1/{CID}/stock").text or "Creta" in client.get(f"/api/v1/{CID}/stock").text
 
             # After 3 days, scheduler expires reservation back to available
             clock.advance(days=3, minutes=1)
@@ -314,7 +289,7 @@ def test_reservation_hides_from_auto_match_and_expires_after_3_days(tmp_path: Pa
         repo.close()
 
 
-def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_path: Path, monkeypatch):
+def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -334,42 +309,40 @@ def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_p
         k1, k2 = svc.key(p1), svc.key(p2)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se1", "2222")
 
             # se1 reserves YC-OVR for p1 (3 days)
-            assert client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"}).status_code == 303
+            assert client.post(f"/api/v1/{CID}/lead/{k1}/reserve", json={"car_id": "YC-OVR"}).status_code == 200
             yc1 = repo.get_yard_car(CID, "YC-OVR")
             assert yc1.reserved_until == NOW + timedelta(days=3)
 
             # se1 extends once (max 6 days total)
-            assert client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"}).status_code == 303
+            assert client.post(f"/api/v1/{CID}/lead/{k1}/reserve", json={"car_id": "YC-OVR"}).status_code == 200
             yc2 = repo.get_yard_car(CID, "YC-OVR")
             assert yc2.reservation_extensions == 1
             assert yc2.reserved_until == NOW + timedelta(days=6)
 
             # 2nd extension is rejected
-            ext2 = client.post(f"/d/{CID}/lead/{k1}/reserve", data={"car_id": "YC-OVR"})
-            assert "extended%20once" in ext2.headers["location"]
+            ext2 = client.post(f"/api/v1/{CID}/lead/{k1}/reserve", json={"car_id": "YC-OVR"})
+            assert ext2.status_code == 400 and "extended once" in ext2.json()["detail"]
 
             # se2 cannot sell or reserve a car reserved for another lead
-            assert client.post(f"/d/{CID}/login", data={"username": "se2", "pin": "3333"}).status_code == 303
+            api_login(client, CID, "se2", "3333")
             r_sell = client.post(
-                f"/d/{CID}/lead/{k2}/sell",
-                data={"car_id": "YC-OVR", "sold_price": "850000"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{k2}/sell",
+                json={"car_id": "YC-OVR", "sold_price": "850000"},
             )
             assert r_sell.status_code == 400
-            assert "reserved for another lead" in r_sell.json()["error"].lower()
+            assert "reserved for another lead" in r_sell.json()["detail"].lower()
 
-            r_res = client.post(f"/d/{CID}/lead/{k2}/reserve", data={"car_id": "YC-OVR"})
-            assert "reserved%20for%20another%20lead" in r_res.headers["location"].lower()
+            r_res = client.post(f"/api/v1/{CID}/lead/{k2}/reserve", json={"car_id": "YC-OVR"})
+            assert r_res.status_code == 400 and "reserved for another lead" in r_res.json()["detail"].lower()
 
             # sales_manager overrides reservation and sells to p2 -> p1 gets activity notification
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            r_sm = client.post(f"/d/{CID}/lead/{k2}/sell", data={"car_id": "YC-OVR", "sold_price": "860000"})
-            assert r_sm.status_code == 303
+            api_login(client, CID, "sm1", "1111")
+            r_sm = client.post(f"/api/v1/{CID}/lead/{k2}/sell", json={"car_id": "YC-OVR", "sold_price": "860000"})
+            assert r_sm.status_code == 200
             assert repo.get_yard_car(CID, "YC-OVR").status == "sold"
             acts_p1 = repo.list_activity(CID, p1, limit=5)
             assert any("Reservation override" in a.text for a in acts_p1)
@@ -377,7 +350,7 @@ def test_reserved_car_sale_and_reserve_override_rules_and_single_extension(tmp_p
         repo.close()
 
 
-def test_other_car_requires_registration_suppresses_sheet_and_undo_restores(tmp_path: Path, monkeypatch):
+def test_other_car_requires_registration_suppresses_sheet_and_undo_restores(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6d-secret")
     get_settings.cache_clear()
 
@@ -421,33 +394,31 @@ def test_other_car_requires_registration_suppresses_sheet_and_undo_restores(tmp_
         assert len(adapter.list_all_cars()) == 1
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6d-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "2222"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "se1", "2222")
 
             # Missing registration for __other__ is rejected
             bad = client.post(
-                f"/d/{CID}/lead/{key}/sell",
-                data={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "sold_price": "760000"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{key}/sell",
+                json={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "sold_price": "760000"},
             )
             assert bad.status_code == 400
 
             # With registration -> succeeds, flashes sheet reminder, suppresses KL07AB1234
             ok = client.post(
-                f"/d/{CID}/lead/{key}/sell",
-                data={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "other_year": "2021", "other_reg": "KL 07 AB 1234", "sold_price": "760000"},
+                f"/api/v1/{CID}/lead/{key}/sell",
+                json={"car_id": "__other__", "other_make": "Honda", "other_model": "City", "other_year": "2021", "other_reg": "KL 07 AB 1234", "sold_price": "760000"},
             )
-            assert ok.status_code == 303
-            assert "Remember+to+remove" in ok.headers["location"] or "Remember%20to%20remove" in ok.headers["location"]
+            assert ok.status_code == 200
+            assert "Remember to remove" in ok.json()["message"]
             assert "KL07AB1234" in repo.list_sold_registrations(CID)
             assert adapter.list_all_cars() == []
             assert adapter.get_car("TC-SHEET1") is None
             assert repo.get_requirement(CID, req.id).status == "fulfilled"
 
             # Undo sale reopens the closed requirement and unsuppresses KL07AB1234
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            assert client.post(f"/d/{CID}/lead/{key}/undo-sale", data={"reason": "Customer cancelled"}).status_code == 303
+            api_login(client, CID, "sm1", "1111")
+            assert client.post(f"/api/v1/{CID}/lead/{key}/undo-sale", json={"reason": "Customer cancelled"}).status_code == 200
             assert repo.get_requirement(CID, req.id).status == "active"
             assert "KL07AB1234" not in repo.list_sold_registrations(CID)
             assert len(adapter.list_all_cars()) == 1

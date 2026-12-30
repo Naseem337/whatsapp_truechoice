@@ -1,4 +1,4 @@
-"""Role-based navigation visibility and HTML 403 Access Denied verification."""
+"""Role-based access to the inbox and reports through the staff API (the website hides what the API refuses)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ class _Secrets(SecretResolver):
         return {"truechoice/dashboard_password": "boss-pass"}.get(name, "dummy")
 
 
-def test_legacy_navigation_and_html_access_denied(tmp_path: Path, monkeypatch) -> None:
+def test_role_access_to_inbox_and_reports(tmp_path: Path, monkeypatch) -> None:
     db_path = tmp_path / "nav_test.sqlite3"
     t0 = datetime(2026, 12, 11, 12, 0, tzinfo=timezone.utc)
     r = SQLiteRepository(db_path, lead_key_secret="nav-test-sec")
@@ -45,46 +45,31 @@ def test_legacy_navigation_and_html_access_denied(tmp_path: Path, monkeypatch) -
 
     try:
         with TestClient(app) as c:
-            def _login(u: str, p: str) -> None:
+            def _login(u: str, p: str) -> dict:
                 c.cookies.clear()
-                resp = c.post("/d/truechoice/login", data={"username": u, "pin": p}, follow_redirects=False)
-                assert resp.status_code in (302, 303)
+                resp = c.post("/api/v1/truechoice/auth/login", json={"username": u, "pin": p})
+                assert resp.status_code == 200
+                return {"Authorization": f"Bearer {resp.json()['token']}"}
 
-            # Admin: Inbox and Reports visible
-            _login("adm", "1111")
-            home_adm = c.get("/d/truechoice/")
-            assert home_adm.status_code == 200
-            assert "/d/truechoice/inbox" in home_adm.text
-            assert "/d/truechoice/reports" in home_adm.text
+            inbox, reports = "/api/v1/truechoice/inbox/conversations", "/api/v1/truechoice/reports"
+            # Admin: inbox and reports
+            h = _login("adm", "1111")
+            assert c.get(inbox, headers=h).status_code == 200
+            assert c.get(reports, headers=h).status_code == 200
 
-            # Marketing Manager: Inbox visible, general Reports hidden
-            _login("mm1", "2222")
-            home_mm = c.get("/d/truechoice/")
-            assert home_mm.status_code == 200
-            assert "/d/truechoice/inbox" in home_mm.text
-            assert "/d/truechoice/reports" not in home_mm.text
+            # Marketing Manager: inbox and reports (DashboardService.can_view_reports: admin + marketing manager)
+            h = _login("mm1", "2222")
+            assert c.get(inbox, headers=h).status_code == 200
+            assert c.get(reports, headers=h).status_code == 200
 
-            # Branch Manager: Inbox hidden, direct /inbox returns HTML 403 Access Denied
-            _login("bm1", "3333")
-            home_bm = c.get("/d/truechoice/")
-            assert home_bm.status_code == 200
-            assert "/d/truechoice/inbox" not in home_bm.text
-            bm_inbox = c.get("/d/truechoice/inbox")
-            assert bm_inbox.status_code == 403
-            assert "text/html" in bm_inbox.headers.get("content-type", "")
-            assert "Access Denied" in bm_inbox.text
+            # Branch Manager: no inbox
+            h = _login("bm1", "3333")
+            assert c.get(inbox, headers=h).status_code == 403
+            assert "inbox" not in c.get("/api/v1/truechoice/auth/me", headers=h).json()["user"]["sections"]
 
-            # Sales Executive: Inbox and Reports hidden, direct /inbox & /reports return HTML 403 Access Denied
-            _login("ex1", "4444")
-            home_ex = c.get("/d/truechoice/")
-            assert home_ex.status_code == 200
-            assert "/d/truechoice/inbox" not in home_ex.text
-            assert "/d/truechoice/reports" not in home_ex.text
-            ex_inbox = c.get("/d/truechoice/inbox")
-            assert ex_inbox.status_code == 403
-            assert "Access Denied" in ex_inbox.text
-            ex_rep = c.get("/d/truechoice/reports")
-            assert ex_rep.status_code == 403
-            assert "Access Denied" in ex_rep.text
+            # Sales Executive: no inbox, no reports
+            h = _login("ex1", "4444")
+            assert c.get(inbox, headers=h).status_code == 403
+            assert c.get(reports, headers=h).status_code == 403
     finally:
         repo.close()

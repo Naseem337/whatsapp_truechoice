@@ -22,6 +22,7 @@ interface TeamUser {
 interface TeamRes {
   rows: { user: TeamUser; called_today: number; last_at: string | null }[];
   branches: string[];
+  removed_roles?: string[];
 }
 
 interface OptionsRes {
@@ -165,7 +166,11 @@ export default function TeamPage() {
                           </div>
                         </td>
                         <td className="p-3">{called_today || "—"}</td>
-                        <td className="p-3">{u.active ? "Active" : "Inactive"}</td>
+                        <td className="p-3">
+                          {u.active ? "Active" : (data?.removed_roles ?? []).includes(u.role) ? (
+                            <span className="px-2 py-0.5 rounded text-xs bg-amber-100 text-amber-800">Deactivated – role removed</span>
+                          ) : "Inactive"}
+                        </td>
                         <td className="p-3 whitespace-nowrap space-x-1.5">
                           <button onClick={() => openAccess(u)} className="px-2 py-1 text-xs border rounded">{open === u.username ? "Close" : "Access"}</button>
                           <button onClick={() => resetPin(u)} className="px-2 py-1 text-xs border rounded">Change PIN</button>

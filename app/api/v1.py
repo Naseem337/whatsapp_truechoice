@@ -30,6 +30,7 @@ from app.api.common import (
 )
 from app.dashboard.service import (
     PIPELINE_COLUMNS,
+    REMOVED_ROLES,
     STAGE_LABELS,
     TABS,
     DashboardError,
@@ -202,27 +203,17 @@ def api_new_lead(request: Request, client_id: str, body: _NewLeadBody):
     _, _, user = _api_current(request, client_id)
     if not user.has_section("new_lead"):
         raise HTTPException(403, "Forbidden")
-    try:
-        phone = normalize_phone(body.phone)
-        budget = int(float(body.budget_lakhs) * 100_000) if body.budget_lakhs.strip() else None
-        year = int(body.min_year) if body.min_year.strip() else None
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    if not user.has_capability("edit"):
+        raise HTTPException(403, "Permission denied.")
+    # Only the admin picks the branch; everyone else's lead is filed under their own showroom.
+    showroom = (body.showroom or None) if user.is_admin else user.showroom
     try:
         message = runtime.leads.create_from_form(
-            phone,
-            name=body.name,
-            models_text=body.models,
-            budget_max=budget,
-            min_year=year,
-            fuel=body.fuel,
-            gearbox=body.gearbox,
-            body_type=body.body_type,
-            notes=body.notes,
-            consent=body.consent,
-            username=user.username,
-            showroom=body.showroom,
+            username=user.username, name=body.name, phone_raw=body.phone, models_text=body.models,
+            budget_lakh=body.budget_lakhs, fuel=body.fuel, gearbox=body.gearbox, body_type=body.body_type,
+            notes=body.notes, consent=body.consent, showroom=showroom,
         )
+        phone = normalize_phone(body.phone)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     service, _, _ = _api_current(request, client_id)
@@ -507,11 +498,11 @@ def api_inbox_reply(request: Request, client_id: str, key: str, body: _ReplyBody
         res = inbox.send_message(user, key, body.text, client_msg_id=body.client_msg_id, number_id=body.number_id)
     except PermissionDeniedError as exc:
         raise HTTPException(403, str(exc)) from exc
-    except WindowClosedError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    except WindowClosedError as exc:  # the code tells the site to offer an approved template instead
+        return JSONResponse({"detail": str(exc), "error": str(exc), "code": "window_closed"}, status_code=409)
     except (ValueError, DashboardError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    return _json_val(res)
+    return _json_val({"message": res})
 
 
 # --- Phase 4: Admin WhatsApp Account Management, Handovers & Unresolved Messages ---
@@ -886,6 +877,7 @@ def api_team(request: Request, client_id: str):
         "rows": rows,
         "branches": service.filters(user),
         "roles": [{"key": r.key, "label": r.label} for r in _client(request, client_id).config.organization.roles],
+        "removed_roles": sorted(REMOVED_ROLES),
     })
 
 
