@@ -270,5 +270,10 @@ class InventoryAdapter(ABC):
         'do not offer it'. Adapters with a single-car endpoint should override this."""
         return next((c for c in self.list_all_cars() if c.id == car_id), None)
 
+    def get_car_photos(self, car_id: str) -> list[str]:
+        """Every photo URL of the car (main photo first when known), fetched only when a customer asks for more
+        photos. Nothing beyond that is guaranteed; empty when the car is unknown or the source has no gallery."""
+        return []
+
     def refresh(self) -> None:
         """Fetch a new copy of the stock now (the background job calls it). Nothing to do for local stock."""

@@ -24,8 +24,8 @@ from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_fro
 from app.leads.parse import rule_based
 from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
-from app.agent.tools import (MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest, ToolContext, run_tool,
-                             search_cars, send_car_photo)
+from app.agent.tools import (MAX_GALLERY_PHOTOS, MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest,
+                             ToolContext, run_tool, search_cars, send_car_photo)
 from app.inventory.aliases import ModelAliases
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
@@ -494,6 +494,7 @@ class AgentReply:
     voice_extra: bool = False  # spoken_text is a personal add-on AFTER the full text reply (text customers)
     usage: dict[str, int] = field(default_factory=dict)  # AI calls and tokens spent on this turn
     photos: list[str] = field(default_factory=list)  # car ids: send their main photo after the reply
+    gallery: tuple[str, list[str]] | None = None  # (car id, photo urls): "more photos" of one car, after `photos`
     message_id: str | None = None  # stored Message.id so the router can attach wamid / delivery status
 
     @property
@@ -605,11 +606,13 @@ class Agent:
         customer = self.repo.get_or_create_customer(cid, phone, now)
         number_id = str((inbound_meta or {}).get("number_id") or "")
         history_limit = self.config.business_rules.bot.history_messages
+        fetch = history_limit + MAX_GALLERY_PHOTOS  # room for a "more photos" gallery, left out just below
         raw_history = (
-            self.repo.list_messages(cid, phone, limit=history_limit, number_id=number_id)
+            self.repo.list_messages(cid, phone, limit=fetch, number_id=number_id)
             if number_id
-            else self.repo.list_messages(cid, phone, limit=history_limit)
+            else self.repo.list_messages(cid, phone, limit=fetch)
         )
+        raw_history = [m for m in raw_history if not m.meta.get("extra_photo")][-history_limit:]
         if number_id and hasattr(self.repo, "list_whatsapp_assignment_periods") and hasattr(self.repo, "has_v2_schema") and self.repo.has_v2_schema():
             periods = self.repo.list_whatsapp_assignment_periods(cid, number_id)
             active_periods = [p for p in periods if p.get("ended_at") is None]
@@ -749,10 +752,12 @@ class Agent:
         reply.text = without_self_blame(reply.text)
         if invited and mentions_sulaimani(reply.text):
             reply.text = without_sulaimani(reply.text) or reply.text
-        reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos])
+        reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos,
+                                                  *([ctx.gallery[0]] if ctx.gallery else [])])
         reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
         if reply.guardrail in ("ok", "rewritten"):
-            repeats = [c for c in map(ctx.inventory.get_car, [i for i in ctx.photos if i in ctx.recent_cars]) if c]
+            pictured = [*ctx.photos, *([ctx.gallery[0]] if ctx.gallery else [])]
+            repeats = [c for c in map(ctx.inventory.get_car, [i for i in pictured if i in ctx.recent_cars]) if c]
             if repeats:  # their photo caption carries the summary: don't repeat the details we just sent
                 reply.text = (without_repeated_photo_cars(reply.text, repeats)
                               or prompts.PHOTO_ONLY_REPLY.get(language, prompts.PHOTO_ONLY_REPLY["en"]))
@@ -777,6 +782,8 @@ class Agent:
             update_rating(self.repo, cid, phone, now, text, reply.tools_used,
                           reply.handoff.reason if reply.handoff else None, ctx.showroom)
         reply.photos = list(ctx.photos) if reply.guardrail in ("ok", "rewritten") else []
+        reply.gallery = ((ctx.gallery[0], list(ctx.gallery[1]))
+                         if ctx.gallery and reply.guardrail in ("ok", "rewritten") else None)
         if want_voice and not reply.has_car_details:  # car details go as text only, so no voice is made for them
             spoken = self._spoken(reply, facts, meter)
             reply.spoken_text = spoken
@@ -800,7 +807,8 @@ class Agent:
             out_meta["handoff_summary"] = reply.handoff.summary
         shown = (cars_in_text(reply.text, ctx.shown_cars.values())
                  if reply.guardrail in ("ok", "rewritten", "data_only") else [])
-        shown += [ctx.shown_cars[i] for i in reply.photos if i in ctx.shown_cars and ctx.shown_cars[i] not in shown]
+        shown += [ctx.shown_cars[i] for i in [*reply.photos, *([reply.gallery[0]] if reply.gallery else [])]
+                  if i in ctx.shown_cars and ctx.shown_cars[i] not in shown]
         if shown:  # which cars this reply showed, by id: the next turn's model gets them back (car_ids_note)
             out_meta["cars"] = {c.id: f"{c.title}, {format_lakh(c.price)}" for c in shown[:SEARCH_LIMIT]}
         if number_id:
@@ -955,7 +963,7 @@ class Agent:
     def _promised_photos(self, ctx: ToolContext, text: str, tools_used: list[str]) -> str | None:
         """The reply says photos are coming but the model queued none (weaker models just say it): queue the
         photos of the cars it means, here in code. Returns the problem for a rewrite when nothing can be sent."""
-        if ctx.photos or not promises_photos(text):
+        if ctx.photos or ctx.gallery or not promises_photos(text):
             return None
         try:
             recent = [c for c in map(ctx.inventory.get_car, ctx.recent_cars) if c is not None]
@@ -985,7 +993,7 @@ class Agent:
     @staticmethod
     def _honest(ctx: ToolContext, text: str, language: str) -> str:
         """Never send 'the photos are on their way' when no photo goes out with this reply."""
-        if ctx.photos or not promises_photos(text):
+        if ctx.photos or ctx.gallery or not promises_photos(text):
             return text
         return without_photo_promises(text) or prompts.PHOTO_QUESTION.get(language, prompts.PHOTO_QUESTION["en"])
 

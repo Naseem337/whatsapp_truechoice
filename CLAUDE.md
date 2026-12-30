@@ -275,7 +275,9 @@ local `.env` override can't change test results.
   - **Car photos (user, 2026-10-20: only the first photo, to control cost):** the agent tool `send_car_photo`
     only picks car ids (max 3 per turn). `app/conversation/photos.py` sends them after the reply: download
     the WebP → ffmpeg JPEG ≤1280 px (~140 KB) → upload → `send_image` with a caption. The media id is
-    cached 25 days. More photos or video → team handoff. Live-checked: 311 KB WebP → 136 KB JPEG →
+    cached 25 days. **More photos (user, 2026-12-30):** `send_car_photo(all_photos=true)` sends every photo of
+    one car, fetched on demand by `get_car_photos` (one `/api/car?search=<model>` call, cached 6 h, no polling).
+    Video → sales team number. Live-checked: 311 KB WebP → 136 KB JPEG →
     WhatsApp upload OK. The user confirmed: offer cars from all 4 showrooms.
   - The app also has POST /api/car/test-drive and /api/enquiry; pushing bookings there is an idea. Their
     format is unknown, so ask the app developer first.

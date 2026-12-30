@@ -43,6 +43,7 @@ class ToolContext:
     handoff: HandoffRequest | None = None
     saved: list[str] = field(default_factory=list)  # e.g. ["enquiry:<id>"], for logs/tests
     photos: list[str] = field(default_factory=list)  # car ids whose main photo the router sends
+    gallery: tuple[str, list[str]] | None = None  # (car id, photo urls): "more photos" of one car, sent after
     showroom: str | None = None  # showroom of the car shown this turn: decides which salesman gets the lead
     enforce_language: bool = True  # check the reply is in `language` (off for a new customer's "Hi")
     number_id: str = ""
@@ -122,8 +123,11 @@ TOOL_SPECS: list[ToolSpec] = [
     ToolSpec(
         "send_car_photo",
         "Send the main photo of up to 3 cars (by id) right after your reply.",
-        {"type": "object", "properties": {"car_ids": {"type": "array", "items": _STR}},
-         "required": ["car_ids"]},
+        {"type": "object", "properties": {
+            "car_ids": {"type": "array", "items": _STR},
+            "all_photos": {"type": "boolean",
+                           "description": "true when the customer asks for more/all photos of ONE car"},
+        }, "required": ["car_ids"]},
     ),
     ToolSpec(
         "handoff_to_human",
@@ -337,15 +341,56 @@ def save_requirement(ctx: ToolContext, args: dict[str, Any], *, confirmed: bool 
 
 
 MAX_PHOTOS_PER_TURN = 3  # cost control: one main photo per car, at most 3 cars per message
+MAX_GALLERY_PHOTOS = 30  # safety cap for "send all photos" of one car (user, 2026-12-30)
+_VIDEO_NOTE = "For a video or video call, offer to share the sales team number (handoff_to_human if they say yes)."
 
 
-def _photos_already_sent(ctx: ToolContext) -> set[str]:
-    """Car ids whose photo the bot already sent to this customer (recent chat history)."""
-    sent: set[str] = set()
+def _sent_photos(ctx: ToolContext) -> tuple[set[str], set[str]]:
+    """(car ids, photo urls) the bot already sent to this customer, from one read of the recent chat."""
+    cars: set[str] = set()
+    urls: set[str] = set()
     for msg in ctx.repo.list_messages(ctx.config.client_id, ctx.phone, limit=200):
-        if msg.direction == "out" and msg.meta.get("photo"):
-            sent.add(str(msg.meta["photo"]).upper())
-    return sent
+        if msg.direction != "out":
+            continue
+        if msg.meta.get("photo"):
+            cars.add(str(msg.meta["photo"]).upper())
+        if msg.meta.get("photo_url"):
+            urls.add(str(msg.meta["photo_url"]))
+    return cars, urls
+
+
+def _send_all_photos(ctx: ToolContext, ids: list[Any]) -> ToolResult:
+    """More photos of ONE car (user, 2026-12-30): every photo of it this chat hasn't had yet, after the reply.
+    The inventory is asked for the photo list only here, once per turn per car (it costs a request)."""
+    if len(ids) != 1:
+        raise ToolArgError("all_photos=true takes exactly one car id; ask which car they mean")
+    car_id = str(ids[0]).strip().upper()
+    car = ctx.inventory.get_car(car_id)
+    if car is None:
+        raise ToolArgError(f"no car with id {car_id}")
+    if car.status != "available":
+        return ToolResult(_dump({"not_available_now": [car_id],
+                                 "say": "tell the customer that car is no longer available; do not send its photos"}))
+    ctx.shown_cars.setdefault(car.id, car)
+    if ctx.gallery is not None and ctx.gallery[0] == car.id:  # asked twice this turn: no second request
+        urls = list(ctx.gallery[1])
+    else:
+        _, sent_urls = _sent_photos(ctx)
+        all_urls = list(dict.fromkeys(ctx.inventory.get_car_photos(car.id) or ([car.image_url] if car.image_url else [])))
+        urls = [u for u in all_urls if u not in sent_urls][:MAX_GALLERY_PHOTOS]
+        if not urls:
+            say = ("say all photos of this car were already sent above" if len(all_urls) > 1
+                   else "say only the main photo of this car is available" if all_urls
+                   else "say we have no photos of this car here")
+            return ToolResult(_dump({"will_send_photos": 0, "say": f"{say}; {_VIDEO_NOTE}"}))
+        ctx.gallery = (car.id, urls)
+        if car.id in ctx.photos:  # the gallery already has its main photo
+            ctx.photos.remove(car.id)
+    return ToolResult(_dump({
+        "will_send_photos": len(urls),
+        "note": "These photos are sent after your reply: say they are coming in a few words, don't describe "
+                f"them or repeat the car's details. {_VIDEO_NOTE}",
+    }))
 
 
 def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
@@ -353,8 +398,10 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     ids = [ids] if isinstance(ids, str) else ids
     if not isinstance(ids, list) or not ids:
         raise ToolArgError("give car_ids, e.g. ['TC-A72F0B']")
+    if args.get("all_photos") is True or str(args.get("all_photos")).lower() == "true":
+        return _send_all_photos(ctx, ids)
     queued, missing, already, unavailable = [], [], [], []
-    sent_before = _photos_already_sent(ctx)
+    sent_before, sent_urls = _sent_photos(ctx)
     for raw in ids:
         car_id = str(raw).strip().upper()
         car = ctx.inventory.get_car(car_id)
@@ -362,8 +409,10 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
             missing.append(car_id)
         elif car.status != "available":  # get_car also returns booked/sold cars: never send their photos
             unavailable.append(car_id)
-        elif car_id in sent_before:
+        elif car_id in sent_before or car.image_url in sent_urls:
             already.append(car_id)  # this chat already has its photo: never send it twice
+        elif ctx.gallery and ctx.gallery[0] == car_id:
+            queued.append(car_id)  # its whole gallery already goes out this turn
         elif car_id not in ctx.photos and len(ctx.photos) < MAX_PHOTOS_PER_TURN:
             ctx.photos.append(car_id)
             queued.append(car_id)
@@ -376,8 +425,8 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         **({"not_available_now": unavailable,
             "say": "tell the customer that car is no longer available; do not send its photo"} if unavailable else {}),
         "note": "One main photo per car is sent after your reply; don't describe it or repeat its details. "
-                "Only this one photo exists here: if they want more photos or a video, say so in one short line "
-                "and offer to share the sales team number (handoff_to_human if they say yes).",
+                "If they then want more photos of one car, call again with that car and all_photos=true. "
+                + _VIDEO_NOTE,
     }))
 
 
