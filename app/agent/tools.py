@@ -137,6 +137,12 @@ TOOL_SPECS: list[ToolSpec] = [
             "summary": {**_STR, "description": "one line: what they want"},
         }, "required": ["reason", "summary"]},
     ),
+    ToolSpec(
+        "save_customer_name",
+        "Save the name the customer told you, for the sales team.",
+        {"type": "object", "properties": {"name": {**_STR, "description": "as they wrote it"}},
+         "required": ["name"]},
+    ),
 ]
 
 
@@ -441,6 +447,19 @@ def handoff_to_human(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     }))
 
 
+def save_customer_name(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
+    """The name the customer gave (asked when the sales team number is shared, user 2026-12-30), shown to staff on
+    the dashboard. Never written in a reply to the customer (`without_names`)."""
+    name = " ".join((_text(args, "name") or "").split()).strip(" .,!")
+    if not (1 <= len(name) <= 60) or not any(ch.isalpha() for ch in name) or any(ch.isdigit() for ch in name):
+        raise ToolArgError("give the customer's name as they wrote it, e.g. 'Rasheed'")
+    customer = ctx.repo.get_or_create_customer(ctx.config.client_id, ctx.phone, ctx.now)
+    customer.name = name
+    ctx.repo.save_customer(customer)
+    ctx.saved.append("name")
+    return ToolResult(_dump({"status": "saved", "say": "thank them in a few words; never write their name"}))
+
+
 _TOOLS = {
     "search_cars": search_cars,
     "get_car_details": get_car_details,
@@ -449,6 +468,7 @@ _TOOLS = {
     "save_requirement": save_requirement,
     "send_car_photo": send_car_photo,
     "handoff_to_human": handoff_to_human,
+    "save_customer_name": save_customer_name,
 }
 
 

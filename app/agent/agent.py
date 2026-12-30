@@ -748,6 +748,9 @@ class Agent:
             reply.tools_used.append("search_cars")  # it shows car details: they go out as text, as usual
         reply.text = filled
         # User rules: never the customer's name; always sir/madam (user, 2026-10-27).
+        if "name" in ctx.saved:  # save_customer_name ran this turn: never write that new name either
+            fresh = self.repo.get_customer(cid, phone)
+            customer.name = fresh.name if fresh else customer.name
         reply.text = without_names(reply.text, [customer.name, profile_name])
         reply.text = without_self_blame(reply.text)
         if invited and mentions_sulaimani(reply.text):
