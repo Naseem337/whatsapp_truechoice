@@ -279,6 +279,7 @@ export default function Shell({ title, actions, children }: ShellProps) {
         { href: "/new-lead", label: "New lead", show: hasSection(u, "new_lead") },
         { href: "/whatsapp-accounts", label: "WhatsApp Accounts", show: u.is_admin },
         { href: "/team", label: "Team", show: u.is_admin && hasSection(u, "team") },
+        { href: "/settings", label: "Settings", show: u.is_admin },
       ];
 
   return (

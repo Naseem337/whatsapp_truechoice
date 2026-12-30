@@ -17,6 +17,7 @@ from datetime import timedelta
 from typing import Any
 
 from app.agent import prompts
+from app.core import sales_numbers
 from app.agent.confirmation import resolve_pending
 from app.agent.prefetch import MAX_MODELS, stock_note
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from, rounding_gap
@@ -649,6 +650,7 @@ class Agent:
         # enforced once this message or an earlier one does.
         ctx.enforce_language = not is_language_neutral(text) or any(m.direction == "in" for m in history)
         notes = [n for n in [resolve_pending(ctx, text)] if n]
+        notes.append(sales_numbers.prompt_note(self.repo, cid))
         if opening_greeting:
             notes.append(f"The customer just said hello to start a chat. Reply in English: say hi back, welcome them "
                          f"to {self.config.display_name}, and ask what car they are looking for, in one short message.")
