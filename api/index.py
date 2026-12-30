@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 # Must be set before the app is imported. setdefault: values from the Vercel dashboard win.
 os.environ.setdefault("SQLITE_PATH", "/tmp/demo.sqlite3")
 os.environ.setdefault("ALERTS_EVERY_MINUTES", "0")
-os.environ.setdefault("APP_ENV", "aws")  # only a label; the setting has no Vercel value
+os.environ.setdefault("APP_ENV", "demo")  # the Vercel showcase: demo data only, never real customers
 os.environ.setdefault("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", "demo")
 os.environ.setdefault("TRUECHOICE_WHATSAPP_TOKEN", "demo")  # never works: there is no real WhatsApp here
 os.environ.setdefault("TRUECHOICE_WHATSAPP_APP_SECRET", "demo")

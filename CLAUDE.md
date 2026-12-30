@@ -6,6 +6,25 @@ everything above it. Build order is PLAN.md §6.
 
 **Voice, language and reply-style rules the user gave are all in [docs/VOICE_AND_REPLY_RULES.md](docs/VOICE_AND_REPLY_RULES.md). Read it first.**
 
+## Current state (2026-12-30): read this first, it overrides older notes below
+
+- **The user now works on macOS** (zsh, VS Code). Use `.venv/bin/python`, not the Windows paths further down.
+  Node 26 is in `~/.local/opt/node/bin` (not on PATH); gh and the Railway CLI are in `~/.local/bin`.
+- **Git:** push feature branches and open a PR; never push to `main`.
+- **Tests:** never run the whole suite without asking the user. Run the test files a change touches:
+  `.venv/bin/python -m pytest -q tests/unit/test_x.py`. The shared `api_login` fixture (tests/conftest.py)
+  signs a TestClient in to the staff API.
+- **Staff website = `web/` only** (Next.js 16, static export to `web/out`, served by FastAPI at `/`).
+  The old Jinja dashboard (`app/dashboard/routes.py`, templates, `/d/<client>/`) was deleted; `/d/...` now
+  redirects to `/`. `app/dashboard/service.py` and `inbox.py` remain: they hold the rules the API uses.
+  Every screen talks to `/api/v1/<client>/...` (`app/api/v1.py`, `app/api/staff.py`) with a Bearer token.
+  The login cookie works for GET only; any change needs the Bearer header (that is the CSRF protection).
+- **Hosting: Railway** (project kind-enthusiasm, services `whatsapp-truechoice` + `Postgres`). The bot's volume
+  is mounted at `/data` and the Dockerfile sets `DATA_DIR=/data`. Postgres 17 runs on Railway; the switch from
+  SQLite is `python -m app.storage.migration` (snapshot, upgrade-snapshot, validate, prepare-target, migrate,
+  reconcile), then `DATABASE_BACKEND=postgresql` + `DATABASE_URL`.
+- The Status table and the hosting notes below are history (Render, AWS and the old dashboard).
+
 ## How the user wants to work
 
 - Build **one PLAN.md step at a time**. Commit each step as `Step N: ...`. End every step with
@@ -18,7 +37,7 @@ everything above it. Build order is PLAN.md §6.
 - **Never hardcode a Claude model name.** It comes from `ANTHROPIC_MODEL` in `.env`.
 - Never print or commit secrets. `.env` is gitignored. When checking it, report only whether a value
   is filled in and its length.
-- Run tests with `.venv\Scripts\python.exe -m pytest -q`. Code must stay 3.12-compatible, because
+- (Windows era) Tests ran with `.venv\Scripts\python.exe -m pytest -q`; see the current state above. Code must stay 3.12-compatible, because
   Lambda runs 3.12 and the local machine has 3.13.
 
 ## Status (last updated 2026-10-16)

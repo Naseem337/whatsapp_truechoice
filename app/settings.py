@@ -27,7 +27,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
 
-    app_env: Literal["local", "test", "production", "aws", "railway"] = "local"
+    app_env: Literal["local", "test", "production", "aws", "railway", "demo"] = "local"
     env: str = ""
     log_level: str = "INFO"
     clients_dir: Path = PROJECT_ROOT / "clients"
