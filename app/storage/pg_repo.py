@@ -599,31 +599,48 @@ class PostgresRepository(SQLiteRepository):
     # ── Inventory & Canonical Sale Claims ─────────────────────────────────
 
     def save_yard_car(self, car: YardCar) -> None:
+        """Full upsert, like SQLiteRepository.save_yard_car (sale, reservation and plate fields included),
+        plus the stable branch_id that Postgres queries use."""
         br_id = _stable_id("br", car.client_id, car.branch.lower()) if car.branch else ""
         with self._pool.transaction() as conn:
             conn.execute(
                 """INSERT INTO yard_cars (
                     client_id, car_id, branch, branch_id, make, model, variant, year, fuel,
-                    transmission, km_driven, color, owners, body_type, price, status, added_by, added_at, updated_at
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                    transmission, km_driven, color, owners, body_type, price, status, added_by, added_at, updated_at,
+                    sold_to_lead_key, sold_price, sold_at, sold_by,
+                    reserved_for_lead_key, reserved_at, reserved_until, reserved_by,
+                    reservation_extensions, reg_no
+                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                          %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
                 ON CONFLICT (client_id, car_id) DO UPDATE SET
-                    branch=EXCLUDED.branch, branch_id=EXCLUDED.branch_id, price=EXCLUDED.price,
-                    status=EXCLUDED.status, updated_at=EXCLUDED.updated_at""",
+                    branch=EXCLUDED.branch, branch_id=EXCLUDED.branch_id, make=EXCLUDED.make, model=EXCLUDED.model,
+                    variant=EXCLUDED.variant, year=EXCLUDED.year, fuel=EXCLUDED.fuel,
+                    transmission=EXCLUDED.transmission, km_driven=EXCLUDED.km_driven, color=EXCLUDED.color,
+                    owners=EXCLUDED.owners, body_type=EXCLUDED.body_type, price=EXCLUDED.price,
+                    status=EXCLUDED.status, updated_at=EXCLUDED.updated_at,
+                    sold_to_lead_key=EXCLUDED.sold_to_lead_key, sold_price=EXCLUDED.sold_price,
+                    sold_at=EXCLUDED.sold_at, sold_by=EXCLUDED.sold_by,
+                    reserved_for_lead_key=EXCLUDED.reserved_for_lead_key, reserved_at=EXCLUDED.reserved_at,
+                    reserved_until=EXCLUDED.reserved_until, reserved_by=EXCLUDED.reserved_by,
+                    reservation_extensions=EXCLUDED.reservation_extensions, reg_no=EXCLUDED.reg_no""",
                 (
                     car.client_id, car.car_id, car.branch, br_id, car.make, car.model, car.variant,
                     car.year, car.fuel, car.transmission, car.km_driven, car.color, car.owners,
                     car.body_type, car.price, car.status, car.added_by,
                     _iso(car.added_at), _iso(car.updated_at or car.added_at),
+                    car.sold_to_lead_key, car.sold_price, _iso(car.sold_at), car.sold_by,
+                    car.reserved_for_lead_key, _iso(car.reserved_at), _iso(car.reserved_until), car.reserved_by,
+                    car.reservation_extensions, car.reg_no,
                 ),
             )
 
-    def get_yard_car(self, client_id: str, car_id: str) -> dict[str, Any] | None:
+    def get_yard_car(self, client_id: str, car_id: str) -> YardCar | None:
         with self._pool.connection() as conn:
             row = conn.execute(
                 "SELECT * FROM yard_cars WHERE client_id=%s AND car_id=%s",
                 (client_id, car_id),
             ).fetchone()
-            return dict(row) if row else None
+            return self._yard_car(row) if row else None
 
     def submit_canonical_sale(
         self,

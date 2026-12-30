@@ -24,7 +24,7 @@ from app.storage.pg_backup import (
     restore_encrypted_pg_backup,
     verify_encrypted_pg_backup,
 )
-from app.storage.pg_migrations import run_pg_v2_migrations
+from app.storage.pg_migrations import run_pg_v2_migrations, PG_LATEST_SCHEMA_VERSION
 from app.storage.pg_pool import UnsafeTargetError, assert_safe_test_target
 from app.storage.pg_repo import PostgresRepository
 from app.tools import pg_backup as pg_backup_cli
@@ -146,7 +146,7 @@ def test_pg_encrypted_backup_verify_tamper_retention_and_isolated_restore(tmp_pa
             # Restore into isolated destination DB & verify contents
             res = restore_encrypted_pg_backup(enc_path, dst_dsn, encryption_key=enc_key)
             assert res["ok"] is True
-            assert res["schema_version"] == 2
+            assert res["schema_version"] == PG_LATEST_SCHEMA_VERSION
         finally:
             src_repo.close()
 
@@ -154,7 +154,7 @@ def test_pg_encrypted_backup_verify_tamper_retention_and_isolated_restore(tmp_pa
         try:
             assert dst_repo.get_customer("truechoice", "+919847055555").name == "Backup Secret Customer"
             assert len(dst_repo.list_messages("truechoice", "+919847055555")) == 1
-            assert dst_repo.get_yard_car("truechoice", "YD-BAK-1")["model"] == "Swift"
+            assert dst_repo.get_yard_car("truechoice", "YD-BAK-1").model == "Swift"
 
             # Observability & Admin /admin/system-health authorization
             monkeypatch.setenv("DATA_DIR", str(tmp_path))
@@ -177,7 +177,7 @@ def test_pg_encrypted_backup_verify_tamper_retention_and_isolated_restore(tmp_pa
                 assert "X-Request-ID" in hm.headers
                 hm_json = hm.json()
                 assert hm_json["backend"] == "postgresql"
-                assert hm_json["schema_version"] == 2
+                assert hm_json["schema_version"] == PG_LATEST_SCHEMA_VERSION
                 assert hm_json["last_backup"]["encrypted"] is True
                 assert hm_json["last_backup"]["encryption_format"] == "AES-256-GCM-CHUNKED-V2"
                 # Never expose DSN/password

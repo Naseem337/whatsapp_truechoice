@@ -20,7 +20,7 @@ everything above it. Build order is PLAN.md §6.
   Every screen talks to `/api/v1/<client>/...` (`app/api/v1.py`, `app/api/staff.py`) with a Bearer token.
   The login cookie works for GET only; any change needs the Bearer header (that is the CSRF protection).
 - **Hosting: Railway** (project kind-enthusiasm, services `whatsapp-truechoice` + `Postgres`). The bot's volume
-  is mounted at `/data` and the Dockerfile sets `DATA_DIR=/data`. Postgres 17 runs on Railway; the switch from
+  is mounted at `/data` and the Dockerfile sets `DATA_DIR=/data`. Postgres 18 runs on Railway; the switch from
   SQLite is `python -m app.storage.migration` (snapshot, upgrade-snapshot, validate, prepare-target, migrate,
   reconcile), then `DATABASE_BACKEND=postgresql` + `DATABASE_URL`.
 - The Status table and the hosting notes below are history (Render, AWS and the old dashboard).

@@ -240,6 +240,18 @@ def test_phase2_migration_full_scenarios_and_idempotency(tmp_path: Path) -> None
         assert by_text["Conflicting meta"]["number_attribution_status"] in ("conflicting", "unresolved")
         assert by_text["Old retired number"]["number_attribution_status"] in ("retired_number", "unresolved")
 
+        # Unresolved conversations get a 'retired' placeholder account, so no conversation is orphaned
+        # (Postgres enforces the foreign key) and the placeholder can never be used to send.
+        placeholder = conn.execute(
+            "SELECT status FROM whatsapp_accounts WHERE client_id='truechoice' AND number_id=?",
+            (UNRESOLVED_NUMBER_ID,),
+        ).fetchone()
+        assert placeholder is not None and placeholder["status"] == "retired"
+        assert conn.execute(
+            """SELECT COUNT(*) FROM whatsapp_conversations c LEFT JOIN whatsapp_accounts a
+               ON a.client_id=c.client_id AND a.number_id=c.number_id WHERE a.number_id IS NULL"""
+        ).fetchone()[0] == 0
+
         # Verify two independent conversations for the same customer on two numbers (scenario 2)
         convs = conn.execute(
             "SELECT number_id, conversation_id FROM whatsapp_conversations WHERE client_id='truechoice' AND phone='919800000001'"

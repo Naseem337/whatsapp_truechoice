@@ -41,7 +41,7 @@ from app.storage.pg_backup import (
 )
 from app.storage.migrations_v13 import run_v13_migrations
 from app.storage.models import Customer, Message
-from app.storage.pg_migrations import run_pg_v2_migrations
+from app.storage.pg_migrations import run_pg_v2_migrations, PG_LATEST_SCHEMA_VERSION
 from app.storage.pg_pool import UnsafeTargetError
 from app.storage.pg_repo import PostgresRepository
 from app.storage.sqlite_repo import SQLiteRepository
@@ -364,7 +364,7 @@ def test_pg_backup_role_independent_cli_consistency_and_recovery(tmp_path: Path)
         )
         res_ms = round((time.perf_counter() - t_res_start) * 1000, 2)
         assert res["ok"] is True
-        assert res["schema_version"] == 2
+        assert res["schema_version"] == PG_LATEST_SCHEMA_VERSION
 
         dst_repo = PostgresRepository(dst_dsn, lead_key_secret="s126-c-lead-sec", min_size=1, max_size=3)
         try:

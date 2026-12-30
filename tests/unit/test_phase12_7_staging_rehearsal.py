@@ -280,7 +280,7 @@ def test_staging_migration_cutover_ai_to_sale_concurrency_and_dr(tmp_path: Path,
         try:
             assert dr_repo.get_customer("truechoice", "+919847077777").name == "Ameen K"
             assert dr_repo.get_customer("tenant_two", "+919847099999").name == "Tenant Two Cust"
-            assert dr_repo.get_yard_car("truechoice", "YD-S127-1")["status"] == "sold"
+            assert dr_repo.get_yard_car("truechoice", "YD-S127-1").status == "sold"
             dr_repo.save_customer(Customer("truechoice", "+919847088888", t0, name="DR Post-Restore Write"))
             assert dr_repo.get_customer("truechoice", "+919847088888").name == "DR Post-Restore Write"
         finally:

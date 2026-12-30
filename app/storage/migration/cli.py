@@ -80,7 +80,7 @@ def main(argv: list[str] | None = None) -> int:
             return 0 if res["ok"] else 2
         elif args.cmd == "prepare-target":
             assert_safe_test_target(args.target, allow_destructive=False)
-            applied = run_pg_migrations(args.target)
+            applied = run_pg_migrations(args.target)  # v1 baseline + v3 (columns SQLite gained later)
             prepare_pg_target(args.target)
             print(json.dumps({"ok": True, "target": redact_dsn(args.target), "schema_applied": applied}, indent=2))
         elif args.cmd == "dry-run":
