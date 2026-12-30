@@ -76,6 +76,8 @@ async def receive(client_id: str, request: Request, background: BackgroundTasks)
         raise HTTPException(400, "invalid JSON") from exc
 
     events = parse_webhook_events(payload, client.config.whatsapp.number_ids())
+    if not (events.messages or events.echoes or events.statuses or events.history or events.contacts):
+        log.info("Webhook POST for %s had nothing for us: %s", client_id, _payload_shape(payload))
 
     # Record human mobile-app activity immediately so any concurrent AI turn sees it at once
     for echo in events.echoes:
@@ -173,6 +175,28 @@ async def receive(client_id: str, request: Request, background: BackgroundTasks)
     if events.contacts:
         background.add_task(_handle_contacts, client, events.contacts)
     return {"received": len(events.messages)}
+
+
+def _payload_shape(payload: Any) -> list[dict[str, Any]]:
+    """What an ignored webhook contained, without content or phone numbers: field, the last 4 digits of
+    the number id, the keys under value, and per message its type and whether `from` / `from_user_id` are set."""
+    shape: list[dict[str, Any]] = []
+    entries = payload.get("entry") if isinstance(payload, dict) else None
+    for entry in entries or []:
+        for change in (entry or {}).get("changes") or []:
+            value = change.get("value") or {}
+            number_id = str((value.get("metadata") or {}).get("phone_number_id") or "")
+            shape.append({
+                "field": change.get("field"),
+                "number_id_end": number_id[-4:],
+                "keys": sorted(value.keys()),
+                "messages": [
+                    {"type": m.get("type"), "has_from": bool(m.get("from")),
+                     "has_from_user_id": bool(m.get("from_user_id"))}
+                    for m in value.get("messages") or []
+                ],
+            })
+    return shape
 
 
 def _lease_owner() -> str:

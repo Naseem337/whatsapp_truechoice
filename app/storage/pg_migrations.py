@@ -1061,12 +1061,14 @@ def require_pg_schema_version(dsn: str, expected_version: int = PG_MIGRATION_V1_
 
 
 def run_pg_migrations(dsn: str, *, inject_failure_at_stmt: int | None = None) -> bool:
-    """Bring the schema up to date: v1 baseline, then v3 (columns SQLite gained later). Each version is
-    transactional with advisory lock, checksum check and rollback. True when anything was applied now.
-    (v2, the optional durable webhook queue, stays opt-in through run_pg_v2_migrations.)"""
+    """Bring the schema up to date: v1 baseline, v2 (durable webhook queue), v3 (columns SQLite gained
+    later). Each version is transactional with advisory lock, checksum check and rollback. True when
+    anything was applied now. v2 is required: on Postgres the webhook always writes to
+    inbound_webhook_events, and without the table every inbound message got a 503."""
     applied_v1 = _run_pg_v1_migration(dsn, inject_failure_at_stmt=inject_failure_at_stmt)
+    applied_v2 = _run_pg_v2_migration(dsn)
     applied_v3 = _run_pg_v3_migration(dsn)
-    return applied_v1 or applied_v3
+    return applied_v1 or applied_v2 or applied_v3
 
 
 def _run_pg_v1_migration(dsn: str, *, inject_failure_at_stmt: int | None = None) -> bool:
@@ -1141,8 +1143,12 @@ def pg_v2_checksum() -> str:
 
 
 def run_pg_v2_migrations(dsn: str) -> bool:
-    """Apply Stage 12.5 PostgreSQL v2 migration (durable webhook queue & performance indexes)."""
-    run_pg_migrations(dsn)
+    """Apply every migration (v2 is part of run_pg_migrations now). True when anything was applied now."""
+    return run_pg_migrations(dsn)
+
+
+def _run_pg_v2_migration(dsn: str) -> bool:
+    """v2 alone (v1 must exist): durable webhook queue and indexes, one transaction."""
     checksum = pg_v2_checksum()
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (PG_MIGRATION_ADVISORY_LOCK_KEY,))
