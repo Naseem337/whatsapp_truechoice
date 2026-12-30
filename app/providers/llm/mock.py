@@ -44,7 +44,9 @@ class MockLLM:
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int = 1024,
+        allow_tool_calls: bool = True,
     ) -> LLMResponse:
+        tools = tools if allow_tool_calls else None  # a text-only call: the script sees no tools
         self.calls.append(RecordedCall(system, list(messages), list(tools or []), max_tokens))
         if not self.script:
             raise AssertionError(f"MockLLM '{self.name}' has no scripted reply left")

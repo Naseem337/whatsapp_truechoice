@@ -91,6 +91,7 @@ class AnthropicLLM:
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int = 1024,
+        allow_tool_calls: bool = True,
     ) -> LLMResponse:
         kwargs: dict[str, Any] = {
             "model": self.model,
@@ -104,6 +105,10 @@ class AnthropicLLM:
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
                 for t in tools
             ]
+            if not allow_tool_calls:
+                # Same tools, no calls: Claude binds its earlier thinking blocks to the tool list, so a
+                # rewrite sent without tools got a 400 ("The `tools` list differs"). This keeps the cache too.
+                kwargs["tool_choice"] = {"type": "none"}
         try:
             response = self._client.messages.create(**kwargs)
         except anthropic.RateLimitError as exc:

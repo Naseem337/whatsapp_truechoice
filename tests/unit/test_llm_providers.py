@@ -184,6 +184,18 @@ def test_anthropic_refusal_and_extra_fields() -> None:
     assert messages.kwargs["output_config"] == {"effort": "low"}
 
 
+def test_anthropic_text_only_call_keeps_the_tools_and_forbids_calls() -> None:
+    # Live 2026-12-30: a guardrail rewrite sent without tools got a 400 ("The `tools` list differs" from the
+    # one Claude's earlier thinking block was made with). Same tools + tool_choice none keeps it valid.
+    messages = FakeMessages(claude_response(SimpleNamespace(type="text", text="ok")))
+    llm = AnthropicLLM("anthropic", model="m", api_key="k", client=SimpleNamespace(messages=messages))
+    llm.complete("S", [ChatMessage.user("x")], [SEARCH], 500, allow_tool_calls=False)
+    assert messages.kwargs["tools"][0]["name"] == "search_cars"
+    assert messages.kwargs["tool_choice"] == {"type": "none"}
+    llm.complete("S", [ChatMessage.user("x")], [SEARCH], 500)
+    assert "tool_choice" not in messages.kwargs
+
+
 def test_anthropic_thinking_headroom_is_added_to_max_tokens() -> None:
     messages = FakeMessages(claude_response(SimpleNamespace(type="text", text="ok")))
     llm = AnthropicLLM("anthropic", model="m", api_key="k", thinking_headroom_tokens=2048,
