@@ -754,6 +754,18 @@ def run_v2_migrations(
                     resolved_nid = UNRESOLVED_NUMBER_ID
                     attr_status = "conflicting" if conflicting_meta else "unresolved"
                     report.messages_unresolved += 1
+                    # Their conversation needs an account row (Postgres enforces the foreign key, and the
+                    # move tool's validator rejects orphans). A 'retired' placeholder can never send, and
+                    # authz keeps UNRESOLVED_NUMBER_ID admin-only.
+                    if not conn.execute(
+                        "SELECT 1 FROM whatsapp_accounts WHERE client_id=? AND number_id=?",
+                        (cid, UNRESOLVED_NUMBER_ID),
+                    ).fetchone():
+                        conn.execute(
+                            "INSERT INTO whatsapp_accounts VALUES (?, ?, ?, '', ?, '', 'retired', ?, NULL)",
+                            (cid, UNRESOLVED_NUMBER_ID, UNRESOLVED_NUMBER_ID,
+                             "Unresolved number (admin only)", now_str),
+                        )
 
                 conv_key = (resolved_nid, m["phone"])
                 if conv_key not in conv_cache:
