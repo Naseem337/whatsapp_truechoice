@@ -285,6 +285,27 @@ def test_no_stock_search_for_a_greeting_or_a_follow_up(make_agent) -> None:
     assert all("Stock search ALREADY DONE" not in call.messages[-1].content for call in llm.calls)
 
 
+def test_a_hello_that_opens_a_chat_gets_an_english_welcome(make_agent, repo, clock) -> None:
+    # User, 2026-12-30: a "Hi" starting a chat is answered in English with a welcome, even for a
+    # Malayalam customer; their saved language stays, so later replies follow it again.
+    agent, llm = make_agent(
+        MockLLM.text("സ്വിഫ്റ്റ് ഉണ്ട്."),
+        MockLLM.text("Hi! Welcome to True Choice. What kind of car are you looking for?"),
+        MockLLM.text("ഹലോ!"),
+    )
+    agent.handle(PHONE, "സ്വിഫ്റ്റ് ഉണ്ടോ? ബജറ്റ് ഏഴ് ലക്ഷം")
+    clock.advance(hours=13)
+    reply = agent.handle(PHONE, "Hi")
+    opening = llm.calls[1].messages[-1].content
+    assert reply.language == "en"
+    assert "Reply language: simple English ONLY" in opening and "welcome them to True Choice" in opening
+    assert repo.get_customer("truechoice", PHONE).language == "ml"
+
+    agent.handle(PHONE, "Hello")  # mid-conversation: no second welcome, their language again
+    again = llm.calls[2].messages[-1].content
+    assert "welcome them" not in again and "Reply language: Malayalam" in again
+
+
 def test_a_profile_name_without_letters_still_gets_sir(make_agent) -> None:
     agent, llm = make_agent(MockLLM.text("Sir, we sell pre-owned cars only."))
     reply = agent.handle(PHONE, "I need a new Brezza", profile_name="~")
