@@ -22,7 +22,7 @@ from typing import Any, Literal
 from app.agent import Agent, AgentReply
 from app.agent.agent import split_after_cars
 from app.conversation.optout import opt_in_confirmation, opt_out_confirmation, reply_language
-from app.conversation.photos import PhotoSender
+from app.conversation.photos import PhotoSender, caption
 from app.conversation.voice_in import VOICE_PROBLEM_REPLY, VoiceIn
 from app.conversation.voice_out import VoiceOut
 from app.core.client_config import ClientConfig
@@ -317,9 +317,28 @@ class MessageRouter:
             for car_id in reply.photos:  # after the words, like a salesman forwarding pictures
                 if not (sender and sender.send(phone, car_id)):
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
+        if outcome == "replied" and reply.gallery:
+            self._send_gallery(phone, *reply.gallery)
         if outcome == "replied" and question:  # the question after the car list, as its own message, last
             self._send(phone, question, store=False)
         return outcome
+
+    def _send_gallery(self, phone: str, car_id: str, urls: list[str]) -> None:
+        """Send the "more photos" of one car (user, 2026-12-30) in order; only the first carries the caption."""
+        sender = self._photos()
+        if sender is None:
+            log.warning("Photos of %s not sent to %s: no photo sender", car_id, mask_phone(phone))
+            return
+        car = sender.find_car(car_id)
+        if car is None:
+            log.warning("Photos of %s not sent to %s: car not found", car_id, mask_phone(phone))
+            return
+        first = True
+        for url in urls:
+            if sender.send_url(phone, car, url, caption(car) if first else None):
+                first = False
+            else:
+                log.warning("A photo of %s not sent to %s", car_id, mask_phone(phone))
 
     def _we_asked_something(self, cid: str, phone: str, *, number_id: str | None = None) -> bool:
         """Did our last message end with a question? Then a short 'ok' is an answer, not a goodbye."""

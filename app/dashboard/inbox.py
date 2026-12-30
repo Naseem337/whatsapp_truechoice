@@ -284,14 +284,15 @@ class InboxService:
                 "voice": True,
                 "caption": "",
             }
-        elif meta.get("photo"):
-            car_id = str(meta["photo"])
-            car_url = None
-            try:
-                car = self.runtime.inventory.get_car(car_id)
-                car_url = car.image_url if car else None
-            except Exception:
-                car_url = None
+        elif meta.get("photo") or meta.get("photo_url"):
+            car_id = str(meta.get("photo") or meta.get("car_id") or "")
+            car_url = meta.get("photo_url")  # the exact photo sent ("more photos" send several of one car)
+            if not car_url:
+                try:
+                    car = self.runtime.inventory.get_car(car_id)
+                    car_url = car.image_url if car else None
+                except Exception:
+                    car_url = None
             media_obj = {
                 "type": "image",
                 "url": car_url,

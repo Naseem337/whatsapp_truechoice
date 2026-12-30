@@ -79,7 +79,7 @@ Pattambi, Cochin). The bot is True Choice's virtual assistant and never names th
 - **No voice for problems, to cut cost**: AI-outage apologies, guardrail fallbacks, "couldn't hear" and "too long"
   replies go as text only. Never turn a technical-issue text into a voice note.
 - If the voice fails, send the text so the customer always gets an answer.
-- Car photos: only the first (main) photo of each car, max 3 per message; more photos or video come from the team.
+- Car photos: the first time, only the main photo of each car, max 3 per message. If the customer asks for more photos of a car, send ALL its photos not yet sent in this chat (user, 2026-12-30; one car at a time, max 30, fetched only when asked). Video or video call → the sales team number.
 
 ## 7. What the voice should sound like (code: `app/providers/tts/`, `client.yaml → providers.tts`)
 

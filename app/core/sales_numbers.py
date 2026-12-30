@@ -54,4 +54,6 @@ def prompt_note(repo: Any, client_id: str) -> str:
     parts = [f"{name} showroom: {num}" for name, num in sorted(data["showrooms"].items())]
     parts.append(f"{'any other showroom' if parts else 'all showrooms'}: {default}")
     return ("Sales team number (" + "; ".join(parts) + "). Share it only when the customer asks for a number "
-            "or says yes to getting it; give the one for the showroom of the car they're discussing.")
+            "or says yes to getting it; give the one for the showroom of the car they're discussing. When you share it "
+            "and their name on record is unknown, also ask their name in the same message, so the team knows who is "
+            "calling; when they tell it, call save_customer_name.")

@@ -43,7 +43,7 @@ def test_photo_tool_queues_main_photo_max_three(clients_dir, tmp_path) -> None:
     result = json.loads(send_car_photo(c, {"car_ids": ["tc-a72f0b", "TC-A72F0B", "TC-000002", "TC-000003",
                                                        "TC-000004", "TC-NOPHOT", "TC-MISSING"]}).content)
     assert c.photos == ["TC-A72F0B", "TC-000002", "TC-000003"]  # deduped, at most 3
-    assert result["no_photo_for"] == ["TC-NOPHOT", "TC-MISSING"] and "team sends them" in result["note"]
+    assert result["no_photo_for"] == ["TC-NOPHOT", "TC-MISSING"] and "all_photos=true" in result["note"]
     repo.close()
 
 
@@ -82,7 +82,7 @@ def test_photo_is_converted_uploaded_sent_and_cached(clients_dir, tmp_path, monk
     assert body["type"] == "image" and body["image"]["id"] == "img-1"
     assert body["image"]["caption"].startswith("*2018 Maruti Suzuki Ciaz Zeta*")
     assert b"image/jpeg" in upload.calls[0].request.content
-    assert repo.list_messages("truechoice", PHONE)[-1].meta == {"photo": "TC-A72F0B"}
+    assert repo.list_messages("truechoice", PHONE)[-1].meta == {"photo": "TC-A72F0B", "photo_url": PHOTO}
     assert not sender.send(PHONE, "TC-NOPHOT")
     repo.close()
 

@@ -38,6 +38,9 @@ log = logging.getLogger(__name__)
 
 LIST_PATH = "/api/car/list"
 DETAILS_PATH = "/api/car/{id}/details"  # one car, with its number plate (regNumber); the list has no plate
+GALLERY_PATH = "/api/car"  # ?limit=50&search=<model>: rows carry every photo of the car (searched on the model name)
+GALLERY_CACHE_S = 6 * 3600  # one car's photo list, kept in memory after a customer asked for more photos
+_GALLERY_KEYS = ("exteriorImages", "interiorImages", "engineImages", "tyreImages", "damageImages")
 PLATE_LOOKUP_GAP_S = 0.3  # between plate lookups, to stay gentle on the dealer's server
 
 _STATUS = {"showroom": "available", "available": "available", "in stock": "available", "in showroom": "available",
@@ -141,6 +144,22 @@ def parse_cars(rows: list[dict[str, Any]], *, id_prefix: str = "TC-",
     return cars, warnings
 
 
+def gallery_urls(row: dict[str, Any]) -> list[str]:
+    """A Carlet gallery row → photo URLs: main image, then exterior, interior, engine, tyre and damage photos.
+    Only each image's "original" http(s) URL; videos and every other field (the plate too) are never read."""
+    images: list[Any] = [row.get("image")]
+    for key in _GALLERY_KEYS:
+        value = row.get(key)
+        if isinstance(value, list):
+            images.extend(value)
+    urls = []
+    for image in images:
+        url = image.get("original") if isinstance(image, dict) else None
+        if isinstance(url, str) and url.strip().lower().startswith(("http://", "https://")):
+            urls.append(url.strip())
+    return list(dict.fromkeys(urls))
+
+
 class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
     """The whole list is fetched (one call, ~160 KB) and cached (see CachedDownload); filtering is
     local, with the same rules as every other adapter."""
@@ -158,6 +177,10 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         # refresh, kept in memory only, used only to remove our yard car when the same car is added to the app.
         self._plates: dict[str, str] = {}
         self._plate_gap_s = plate_gap_s
+        # Carlet id → the app's own model string (stripped), the search word for that car's photo gallery.
+        self._raw_models: dict[str, str] = {}
+        # Carlet id → (time fetched, photo URLs). Filled only when a customer asks for more photos of a car.
+        self._photos: dict[str, tuple[float, list[str]]] = {}
         self._sleep = sleep
         self._aliases = aliases or ModelAliases()
         self._id_prefix = id_prefix
@@ -185,7 +208,47 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
             log.warning("Carlet stock: %s", warning)
         if not cars:
             raise InventoryError("Carlet API returned no usable cars")
+        self._raw_models = {str(r.get("_id") or ""): " ".join(str(r.get("model") or "").split())
+                            for r in rows if isinstance(r, dict)}
         return cars
+
+    def get_car_photos(self, car_id: str) -> list[str]:
+        """Every photo of one available car, main photo first. Only called when a customer asks for more photos:
+        one small request (cached 6 h per car). On any failure: just the main photo, not cached."""
+        car = self.get_car(car_id)
+        if car is None or not car.is_available or not car.source_id:
+            return []
+        sid = car.source_id
+        now = self._monotonic()
+        hit = self._photos.get(sid)
+        if hit is not None and now - hit[0] < GALLERY_CACHE_S:
+            return list(hit[1])
+        fallback = [car.image_url] if car.image_url else []
+        search = self._raw_models.get(sid) or car.model.strip()
+        try:
+            resp = self._http.get(self._base_url + GALLERY_PATH, params={"limit": 50, "search": search})
+        except httpx.HTTPError as exc:
+            log.warning("Carlet photos %s failed for %s: %s", GALLERY_PATH, car.id, type(exc).__name__)
+            return fallback
+        if resp.status_code != 200:
+            log.warning("Carlet photos %s HTTP %d for %s", GALLERY_PATH, resp.status_code, car.id)
+            return fallback
+        try:
+            body = resp.json()
+        except ValueError:
+            log.warning("Carlet photos %s did not return JSON for %s", GALLERY_PATH, car.id)
+            return fallback
+        rows = body.get("cars") if isinstance(body, dict) else None
+        row = next((r for r in rows if isinstance(r, dict) and str(r.get("_id") or "") == sid), None) \
+            if isinstance(rows, list) else None
+        if row is None:
+            log.warning("Carlet photos %s: %s not in the search result", GALLERY_PATH, car.id)
+            return fallback
+        urls = gallery_urls(row)
+        if not urls:
+            return fallback  # nothing usable: don't keep an empty list for 6 h
+        self._photos = {**{k: v for k, v in self._photos.items() if now - v[0] < GALLERY_CACHE_S}, sid: (now, urls)}
+        return list(urls)
 
     def refresh(self) -> None:
         """Background job only (never inside a customer's reply): new list, then the plates of new cars."""

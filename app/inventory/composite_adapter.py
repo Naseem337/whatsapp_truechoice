@@ -155,6 +155,15 @@ class CompositeInventoryAdapter(InventoryAdapter):
             merged.append(car)
         return merged
 
+    def get_car_photos(self, car_id: str) -> list[str]:
+        """Yard cars have no gallery; app cars ask the base adapter (only if the car is still offered here)."""
+        if car_id.startswith("yard:"):
+            return []
+        car = self.get_car(car_id)
+        if car is None or not car.is_available:
+            return []
+        return self._base.get_car_photos(car_id)
+
     def get_car(self, car_id: str) -> Car | None:
         claim_fn = getattr(self._repo, "list_claimed_sold_vehicle_ids", None)
         claimed_ids = set(claim_fn(self._client_id)) if claim_fn else set()
