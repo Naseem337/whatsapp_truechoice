@@ -198,8 +198,10 @@ class LeadService:
         except WhatsAppError as exc:
             log.error("Lead consent request to %s failed: %s", mask_phone(lead.phone), exc)
             return "Confirmation could not be sent (WhatsApp error); try again later."
+        nid = (customer.number_id if customer else None) or ""  # tagged, or a marketing manager's dashboard hides it
         self.repo.add_message(Message(self.config.client_id, lead.phone, "out", text, now, source="system",
-                                      meta={"lead_id": lead.id, "kind": "lead_consent_request"}))
+                                      meta={"lead_id": lead.id, "kind": "lead_consent_request",
+                                            **({"number_id": nid} if nid else {})}, number_id=nid))
         return "Asked the customer to reply YES to get alerts."
 
     # ------------------------------------------------------------------ customer replies

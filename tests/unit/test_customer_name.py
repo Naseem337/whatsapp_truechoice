@@ -42,3 +42,10 @@ def test_the_ai_is_told_to_ask_the_name_with_the_sales_number(tmp_path) -> None:
     note = sales_numbers.prompt_note(SQLiteRepository(tmp_path / "n.db"), "truechoice")
     assert "ask their name" in note and "save_customer_name" in note
     assert any(spec.name == "save_customer_name" for spec in TOOL_SPECS)
+
+
+# User, 2026-12-30: a shop location question → "our salesperson will give you the details".
+def test_location_questions_go_to_the_salesperson(clients_dir) -> None:
+    from app.agent import prompts
+    system = prompts.build_system_prompt(load_client_config("truechoice", clients_dir))
+    assert "our salesperson will give the location details" in system

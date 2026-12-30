@@ -51,13 +51,14 @@ class PhotoSender:
         self.ffmpeg = ffmpeg
         self._http = http or httpx.Client(timeout=30, follow_redirects=True)
 
-    def send(self, phone: str, car_id: str) -> bool:
+    def send(self, phone: str, car_id: str, *, number_id: str = "") -> bool:
         """Send the car's main photo with a one-line caption. False (logged) on any failure."""
         car = self.find_car(car_id)
         if car is None or not car.image_url:
             log.warning("No photo for car %s", car_id)
             return False
-        return self._send(phone, car, car.image_url, caption(car), {"photo": car.id, "photo_url": car.image_url})
+        return self._send(phone, car, car.image_url, caption(car), {"photo": car.id, "photo_url": car.image_url},
+                          number_id)
 
     def find_car(self, car_id: str) -> Car | None:
         """The car from the stock list; None (logged) when the stock list can't be reached."""
@@ -67,22 +68,25 @@ class PhotoSender:
             log.error("Photo for %s: stock unavailable: %s", car_id, exc)
             return None
 
-    def send_url(self, phone: str, car: Car, url: str, caption_text: str | None) -> bool:
+    def send_url(self, phone: str, car: Car, url: str, caption_text: str | None, *, number_id: str = "") -> bool:
         """Send one more photo of the car ("more photos", user 2026-12-30). False (logged) on any failure."""
         meta: dict[str, Any] = {"photo_url": url, "car_id": car.id}
         if not caption_text:
             meta["extra_photo"] = True  # left out of the AI's chat history (a gallery would push the talk out)
-        return self._send(phone, car, url, caption_text, meta)
+        return self._send(phone, car, url, caption_text, meta, number_id)
 
-    def _send(self, phone: str, car: Car, url: str, caption_text: str | None, meta: dict[str, Any]) -> bool:
+    def _send(self, phone: str, car: Car, url: str, caption_text: str | None, meta: dict[str, Any],
+              number_id: str = "") -> bool:
         try:
             wamid = self.whatsapp.send_image(phone, self.url_media_id(url), caption_text or "")
         except (ImageError, WhatsAppError, httpx.HTTPError) as exc:
             log.error("Photo of %s to %s failed: %s", car.id, mask_phone(phone), exc)
             return False
         self.repo.add_message(Message(self.config.client_id, phone, "out", f"[photo] {caption_text or car.title}",
-                                      self.clock.now(), source="ai_agent", meta=meta,
-                                      status="sent", wa_id=wamid, sender="ai"))
+                                      self.clock.now(), source="ai_agent",
+                                      meta={**meta, "number_id": number_id} if number_id else meta,
+                                      status="sent", wa_id=wamid, sender="ai", number_id=number_id))
+        # (tagged with the customer's WhatsApp number, or a marketing manager's dashboard hides it)
         return True
 
     def media_id(self, car: Car) -> str:
