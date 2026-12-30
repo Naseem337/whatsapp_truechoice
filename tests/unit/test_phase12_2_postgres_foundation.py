@@ -29,7 +29,7 @@ from app.storage.migrations_v10 import run_v10_migrations
 from app.storage.migrations_v11 import run_v11_migrations
 from app.storage.migrations_v12 import run_v12_migrations
 from app.storage.models import Customer, Message, StaffUser, YardCar
-from app.storage.pg_migrations import get_pg_schema_version, require_pg_schema_version, run_pg_migrations
+from app.storage.pg_migrations import get_pg_schema_version, require_pg_schema_version, run_pg_migrations, PG_LATEST_SCHEMA_VERSION
 from app.storage.pg_pool import PgConflictError, UnsafeTargetError, assert_safe_test_target, redact_dsn
 from app.storage.pg_repo import PostgresRepository
 from app.storage.sqlite_repo import SQLiteRepository
@@ -131,7 +131,7 @@ def test_pg_migrations_init_idempotency_checksum_rollback_and_concurrency():
         t1.start(); t2.start(); t1.join(); t2.join()
         assert not errors
         assert sorted(results) == [False, True]
-        assert require_pg_schema_version(dsn, 1) == 1
+        assert require_pg_schema_version(dsn, 1) == PG_LATEST_SCHEMA_VERSION
         assert run_pg_migrations(dsn) is False
     finally:
         _drop_test_db(db_name)
@@ -363,7 +363,7 @@ def test_pg_dump_and_pg_restore_tooling_proof(tmp_path: Path):
         assert restore_proc.returncode == 0, restore_proc.stderr.decode("utf-8", errors="ignore")
 
         dst_repo = PostgresRepository(dst_dsn)
-        assert dst_repo.schema_version() == 1
+        assert dst_repo.schema_version() == PG_LATEST_SCHEMA_VERSION
         assert dst_repo.get_customer("tc", "+919876543210").name == "Backup Buyer"
         assert len(dst_repo.list_branches("tc")) == 1
         dst_repo.close()

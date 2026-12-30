@@ -1053,14 +1053,24 @@ def get_pg_schema_version(dsn: str) -> int:
 
 
 def require_pg_schema_version(dsn: str, expected_version: int = PG_MIGRATION_V1_VERSION) -> int:
+    """At least expected_version (later versions only add to it; column drift is checked separately)."""
     ver = get_pg_schema_version(dsn)
-    if ver != expected_version:
-        raise RuntimeError(f"Unsupported PostgreSQL schema version {ver}; expected {expected_version}.")
+    if ver < expected_version:
+        raise RuntimeError(f"Unsupported PostgreSQL schema version {ver}; expected >= {expected_version}.")
     return ver
 
 
 def run_pg_migrations(dsn: str, *, inject_failure_at_stmt: int | None = None) -> bool:
-    """Apply PostgreSQL migrations transactionally with advisory lock, checksum check, and rollback."""
+    """Bring the schema up to date: v1 baseline, then v3 (columns SQLite gained later). Each version is
+    transactional with advisory lock, checksum check and rollback. True when anything was applied now.
+    (v2, the optional durable webhook queue, stays opt-in through run_pg_v2_migrations.)"""
+    applied_v1 = _run_pg_v1_migration(dsn, inject_failure_at_stmt=inject_failure_at_stmt)
+    applied_v3 = _run_pg_v3_migration(dsn)
+    return applied_v1 or applied_v3
+
+
+def _run_pg_v1_migration(dsn: str, *, inject_failure_at_stmt: int | None = None) -> bool:
+    """Apply the v1 baseline transactionally with advisory lock, checksum check, and rollback."""
     checksum = pg_v1_checksum()
     with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
         conn.execute("SELECT pg_advisory_xact_lock(%s)", (PG_MIGRATION_ADVISORY_LOCK_KEY,))
@@ -1161,3 +1171,57 @@ def run_pg_v2_migrations(dsn: str) -> bool:
         except Exception:
             conn.rollback()
             raise
+
+
+PG_MIGRATION_V3_VERSION = 3
+PG_MIGRATION_V3_NAME = "yard_car_number_plates"
+
+# SQLite gained yard_cars.reg_no for the number-plate feature (2026-12-25) after the v1 baseline was frozen.
+PG_V3_STATEMENTS: tuple[str, ...] = (
+    "ALTER TABLE yard_cars ADD COLUMN IF NOT EXISTS reg_no TEXT NOT NULL DEFAULT '';",
+)
+
+
+def pg_v3_checksum() -> str:
+    return hashlib.sha256("\n".join(PG_V3_STATEMENTS).encode("utf-8")).hexdigest()[:16]
+
+
+def run_pg_v3_migrations(dsn: str) -> bool:
+    """Apply v1 if needed, then v3 (yard car number plates). True when anything was applied now."""
+    return run_pg_migrations(dsn)
+
+
+def _run_pg_v3_migration(dsn: str) -> bool:
+    """v3 alone (v1 must exist): advisory lock, checksum check, one transaction."""
+    checksum = pg_v3_checksum()
+    with psycopg.connect(dsn, row_factory=dict_row, autocommit=False) as conn:
+        conn.execute("SELECT pg_advisory_xact_lock(%s)", (PG_MIGRATION_ADVISORY_LOCK_KEY,))
+        row = conn.execute(
+            "SELECT version, checksum FROM pg_schema_migrations WHERE version=%s",
+            (PG_MIGRATION_V3_VERSION,),
+        ).fetchone()
+        if row:
+            if row["checksum"] != checksum:
+                conn.rollback()
+                raise RuntimeError(
+                    f"PostgreSQL migration v{PG_MIGRATION_V3_VERSION} checksum mismatch: "
+                    f"expected {checksum}, found {row['checksum']}."
+                )
+            conn.commit()
+            return False
+        try:
+            for stmt in PG_V3_STATEMENTS:
+                conn.execute(stmt)
+            conn.execute(
+                "INSERT INTO pg_schema_migrations (version, name, checksum) VALUES (%s, %s, %s)",
+                (PG_MIGRATION_V3_VERSION, PG_MIGRATION_V3_NAME, checksum),
+            )
+            conn.commit()
+            return True
+        except Exception:
+            conn.rollback()
+            raise
+
+
+# Highest version a fully migrated database reports (v2 is optional and lower).
+PG_LATEST_SCHEMA_VERSION = PG_MIGRATION_V3_VERSION

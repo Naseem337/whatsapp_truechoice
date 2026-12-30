@@ -14,12 +14,12 @@ RUN npm run build
 # 2) The bot server, which also serves the website built above at "/".
 FROM python:3.12-slim
 
-# ffmpeg for voice notes and photos; pg_dump 17 (matches Railway's Postgres 17) for the nightly
+# ffmpeg for voice notes and photos; pg_dump 18 (matches Railway's Postgres 18) for the nightly
 # database backup. Debian's own client is older, so it comes from PostgreSQL's official apt repository.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg ca-certificates postgresql-common \
     && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
-    && apt-get install -y --no-install-recommends postgresql-client-17 \
+    && apt-get install -y --no-install-recommends postgresql-client-18 \
     && pg_dump --version \
     && rm -rf /var/lib/apt/lists/*
 
