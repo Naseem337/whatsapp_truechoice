@@ -215,3 +215,37 @@ def test_send_url_caches_media_per_url_and_records_it(clients_dir, repo, monkeyp
     assert metas == [{"photo_url": URLS[0], "car_id": "TC-C1A218"},
                      {"photo_url": URLS[1], "car_id": "TC-C1A218", "extra_photo": True},
                      {"photo": "TC-C1A218", "photo_url": URLS[0]}]
+
+
+# Live chat 2026-12-30: "send photo" again got "the photo was already sent", then the sales number.
+def test_asking_again_for_a_car_already_pictured_sends_all_its_photos(clients_dir, repo, monkeypatch) -> None:
+    inv, calls = stock(monkeypatch)
+    sent(repo, photo="TC-C1A218", photo_url=MAIN)  # its main photo went out earlier in this chat
+    c = ctx(clients_dir, repo, inv)
+    result = json.loads(send_car_photo(c, {"car_ids": ["TC-C1A218"]}).content)  # no all_photos: the AI forgot it
+    assert calls == ["TC-C1A218"]
+    assert c.gallery == ("TC-C1A218", URLS[1:])  # the photos they haven't got yet, not "already sent"
+    assert result["will_send_photos"] == 2 and "photo_already_sent_above" not in result
+
+
+def test_first_ask_for_a_car_still_sends_only_its_main_photo(clients_dir, repo, monkeypatch) -> None:
+    inv, calls = stock(monkeypatch)
+    c = ctx(clients_dir, repo, inv)
+    send_car_photo(c, {"car_ids": ["TC-C1A218"]})
+    assert c.photos == ["TC-C1A218"] and c.gallery is None and calls == []  # no stock request for a first photo
+
+
+def test_the_ai_is_told_photos_come_before_the_sales_number(clients_dir) -> None:
+    from app.agent import prompts
+    system = prompts.build_system_prompt(load_client_config("truechoice", clients_dir))
+    assert "never instead of photos" in system
+
+
+# Live chat 2026-12-30: "scratches undo" got "Sales team number venamo?" instead of the number.
+def test_unknown_car_details_get_the_sales_number_at_once(clients_dir, repo) -> None:
+    from app.agent import prompts
+    from app.core import sales_numbers
+    system = prompts.build_system_prompt(load_client_config("truechoice", clients_dir))
+    assert "scratches" in system and "don't ask whether they want it" in system
+    assert "A photo of a part (engine" in system
+    assert "asks a car detail we don't have (then give it at once" in sales_numbers.prompt_note(repo, "truechoice")

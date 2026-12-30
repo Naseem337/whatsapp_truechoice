@@ -408,6 +408,10 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         return _send_all_photos(ctx, ids)
     queued, missing, already, unavailable = [], [], [], []
     sent_before, sent_urls = _sent_photos(ctx)
+    if len(ids) == 1:  # asking again for a car whose photo they already have = they want more: send them all
+        car = ctx.inventory.get_car(str(ids[0]).strip().upper())  # (user, 2026-12-30: send photos, never "already sent")
+        if car is not None and car.is_available and (car.id in sent_before or car.image_url in sent_urls):
+            return _send_all_photos(ctx, [car.id])
     for raw in ids:
         car_id = str(raw).strip().upper()
         car = ctx.inventory.get_car(car_id)
@@ -426,7 +430,8 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     return ToolResult(_dump({
         "will_send_photo_of": queued,
         **({"photo_already_sent_above": already,
-            "say": "say the photo was already sent in this chat; do not describe it again"} if already else {}),
+            "say": "say these photos were already sent; for more photos of one of them, call again with just "
+                   "that car"} if already else {}),
         **({"no_photo_for": missing} if missing else {}),
         **({"not_available_now": unavailable,
             "say": "tell the customer that car is no longer available; do not send its photo"} if unavailable else {}),
