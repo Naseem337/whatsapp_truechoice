@@ -42,7 +42,8 @@ def _build_one(name: str, cfg: LLMProviderConfig, secrets: SecretResolver) -> LL
     except SecretNotFound as exc:
         raise LLMNotConfigured(f"{name}: {exc.args[0]}") from exc
     if cfg.kind == "anthropic":
-        return AnthropicLLM(name, model=cfg.model, api_key=api_key, timeout_s=cfg.timeout_s, extra=cfg.extra)
+        return AnthropicLLM(name, model=cfg.model, api_key=api_key, timeout_s=cfg.timeout_s,
+                            thinking_headroom_tokens=cfg.thinking_headroom_tokens, extra=cfg.extra)
     if not cfg.base_url:
         raise LLMNotConfigured(f"{name}: no base_url set")
     return OpenAICompatibleLLM(name, base_url=cfg.base_url, model=cfg.model, api_key=api_key,
