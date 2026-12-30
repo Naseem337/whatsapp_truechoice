@@ -148,3 +148,25 @@ def test_a_copied_note_or_id_never_reaches_the_customer(make_agent) -> None:
                           MockLLM.text(f"Sure, the 2018 Ciaz (TC-C1A218) is at Makkaraparamba.\n{NOTE}"))
     agent.handle(PHONE, "Do you have a Ciaz?")
     assert agent.handle(PHONE, "where is the 2018 one?").text == "Sure, the 2018 Ciaz is at Makkaraparamba."
+
+
+def test_a_photo_of_a_car_just_shown_does_not_repeat_its_details(make_agent) -> None:
+    # Live 2026-12-30: "Pic" after a Carens block got the block again, a one-line summary and then the photo
+    # caption: the same details three times. The caption carries them; the reply keeps only its own words.
+    zeta = ("*2018 Maruti Suzuki Ciaz Zeta*\nPrice: ₹5.95 lakh\nRun: 38,000 km · 1st owner\n\n"
+            "2018 Maruti Suzuki Ciaz Zeta • ₹5.95 lakh • 38,000 km. Shall we book a visit?")
+    agent, _ = make_agent(MockLLM.tool("search_cars", model="ciaz"), MockLLM.text(CAR_LIST),
+                          MockLLM.tool("send_car_photo", car_ids=["TC-C1A218"]), MockLLM.text(zeta))
+    agent.handle(PHONE, "Do you have a Ciaz?")
+    reply = agent.handle(PHONE, "Pic of the 2018 one")
+    assert reply.photos == ["TC-C1A218"]
+    assert reply.text == "Shall we book a visit?"
+
+
+def test_a_photo_with_only_repeated_details_gets_a_short_line(make_agent) -> None:
+    zeta = "*2018 Maruti Suzuki Ciaz Zeta*\nPrice: ₹5.95 lakh\nRun: 38,000 km · 1st owner"
+    agent, _ = make_agent(MockLLM.tool("search_cars", model="ciaz"), MockLLM.text(CAR_LIST),
+                          MockLLM.tool("send_car_photo", car_ids=["TC-C1A218"]), MockLLM.text(zeta))
+    agent.handle(PHONE, "Do you have a Ciaz?")
+    reply = agent.handle(PHONE, "Pic of the 2018 one")
+    assert reply.photos == ["TC-C1A218"] and reply.text == "Here's the photo."

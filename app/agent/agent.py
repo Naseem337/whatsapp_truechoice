@@ -185,6 +185,31 @@ def tidy_car_blocks(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
+def without_repeated_photo_cars(text: str, cars: Iterable[Car]) -> str:
+    """The reply without the details of cars whose photo goes out now and whose block our last message
+    already showed (user, 2026-12-30: "Pic" got the block again, a one-line summary and the photo caption).
+    Their blocks go, and so does any sentence naming the car with its price; the rest stays."""
+    cars = list(cars)
+    if not cars:
+        return text
+    titles = {c.title.lower() for c in cars}
+    prices = [format_lakh(c.price).lower() for c in cars]
+    lines, out, i = text.split("\n"), [], 0
+    while i < len(lines):
+        title = _car_title(lines[i])
+        if title is not None and title.lower() in titles:
+            i += 1
+            while i < len(lines) and _car_detail(lines[i]) is not None:
+                i += 1
+            continue
+        sentences = re.split(r"(?<=[.!?])\s+", lines[i])
+        kept = [x for x in sentences if not any(p in x.lower() for p in prices)
+                and not any(t in x.lower().replace("*", "") for t in titles)]
+        out.append(" ".join(kept))
+        i += 1
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
+
 # ---------------------------------------------------------------- photos and car ids
 # Car ids are never written to the customer (user, 2026-12-14), so the model can't read them back from its
 # own replies. Live 2026-12-22: "send both photos" got "The photos are on their way" and no photo, because
@@ -460,7 +485,7 @@ class _Meter:
         self.totals = {"calls": 0, "tokens_in": 0, "tokens_out": 0, "tokens_cached": 0}
         self._on_event = on_event
 
-    def complete(self, system, messages, tools=None, max_tokens=1024) -> LLMResponse:
+    def complete(self, system, messages, tools=None, max_tokens=1024, allow_tool_calls=True) -> LLMResponse:
         import time as _time
         from app.providers.llm.fallback import FallbackLLM, reset_fallback_observer, set_fallback_observer
 
@@ -468,7 +493,7 @@ class _Meter:
         if is_chain and self._on_event is not None:
             tok = set_fallback_observer(self._on_event)
             try:
-                response = self.llm.complete(system, messages, tools, max_tokens)
+                response = self.llm.complete(system, messages, tools, max_tokens, allow_tool_calls)
             finally:
                 reset_fallback_observer(tok)
             self.totals["calls"] += 1
@@ -481,7 +506,7 @@ class _Meter:
 
         t0 = _time.monotonic()
         try:
-            response = self.llm.complete(system, messages, tools, max_tokens)
+            response = self.llm.complete(system, messages, tools, max_tokens, allow_tool_calls)
         except LLMError as exc:
             if self._on_event is not None:
                 try:
@@ -699,6 +724,11 @@ class Agent:
             reply.text = without_sulaimani(reply.text) or reply.text
         reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos])
         reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
+        if reply.guardrail in ("ok", "rewritten"):
+            repeats = [c for c in map(ctx.inventory.get_car, [i for i in ctx.photos if i in ctx.recent_cars]) if c]
+            if repeats:  # their photo caption carries the summary: don't repeat the details we just sent
+                reply.text = (without_repeated_photo_cars(reply.text, repeats)
+                              or prompts.PHOTO_ONLY_REPLY.get(language, prompts.PHOTO_ONLY_REPLY["en"]))
         if stock and stock[1] and "search_cars" not in reply.tools_used:
             reply.tools_used.append("search_cars")  # the stock was searched in code: the car list goes out as usual
         reply.saved = list(ctx.saved)
@@ -982,10 +1012,11 @@ class Agent:
             stock="\n".join(lines) if lines else "(none found this turn)",
             missing=(prompts.REWRITE_MISSING_WITH_DATA if lines else prompts.REWRITE_MISSING_NO_DATA))
         try:
-            # No tools on the rewrite: it must only rephrase what it already knows.
+            # No tool calls on the rewrite: it must only rephrase what it already knows. The tools are still
+            # listed so Claude accepts its earlier thinking (allow_tool_calls=False; other providers get none).
             response = llm.complete(self.system_prompt,
-                                         [*messages, draft.to_message(), ChatMessage.user(instruction)],
-                                         None, MAX_REPLY_TOKENS)
+                                    [*messages, draft.to_message(), ChatMessage.user(instruction)],
+                                    TOOL_SPECS, MAX_REPLY_TOKENS, allow_tool_calls=False)
         except LLMError as exc:
             log.warning("Guardrail rewrite failed: %s", exc)
             return None

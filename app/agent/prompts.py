@@ -172,6 +172,14 @@ PHOTO_QUESTION = {
 
 # Sent when no checked answer could be made. Staff get an alert (once a day per customer), but nothing comes
 # back to the customer by itself, so the text says only what is true: our team will contact them (2026-12-24).
+# A photo of a car whose details we just sent: the photo's caption carries the summary, so this is all the
+# reply says when nothing else is left (user, 2026-12-30: no duplicated car details).
+PHOTO_ONLY_REPLY = {
+    "ml": "ഫോട്ടോ ഇതാ.",
+    "manglish": "Photo ithaa.",
+    "en": "Here's the photo.",
+}
+
 FALLBACK_REPLY = {
     "ml": "ഇതിന്റെ കൃത്യമായ വിവരം ഞങ്ങളുടെ ടീം നിങ്ങളെ വിളിച്ച് അറിയിക്കും.",
     "manglish": "Ithinte correct details njangalude team ningale contact cheythu ariyikkum.",

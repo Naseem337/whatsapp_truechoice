@@ -61,7 +61,8 @@ class _SulaimaniStubLLM:
     def __init__(self) -> None:
         self.calls: list[list] = []
 
-    def complete(self, system: str, messages: list, tools=None, max_tokens: int = 500) -> LLMResponse:
+    def complete(self, system: str, messages: list, tools=None, max_tokens: int = 500,
+                 allow_tool_calls: bool = True) -> LLMResponse:
         self.calls.append(messages)
         return LLMResponse(text="Our Swift Petrol is ready at Edappally showroom.", tool_calls=[])
 

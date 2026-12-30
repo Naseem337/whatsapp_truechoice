@@ -76,6 +76,7 @@ class FallbackLLM:
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int = 1024,
+        allow_tool_calls: bool = True,
     ) -> LLMResponse:
         failures: list[str] = []
         refusal: LLMResponse | None = None
@@ -87,7 +88,7 @@ class FallbackLLM:
                 attempt_idx += 1
                 t0 = time.monotonic()
                 try:
-                    response = provider.complete(system, messages, tools, max_tokens)
+                    response = provider.complete(system, messages, tools, max_tokens, allow_tool_calls)
                 except LLMError as exc:
                     lat_ms = int((time.monotonic() - t0) * 1000)
                     if observer is not None:

@@ -103,6 +103,8 @@ class LLMProvider(Protocol):
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int = 1024,
+        allow_tool_calls: bool = True,
     ) -> LLMResponse:
-        """One model call. Raises LLMError on any failure (network, HTTP, bad payload)."""
+        """One model call. Raises LLMError on any failure (network, HTTP, bad payload).
+        allow_tool_calls=False: the model sees `tools` but must answer in text (a guardrail rewrite)."""
         ...

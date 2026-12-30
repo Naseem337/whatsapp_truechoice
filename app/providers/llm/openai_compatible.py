@@ -113,7 +113,10 @@ class OpenAICompatibleLLM:
         messages: list[ChatMessage],
         tools: list[ToolSpec] | None = None,
         max_tokens: int = 1024,
+        allow_tool_calls: bool = True,
     ) -> LLMResponse:
+        if not allow_tool_calls:
+            tools = None  # a text-only call here sends no tools, as before
         body: dict[str, Any] = {
             "model": self.model,
             "messages": _to_wire(system, messages, keep_tools=bool(tools)),
