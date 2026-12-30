@@ -71,11 +71,15 @@ class AnthropicLLM:
         model: str,
         api_key: str,
         timeout_s: float = 30.0,
+        thinking_headroom_tokens: int = 0,
         extra: dict[str, Any] | None = None,
         client: Any | None = None,
     ) -> None:
         self.name = name
         self.model = model
+        # Current Claude models think before answering and that counts against max_tokens, so the
+        # caller's reply budget gets this much extra room (client.yaml thinking_headroom_tokens).
+        self._headroom = thinking_headroom_tokens
         # The fallback chain is our retry strategy, so keep SDK retries short.
         self._client = client or anthropic.Anthropic(api_key=api_key, timeout=timeout_s, max_retries=1)
         # Optional request fields from client.yaml `extra`, e.g. {"output_config": {"effort": "low"}}.
@@ -90,7 +94,7 @@ class AnthropicLLM:
     ) -> LLMResponse:
         kwargs: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": max_tokens,
+            "max_tokens": max_tokens + self._headroom,
             "system": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
             "messages": _to_wire(messages),
             **self._extra,

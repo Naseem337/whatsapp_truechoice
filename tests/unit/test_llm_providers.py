@@ -184,6 +184,14 @@ def test_anthropic_refusal_and_extra_fields() -> None:
     assert messages.kwargs["output_config"] == {"effort": "low"}
 
 
+def test_anthropic_thinking_headroom_is_added_to_max_tokens() -> None:
+    messages = FakeMessages(claude_response(SimpleNamespace(type="text", text="ok")))
+    llm = AnthropicLLM("anthropic", model="m", api_key="k", thinking_headroom_tokens=2048,
+                       client=SimpleNamespace(messages=messages))
+    llm.complete("S", [ChatMessage.user("x")], max_tokens=500)
+    assert messages.kwargs["max_tokens"] == 2548
+
+
 def _request() -> httpx2.Request:
     return httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 
