@@ -20,6 +20,7 @@ from threading import Lock, RLock
 from typing import Any, Literal
 
 from app.agent import Agent, AgentReply
+from app.agent.agent import split_after_cars
 from app.conversation.optout import opt_in_confirmation, opt_out_confirmation, reply_language
 from app.conversation.photos import PhotoSender
 from app.conversation.voice_in import VOICE_PROBLEM_REPLY, VoiceIn
@@ -310,12 +311,14 @@ class MessageRouter:
             else:
                 log.warning("Handoff requested for %s but no handoff service: %s", mask_phone(phone),
                             reply.handoff.reason)
-        outcome = self._send_reply(phone, reply, voice_out)
+        outcome, question = self._send_reply(phone, reply, voice_out)
         if outcome == "replied" and reply.photos:
             sender = self._photos()
             for car_id in reply.photos:  # after the words, like a salesman forwarding pictures
                 if not (sender and sender.send(phone, car_id)):
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
+        if outcome == "replied" and question:  # the question after the car list, as its own message, last
+            self._send(phone, question, store=False)
         return outcome
 
     def _we_asked_something(self, cid: str, phone: str, *, number_id: str | None = None) -> bool:
@@ -329,14 +332,18 @@ class MessageRouter:
             return True  # no recent message from us to close: let the agent handle it
         return "?" in last[-1].text[-160:]
 
-    def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> Outcome:
-        """One reply, one form (user, 2026-11-18): text OR voice, never both."""
+    def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> tuple[Outcome, str]:
+        """One reply, one form (user, 2026-11-18): text OR voice, never both. Returns the outcome and the
+        question after a car list (user, 2026-12-30), which the caller sends as its own message after the photos.
+        The stored message keeps the whole text."""
         if voice_out and reply.spoken_text and not reply.has_car_details:
             if voice_out.send(phone, reply.spoken_text, reply.language):
                 if reply.message_id:
                     self.repo.update_message_delivery(self.config.client_id, reply.message_id, status="sent")
-                return "replied"
-        return "replied" if self._send(phone, reply.text, store=False, message_id=reply.message_id) else "send_failed"
+                return "replied", ""
+        cars, question = split_after_cars(reply.text) if reply.has_car_details else (reply.text, "")
+        sent = self._send(phone, cars, store=False, message_id=reply.message_id)
+        return ("replied" if sent else "send_failed"), question
 
     def _keywords(self, customer: Customer, text: str, msg_id: str, now: datetime, source: str,
                   in_meta: dict[str, Any] | None = None) -> Outcome | None:

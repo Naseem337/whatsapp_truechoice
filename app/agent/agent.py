@@ -186,6 +186,31 @@ def tidy_car_blocks(text: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
+def split_after_cars(text: str) -> tuple[str, str]:
+    """(the text up to the last car block, the words after it). The question after the car list goes out as its
+    own WhatsApp message (user, 2026-12-30). With no car block, or nothing after the last one: (text, "")."""
+    lines = text.split("\n")
+    end = None
+    i = 0
+    while i < len(lines):
+        title = _car_title(lines[i])
+        details: list[str] = []
+        j = i + 1
+        while title is not None and j < len(lines) and (detail := _car_detail(lines[j])) is not None:
+            details.append(detail)
+            j += 1
+        if title is not None and any("₹" in d for d in details):
+            end = i = j
+            continue
+        i += 1
+    if end is None:
+        return text, ""
+    after = "\n".join(lines[end:]).strip()
+    if not after:
+        return text, ""
+    return "\n".join(lines[:end]).strip(), after
+
+
 def without_repeated_photo_cars(text: str, cars: Iterable[Car]) -> str:
     """The reply without the details of cars whose photo goes out now and whose block our last message
     already showed (user, 2026-12-30: "Pic" got the block again, a one-line summary and the photo caption).

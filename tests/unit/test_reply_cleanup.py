@@ -152,3 +152,21 @@ def test_tool_messages_become_plain_text_when_a_call_has_no_tools() -> None:
     assert all("tool_calls" not in m and m["role"] != "tool" for m in plain)
     assert "stock tool result" in plain[2]["content"] and '"cars"' in plain[2]["content"]
     assert [m["role"] for m in _to_wire("system", messages)] == ["system", "user", "assistant", "tool", "assistant", "user"]
+
+
+# The question after a car list goes out as its own WhatsApp message (user, 2026-12-30).
+def test_split_after_cars_puts_the_question_in_its_own_message():
+    from app.agent.agent import split_after_cars
+    text = ("Ithaa options:\n\n*2021 Tata Nexon XM*\nPrice: ₹5.98 lakh\nRun: 56,000 km · 1st owner\n\n"
+            "*2019 Maruti Swift VXI*\nPrice: ₹4.75 lakh\n\n"
+            "Ithil etha vandi aanu nokkunnath? Budget parayaamo?")
+    cars, question = split_after_cars(text)
+    assert cars.startswith("Ithaa options:") and cars.endswith("Price: ₹4.75 lakh")
+    assert question == "Ithil etha vandi aanu nokkunnath? Budget parayaamo?"
+
+
+def test_split_after_cars_leaves_other_replies_whole():
+    from app.agent.agent import split_after_cars
+    assert split_after_cars("Budget ethra aanu?") == ("Budget ethra aanu?", "")
+    only_cars = "*2021 Tata Nexon XM*\nPrice: ₹5.98 lakh"
+    assert split_after_cars(only_cars) == (only_cars, "")
