@@ -238,6 +238,21 @@ def detect_language(text: str, default: Language = "en") -> Language:
     return "manglish" if unknown > english else "en"
 
 
+GREETING_WORDS = frozenset("""
+hi hii hiii hai haai hy hello helo hlo hey heyy hlw hola namaskaram namaste salam salaam assalamualaikum
+good gud morning mrng evening eve afternoon noon night gm ge dear sir madam bro there all
+""".split())
+_GREETING_CORE = GREETING_WORDS - {"good", "gud", "dear", "sir", "madam", "bro", "there", "all", "night", "noon"}
+
+
+def is_greeting(text: str) -> bool:
+    """True if the message is only a hello ("Hi", "Hello sir", "Good morning", "hai 👋"), nothing else."""
+    if detect_script(text) != "latin":
+        return False
+    words = _words(text)
+    return bool(words) and all(w in GREETING_WORDS for w in words) and any(w in _GREETING_CORE for w in words)
+
+
 def is_language_neutral(text: str) -> bool:
     """True if the message says nothing about the language ("Hi", "ok", "crysta", emoji)."""
     script = detect_script(text)

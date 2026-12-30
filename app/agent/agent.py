@@ -13,6 +13,7 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from datetime import timedelta
 from typing import Any
 
 from app.agent import prompts
@@ -27,7 +28,7 @@ from app.agent.tools import (MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, Hand
 from app.inventory.aliases import ModelAliases
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
-from app.core.language import asks_for_voice, detect_language, is_language_neutral, reply_language_problem
+from app.core.language import asks_for_voice, detect_language, is_greeting, is_language_neutral, reply_language_problem
 from app.core.money import extract_numbers, format_lakh
 from app.inventory import Car, InventoryAdapter, InventoryError
 from app.providers.llm import ChatMessage, LLMError, LLMProvider, LLMResponse
@@ -40,6 +41,8 @@ _ODD_DASHES = str.maketrans({c: "-" for c in "‐‑‒−"})
 
 
 _GREETING = r"(hi|hello|hey|dear|namaskaram|thanks|thank you|welcome)"
+# A greeting counts as opening a conversation when the customer hasn't written for this long.
+OPENING_GREETING_GAP = timedelta(hours=12)
 
 
 def without_names(text: str, names: list[str | None]) -> str:
@@ -609,11 +612,21 @@ class Agent:
         self.repo.add_message(inbound)
         self.repo.reset_unanswered(cid, phone, now)
 
+        # A bare "Hi" that opens a conversation gets an English hello and a welcome (user, 2026-12-30);
+        # the customer's saved language is untouched, so the next replies follow their language again.
+        opening_greeting = source != "voice" and is_greeting(text) and not any(
+            m.direction == "in" and now - m.ts < OPENING_GREETING_GAP for m in history
+        )
+        if opening_greeting:
+            language = "en"
         ctx = ToolContext(self.config, self.repo, self.inventory, phone, now, language, source, number_id=number_id)
         # A new customer's "Hi" doesn't show their language yet, so the reply language is only
         # enforced once this message or an earlier one does.
         ctx.enforce_language = not is_language_neutral(text) or any(m.direction == "in" for m in history)
         notes = [n for n in [resolve_pending(ctx, text)] if n]
+        if opening_greeting:
+            notes.append(f"The customer just said hello to start a chat. Reply in English: say hi back, welcome them "
+                         f"to {self.config.display_name}, and ask what car they are looking for, in one short message.")
         if want_voice and source != "voice" and asks_for_voice(text):
             notes.append("The customer asked for a voice reply: your reply WILL be sent as a voice note. Give "
                          "the answer they were waiting for (e.g. explain or compare the cars just discussed) "

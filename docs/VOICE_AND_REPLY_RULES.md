@@ -20,6 +20,8 @@ Pattambi, Cochin). The bot is True Choice's virtual assistant and never names th
 - Car brand and model names, ₹ amounts and car ids always stay in English letters/digits, even inside Malayalam.
 - Code checks every reply (`reply_language_problem`): a wrong or mixed reply gets ONE rewrite, never a fallback.
 
+- **A hello that opens a chat gets an English welcome (user, 2026-12-30):** when a customer's message is only a greeting ("Hi", "Hello sir", "Good morning") and they haven't written for 12 hours, that one reply is in English: hi back, welcome to True Choice, what car are they looking for. The AI words it; it isn't strict. Their saved language doesn't change, so the next replies follow their language again (`is_greeting`, `OPENING_GREETING_GAP`).
+
 ## 2. How the bot sounds: human, not a news reader (prompt: `app/agent/prompts.py`; style: `business_rules.yaml → speaking_style`)
 
 - **Talk like a real Kerala car salesman**: friendly, warm, everyday, colloquial. Never newspaper or textbook Malayalam.
