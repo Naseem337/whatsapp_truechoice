@@ -27,7 +27,10 @@ _LATIN_CHAR = re.compile(r"[a-z]")
 _WORD_RE = re.compile(r"[a-z']+|[ഀ-ൿ]+|\d+")
 
 # Common Manglish words that are not normal English words.
+_CAR_ID_ANY = re.compile(r"\b[A-Za-z]{2,4}-[0-9A-Za-z]{3,}\b")
+
 MANGLISH_MARKERS = frozenset({
+    "evde", "evdeya", "evda", "avda", "evideyaa",  # "where" spellings (user, 2026-12-30: strict Manglish needs them)
     "undo", "ondo", "unda", "und", "undu", "venam", "venda", "vendi", "venamenkil",
     "ethra", "ethre", "entha", "enthanu", "enthu", "aano", "ano", "aanu", "anu",
     "alle", "alla", "illa", "ille", "illey", "enikku", "enik", "ningal", "ningalude",
@@ -128,7 +131,7 @@ _OPT_IN_WORDS = frozenset({"start", "subscribe", "resume", "restart", "unstop"})
 
 
 def _words(text: str) -> list[str]:
-    return _WORD_RE.findall(normalize_text(text))
+    return _WORD_RE.findall(normalize_text(_CAR_ID_ANY.sub(" ", text)))  # a car id says nothing about the language
 
 
 def _contains_phrase(words: list[str], phrase: str) -> bool:
@@ -220,10 +223,13 @@ def _classify_latin(words: list[str]) -> tuple[int, int, int]:
 def detect_language(text: str, default: Language = "en") -> Language:
     """Language *and script* to reply in.
 
-    Malayalam script -> "ml". English letters: mostly real English words -> "en"; otherwise
-    Malayalam typed in English letters -> "manglish" (spellings vary endlessly: "unden",
-    "avde", "ullath", so anything that isn't English counts). Messages with only neutral
-    words ("Hi", "ok", "crysta", "2019", emoji) keep `default`, the customer's last language.
+    Malayalam script -> "ml". English letters are English unless Manglish is clearly confirmed
+    (user, 2026-12-30: "English customers in English; Malayalam or Manglish only if strictly
+    confirmed"): known Manglish words ("undo", "ethra", "aanu") that outweigh the English ones.
+    Unknown words (names, typos, English words not in our list) never make it Manglish; with
+    no English or Manglish word at all they keep `default`, so a customer already confirmed as
+    Manglish stays Manglish. Messages with only neutral words ("Hi", "ok", "crysta", "2019",
+    emoji) also keep `default`, the customer's last language ("en" for a new customer).
     """
     script = detect_script(text)
     if script == "none":
@@ -235,7 +241,9 @@ def detect_language(text: str, default: Language = "en") -> Language:
         return default
     if markers and english < 3 * markers:
         return "manglish"
-    return "manglish" if unknown > english else "en"
+    if english == markers == 0:  # only words we don't know: English, unless they are already confirmed Malayalam
+        return "en" if default == "en" else "manglish"  # (typed in English letters, so Manglish, not script)
+    return "en"
 
 
 GREETING_WORDS = frozenset("""
