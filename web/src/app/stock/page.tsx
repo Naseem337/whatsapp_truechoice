@@ -6,7 +6,10 @@ import { apiFetch, downloadExport, MeResponse } from "@/lib/api";
 
 interface StockRes {
   cars: { id: string; title: string; price: number; km: number; fuel: string; location: string; status: string }[];
-  yard_rows: { car: { car_id: string; branch: string; year: number; make: string; model: string; price: number; status: string }; waiting_count: number }[];
+  yard_rows: {
+    car: { car_id: string; branch: string; year: number; make: string; model: string; variant?: string; price: number; status: string; reg_no?: string; km_driven?: number; fuel?: string };
+    waiting_count: number;
+  }[];
   can_manage_stock: boolean;
   all_rooms: string[];
   rooms: string[];
@@ -159,16 +162,18 @@ function BranchInventoryBody() {
   );
 }
 
+const EMPTY_YARD = {
+  reg_no: "", branch: "", make: "", model: "", variant: "", year: "2022", price: "",
+  km_driven: "", fuel: "petrol", transmission: "", body_type: "", owners: "1", color: "",
+};
+
 export default function StockPage() {
   const [showroom, setShowroom] = useState("");
   const [q, setQ] = useState("");
   const [data, setData] = useState<StockRes | null>(null);
-  const [make, setMake] = useState("");
-  const [model, setModel] = useState("");
-  const [year, setYear] = useState("2022");
-  const [price, setPrice] = useState("");
-  const [branch, setBranch] = useState("");
+  const [form, setForm] = useState({ ...EMPTY_YARD });
   const [msg, setMsg] = useState("");
+  const [edits, setEdits] = useState<Record<string, { price: string; status: string }>>({});
 
   function load() {
     apiFetch<StockRes>(`/stock?showroom=${encodeURIComponent(showroom)}&q=${encodeURIComponent(q)}`)
@@ -183,17 +188,55 @@ export default function StockPage() {
   async function addCar(e: FormEvent) {
     e.preventDefault();
     try {
-      await apiFetch("/stock/add", {
+      const res = await apiFetch<{ matched: number; car: { car_id: string } }>("/stock/add", {
         method: "POST",
-        body: JSON.stringify({ branch, make, model, year: Number(year), price: Number(price) }),
+        body: JSON.stringify({
+          ...form,
+          year: Number(form.year),
+          price: Number(form.price),
+          km_driven: Number(form.km_driven || 0),
+          owners: Number(form.owners || 1),
+        }),
       });
-      setMake(""); setModel(""); setPrice("");
-      setMsg("Yard car added.");
+      setForm({ ...EMPTY_YARD, branch: form.branch });
+      setMsg(`Yard car ${res.car.car_id} added.${res.matched ? ` ${res.matched} waiting customer(s) will be told.` : ""}`);
       load();
     } catch (err: unknown) {
       setMsg(err instanceof Error ? err.message : "Failed");
     }
   }
+
+  async function saveYard(carId: string, current: { price: number; status: string }) {
+    const ed = edits[carId] || { price: String(current.price), status: current.status };
+    try {
+      const res = await apiFetch<{ status: string; matched: number }>(`/stock/${carId}/update`, {
+        method: "POST",
+        body: JSON.stringify({ price: Number(ed.price) || null, status: ed.status }),
+      });
+      setMsg(`Saved ${carId}: ${res.status}.`);
+      setEdits((cur) => {
+        const next = { ...cur };
+        delete next[carId];
+        return next;
+      });
+      load();
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  async function removeYard(carId: string) {
+    if (!window.confirm(`Remove ${carId} from the yard list?`)) return;
+    try {
+      await apiFetch(`/stock/${carId}/delete`, { method: "POST" });
+      setMsg(`Removed ${carId} from the yard list.`);
+      load();
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  const set = (k: keyof typeof EMPTY_YARD) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
   const expQs = `showroom=${encodeURIComponent(showroom)}&q=${encodeURIComponent(q)}`;
 
@@ -222,17 +265,83 @@ export default function StockPage() {
             </div>
 
             {data?.can_manage_stock ? (
-              <form onSubmit={addCar} className="bg-white p-3 rounded-xl border border-slate-200 flex gap-2 flex-wrap">
-                <select value={branch} onChange={(e) => setBranch(e.target.value)} required className="px-2 py-1.5 border rounded text-sm">
-                  <option value="">Branch…</option>
-                  {data.all_rooms.map((b) => <option key={b} value={b}>{b}</option>)}
-                </select>
-                <input value={make} onChange={(e) => setMake(e.target.value)} placeholder="Make" required className="px-2 py-1.5 border rounded text-sm" />
-                <input value={model} onChange={(e) => setModel(e.target.value)} placeholder="Model" required className="px-2 py-1.5 border rounded text-sm" />
-                <input value={year} onChange={(e) => setYear(e.target.value)} type="number" placeholder="Year" required className="px-2 py-1.5 border rounded text-sm w-24" />
-                <input value={price} onChange={(e) => setPrice(e.target.value)} type="number" placeholder="Price ₹" required className="px-2 py-1.5 border rounded text-sm w-32" />
-                <button type="submit" className="px-3 py-1.5 bg-zinc-900 text-white rounded text-sm">Add yard car</button>
+              <form onSubmit={addCar} className="bg-white p-3 rounded-xl border border-slate-200 space-y-2">
+                <div className="text-sm font-semibold text-slate-800">Add a car that reached the yard (not in the app yet)</div>
+                <div className="flex gap-2 flex-wrap">
+                  <input value={form.reg_no} onChange={set("reg_no")} placeholder="Number plate (KL 14 A 3211)" required className="px-2 py-1.5 border rounded text-sm w-48" />
+                  <select value={form.branch} onChange={set("branch")} required className="px-2 py-1.5 border rounded text-sm">
+                    <option value="">Branch…</option>
+                    {data.all_rooms.map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  <input value={form.make} onChange={set("make")} placeholder="Make" required className="px-2 py-1.5 border rounded text-sm w-28" />
+                  <input value={form.model} onChange={set("model")} placeholder="Model" required className="px-2 py-1.5 border rounded text-sm w-28" />
+                  <input value={form.variant} onChange={set("variant")} placeholder="Variant" className="px-2 py-1.5 border rounded text-sm w-24" />
+                  <input value={form.year} onChange={set("year")} type="number" placeholder="Year" required className="px-2 py-1.5 border rounded text-sm w-20" />
+                  <input value={form.price} onChange={set("price")} type="number" placeholder="Price ₹" required className="px-2 py-1.5 border rounded text-sm w-28" />
+                  <input value={form.km_driven} onChange={set("km_driven")} type="number" placeholder="KM" className="px-2 py-1.5 border rounded text-sm w-24" />
+                  <select value={form.fuel} onChange={set("fuel")} className="px-2 py-1.5 border rounded text-sm">
+                    {["petrol", "diesel", "cng", "electric", "hybrid"].map((f) => <option key={f} value={f}>{f}</option>)}
+                  </select>
+                  <select value={form.transmission} onChange={set("transmission")} className="px-2 py-1.5 border rounded text-sm">
+                    <option value="">Gearbox…</option>
+                    <option value="manual">manual</option>
+                    <option value="automatic">automatic</option>
+                  </select>
+                  <select value={form.body_type} onChange={set("body_type")} className="px-2 py-1.5 border rounded text-sm">
+                    <option value="">Body…</option>
+                    {["hatchback", "sedan", "suv", "muv", "pickup"].map((b) => <option key={b} value={b}>{b}</option>)}
+                  </select>
+                  <input value={form.owners} onChange={set("owners")} type="number" min={1} placeholder="Owner #" className="px-2 py-1.5 border rounded text-sm w-20" />
+                  <input value={form.color} onChange={set("color")} placeholder="Colour" className="px-2 py-1.5 border rounded text-sm w-24" />
+                  <button type="submit" className="px-3 py-1.5 bg-zinc-900 text-white rounded text-sm">Add yard car</button>
+                </div>
+                <p className="text-[11px] text-slate-400">The plate is shown to staff only. When the same plate appears in the app, the yard entry is removed automatically.</p>
               </form>
+            ) : null}
+
+            {(data?.yard_rows || []).length ? (
+              <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
+                <div className="px-3 pt-3 text-sm font-semibold text-slate-800">Yard cars</div>
+                <table className="w-full text-sm text-left">
+                  <thead className="text-xs text-slate-600 uppercase border-b">
+                    <tr><th className="p-3">Car</th><th className="p-3">Plate</th><th className="p-3">Branch</th><th className="p-3">Waiting</th><th className="p-3">Price ₹</th><th className="p-3">Status</th><th className="p-3"></th></tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(data?.yard_rows || []).map(({ car, waiting_count }) => {
+                      const ed = edits[car.car_id] || { price: String(car.price), status: car.status };
+                      const dirty = ed.price !== String(car.price) || ed.status !== car.status;
+                      return (
+                        <tr key={car.car_id}>
+                          <td className="p-3 font-medium">{car.year} {car.make} {car.model} {car.variant || ""} <span className="text-xs text-slate-400">({car.car_id})</span></td>
+                          <td className="p-3 text-xs">{car.reg_no || "—"}</td>
+                          <td className="p-3">{car.branch}</td>
+                          <td className="p-3">{waiting_count || "—"}</td>
+                          <td className="p-3">
+                            {data?.can_manage_stock ? (
+                              <input value={ed.price} type="number" onChange={(e) => setEdits({ ...edits, [car.car_id]: { ...ed, price: e.target.value } })} className="px-2 py-1 border rounded text-sm w-28" />
+                            ) : `₹${car.price.toLocaleString()}`}
+                          </td>
+                          <td className="p-3">
+                            {data?.can_manage_stock ? (
+                              <select value={ed.status} onChange={(e) => setEdits({ ...edits, [car.car_id]: { ...ed, status: e.target.value } })} className="px-2 py-1 border rounded text-sm">
+                                {["available", "reserved", "sold"].map((st) => <option key={st} value={st}>{st}</option>)}
+                              </select>
+                            ) : car.status}
+                          </td>
+                          <td className="p-3 whitespace-nowrap">
+                            {data?.can_manage_stock ? (
+                              <>
+                                <button disabled={!dirty} onClick={() => saveYard(car.car_id, car)} className="px-2.5 py-1 rounded bg-zinc-900 text-white text-xs disabled:opacity-30">Save</button>
+                                <button onClick={() => removeYard(car.car_id)} className="ml-2 text-xs text-red-600 hover:underline">Remove</button>
+                              </>
+                            ) : null}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             ) : null}
 
             <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">

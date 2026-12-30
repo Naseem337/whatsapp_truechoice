@@ -6,14 +6,16 @@ from __future__ import annotations
 import json
 from urllib.parse import quote
 
-from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi import APIRouter, BackgroundTasks, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
+from pydantic import BaseModel
 
-from app.api.common import _api_current, _client, _inbox_service, _require_marketing_or_boss
+from app.api.common import _api_current, _client, _inbox_service, _require_marketing_or_boss, _trigger_car_alerts
 from app.dashboard.authz import AuthPolicy, normalize_role
 from app.dashboard.inbox import PermissionDeniedError, WindowClosedError
 from app.dashboard.exports import stream_export_response
 from app.dashboard.service import DashboardError, DashboardService
+from app.inventory import yard_car_to_car
 from app.settings import SecretNotFound
 
 router = APIRouter(prefix="/api/v1/{client_id}", tags=["api-v1-staff"])
@@ -401,3 +403,145 @@ def _json_safe(v):
     if is_dataclass(v) and not isinstance(v, type):
         return _json_safe(asdict(v))
     return v
+
+
+# --------------------------------------------------------------------------- yard cars: edit / remove
+
+
+class _YardUpdateBody(BaseModel):
+    price: int | None = None
+    status: str = ""
+
+
+@router.post("/stock/{car_id}/update")
+def yard_car_update(request: Request, client_id: str, car_id: str, body: _YardUpdateBody,
+                    background_tasks: BackgroundTasks):
+    service, _, user = _api_current(request, client_id)
+    try:
+        car, matched, should_trigger = service.update_yard_car(user, car_id, price=body.price or None, status=body.status)
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if should_trigger:  # back to available or a lower price: tell waiting customers
+        background_tasks.add_task(_trigger_car_alerts, _client(request, client_id), yard_car_to_car(car))
+    return {"ok": True, "car_id": car.car_id, "status": car.status, "price": car.price, "matched": matched}
+
+
+@router.post("/stock/{car_id}/delete")
+def yard_car_delete(request: Request, client_id: str, car_id: str):
+    service, _, user = _api_current(request, client_id)
+    try:
+        car = service.delete_yard_car(user, car_id)
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True, "car_id": car.car_id}
+
+
+# --------------------------------------------------------------------------- team administration (Admin)
+
+
+@router.get("/team/options")
+def team_options(request: Request, client_id: str):
+    """Choices for the team screen: sections, capabilities, roles and the organisation summary."""
+    service, _, user = _api_current(request, client_id)
+    if not user.is_admin:
+        raise HTTPException(403, "Admin access required.")
+    return _json_safe({
+        "sections": service.available_sections(),
+        "capabilities": service.available_capabilities(),
+        "roles": service.available_roles(),
+        "branches": service.filters(user),
+        "staff": [{"username": r.user.username, "name": r.user.name} for r in service.team(user)],
+    })
+
+
+class _AccessBody(BaseModel):
+    role_label: str = ""
+    department: str = ""
+    reports_to: str = ""
+    showroom: str = ""
+    phone: str = ""
+    assigned_branches: list[str] = []
+    allowed_sections: list[str] = []
+    capabilities: list[str] = []
+
+
+@router.post("/team/{username}/access")
+def team_access(request: Request, client_id: str, username: str, body: _AccessBody):
+    service, _, user = _api_current(request, client_id)
+    try:
+        service.update_access(user, username, **body.model_dump())
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+class _RoleBody(BaseModel):
+    role: str
+    showroom: str = ""
+
+
+@router.post("/team/{username}/role")
+def team_role(request: Request, client_id: str, username: str, body: _RoleBody):
+    service, _, user = _api_current(request, client_id)
+    try:
+        service.update_role(user, username, body.role, body.showroom)
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+class _PinBody(BaseModel):
+    pin: str
+
+
+@router.post("/team/{username}/pin")
+def team_pin(request: Request, client_id: str, username: str, body: _PinBody):
+    service, _, user = _api_current(request, client_id)
+    try:
+        service.reset_pin(user, username, body.pin)
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+class _ActiveBody(BaseModel):
+    active: bool
+
+
+@router.post("/team/{username}/active")
+def team_active(request: Request, client_id: str, username: str, body: _ActiveBody):
+    service, _, user = _api_current(request, client_id)
+    try:
+        service.set_active(user, username, body.active)
+    except DashboardError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return {"ok": True}
+
+
+# --------------------------------------------------------------------------- bulk lead actions
+
+
+class _BulkBody(BaseModel):
+    keys: list[str]
+    temp: str = ""
+    stage: str = ""
+    assign_to: str = ""  # "__unassign__" clears the assignee
+
+
+@router.post("/leads/bulk")
+def leads_bulk(request: Request, client_id: str, body: _BulkBody):
+    """Set the rating, stage or assignee of up to 100 leads at once (checkboxes in the leads table)."""
+    service, _, user = _api_current(request, client_id)
+    if not (body.temp or body.stage or body.assign_to):
+        raise HTTPException(400, "Pick a rating, stage or person to apply.")
+    done, failed = 0, []
+    for key in body.keys[:100]:
+        try:
+            if body.assign_to:
+                service.assign_lead(user, key, None if body.assign_to == "__unassign__" else body.assign_to)
+            if body.temp or body.stage:
+                service.update(user, key, temp=body.temp or None, stage=body.stage or None, comment="", follow_up=None)
+            done += 1
+        except DashboardError as exc:
+            failed.append(str(exc))
+    return {"ok": True, "updated": done, "failed": len(failed), "errors": sorted(set(failed))[:5]}

@@ -27,6 +27,7 @@ interface LeadsRes {
   pages: number;
   counts: Record<string, number>;
   rooms: string[];
+  assignees: { username: string; name: string; role: string; showroom: string | null }[];
 }
 
 const TABS = [
@@ -44,11 +45,33 @@ export default function LeadsPage() {
   const [q, setQ] = useState("");
   const [page, setPage] = useState(1);
   const [data, setData] = useState<LeadsRes | null>(null);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [bulk, setBulk] = useState({ temp: "", stage: "", assign_to: "" });
+  const [msg, setMsg] = useState("");
+  const [reload, setReload] = useState(0);
 
   useEffect(() => {
     const qs = new URLSearchParams({ tab, showroom, q, page: String(page) });
     apiFetch<LeadsRes>(`/leads?${qs.toString()}`).then(setData).catch(() => {});
-  }, [tab, showroom, q, page]);
+    setPicked([]);
+  }, [tab, showroom, q, page, reload]);
+
+  async function applyBulk() {
+    try {
+      const res = await apiFetch<{ updated: number; failed: number; errors: string[] }>("/leads/bulk", {
+        method: "POST",
+        body: JSON.stringify({ keys: picked, ...bulk }),
+      });
+      setMsg(`Updated ${res.updated} lead(s).${res.failed ? ` ${res.failed} skipped: ${res.errors.join("; ")}` : ""}`);
+      setBulk({ temp: "", stage: "", assign_to: "" });
+      setReload((n) => n + 1);
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  const keysOnPage = (data?.cards || []).map((c) => c.key);
+  const allPicked = keysOnPage.length > 0 && keysOnPage.every((k) => picked.includes(k));
 
   const exportQs = `tab=${encodeURIComponent(tab)}&showroom=${encodeURIComponent(showroom)}&q=${encodeURIComponent(q)}`;
 
@@ -97,10 +120,39 @@ export default function LeadsPage() {
             </select>
           </div>
 
+          {msg ? <div className="p-2.5 text-sm bg-slate-100 rounded-lg">{msg}</div> : null}
+          {picked.length ? (
+            <div className="flex gap-2 flex-wrap items-center bg-zinc-900 text-white p-3 rounded-xl text-sm">
+              <span className="font-semibold">{picked.length} selected</span>
+              <select value={bulk.temp} onChange={(e) => setBulk({ ...bulk, temp: e.target.value })} className="px-2 py-1 rounded text-slate-900 text-xs">
+                <option value="">Rating…</option>
+                {["hot", "warm", "cold"].map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+              <select value={bulk.stage} onChange={(e) => setBulk({ ...bulk, stage: e.target.value })} className="px-2 py-1 rounded text-slate-900 text-xs">
+                <option value="">Stage…</option>
+                {me.stages.map((st) => <option key={st} value={st}>{me.stage_labels[st] || st}</option>)}
+              </select>
+              {(data?.assignees || []).length ? (
+                <select value={bulk.assign_to} onChange={(e) => setBulk({ ...bulk, assign_to: e.target.value })} className="px-2 py-1 rounded text-slate-900 text-xs">
+                  <option value="">Assign to…</option>
+                  <option value="__unassign__">Nobody (unassign)</option>
+                  {(data?.assignees || []).map((a) => <option key={a.username} value={a.username}>{a.name}{a.showroom ? ` · ${a.showroom}` : ""}</option>)}
+                </select>
+              ) : null}
+              <button disabled={!bulk.temp && !bulk.stage && !bulk.assign_to} onClick={applyBulk} className="px-3 py-1 rounded bg-white text-zinc-900 text-xs font-semibold disabled:opacity-40">
+                Apply
+              </button>
+              <button onClick={() => setPicked([])} className="ml-auto text-xs underline">Clear</button>
+            </div>
+          ) : null}
+
           <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
             <table className="w-full text-sm text-left">
               <thead className="bg-slate-50 border-b border-slate-200 text-xs text-slate-600 uppercase">
                 <tr>
+                  <th className="p-3 w-8">
+                    <input type="checkbox" aria-label="Select all" checked={allPicked} onChange={() => setPicked(allPicked ? [] : keysOnPage)} />
+                  </th>
                   <th className="p-3">Lead</th>
                   <th className="p-3">Status</th>
                   <th className="p-3">Looking for</th>
@@ -111,6 +163,14 @@ export default function LeadsPage() {
               <tbody className="divide-y divide-slate-100">
                 {(data?.cards || []).map((c) => (
                   <tr key={c.key} className={c.retry_overdue ? "bg-red-50" : "hover:bg-slate-50"}>
+                    <td className="p-3">
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${c.name}`}
+                        checked={picked.includes(c.key)}
+                        onChange={() => setPicked(picked.includes(c.key) ? picked.filter((k) => k !== c.key) : [...picked, c.key])}
+                      />
+                    </td>
                     <td className="p-3">
                       <Link href={leadHref(c.key)} className="font-semibold text-slate-900 hover:underline">{c.name}</Link>
                       <div className="text-xs text-slate-500">{c.phone_shown}</div>
@@ -133,7 +193,7 @@ export default function LeadsPage() {
                   </tr>
                 ))}
                 {data && data.cards.length === 0 ? (
-                  <tr><td colSpan={5} className="p-6 text-center text-slate-500">No leads found.</td></tr>
+                  <tr><td colSpan={6} className="p-6 text-center text-slate-500">No leads found.</td></tr>
                 ) : null}
               </tbody>
             </table>

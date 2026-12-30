@@ -879,8 +879,11 @@ def api_team(request: Request, client_id: str):
     service, _, user = _api_current(request, client_id)
     if not user.is_admin:
         raise HTTPException(403, "Boss access required.")
+    rows = _json_val(service.team(user))
+    for row in rows:  # never send PIN hashes to the browser
+        row.get("user", {}).pop("pin_hash", None)
     return _json_val({
-        "rows": service.team(user),
+        "rows": rows,
         "branches": service.filters(user),
         "roles": [{"key": r.key, "label": r.label} for r in _client(request, client_id).config.organization.roles],
     })
@@ -892,6 +895,13 @@ class _TeamAddBody(BaseModel):
     pin: str
     showroom: str = ""
     role: str = "sales_executive"
+    role_label: str = ""
+    department: str = ""
+    reports_to: str = ""
+    phone: str = ""
+    assigned_branches: list[str] = []
+    allowed_sections: list[str] = []
+    capabilities: list[str] = []
 
 
 @router.post("/team/add")
@@ -900,7 +910,12 @@ def api_team_add(request: Request, client_id: str, body: _TeamAddBody):
     if not user.is_admin:
         raise HTTPException(403, "Boss access required.")
     try:
-        service.add_salesman(user, body.username, body.name, body.pin, body.showroom or None, role=body.role)
+        service.add_salesman(
+            user, body.username, body.name, body.pin, body.showroom or None, role=body.role,
+            role_label=body.role_label, department=body.department, reports_to=body.reports_to,
+            phone=body.phone, assigned_branches=body.assigned_branches,
+            allowed_sections=body.allowed_sections, capabilities=body.capabilities,
+        )
     except DashboardError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}
