@@ -1,4 +1,4 @@
-"""FastAPI app factory: health check and the WhatsApp webhook (dashboard comes in step 12).
+"""FastAPI app factory: the WhatsApp webhook, the staff JSON API (/api/v1) and the staff website at "/".
 
 Run locally:  uvicorn app.main:app --port 8000
 """
@@ -16,16 +16,21 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api import staff as api_staff
 from app.api import v1 as api_v1
-from app.dashboard import routes as dashboard_routes
-from app.dashboard.routes import CsrfError
 from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
 from app.whatsapp import webhook
+
+
+# For the staff website served at "/" (Next.js inlines small boot scripts, hence 'unsafe-inline').
+WEB_CSP = ("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
+           "img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self'; "
+           "font-src 'self' data:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
 
 
 def create_app(runtime: Runtime | None = None) -> FastAPI:
@@ -64,18 +69,6 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
             allow_headers=["*"],
         )
 
-    @app.exception_handler(CsrfError)
-    async def _csrf_error_handler(_: Request, exc: CsrfError) -> HTMLResponse:
-        html = (
-            "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-            "<title>Session expired</title></head><body style='font-family:sans-serif;padding:40px;'>"
-            "<h1>Session expired, please reload the page</h1>"
-            "<p>Your security token expired or was missing. Please go back, reload the page, and try again.</p>"
-            f"<p><a href='/d/{exc.client_id}/'>Reload dashboard</a></p>"
-            "</body></html>"
-        )
-        return HTMLResponse(html, status_code=403)
-
     _REQ_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
     @app.middleware("http")
@@ -87,20 +80,24 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "DENY")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if request.url.path.startswith("/api/"):
+        path = request.url.path
+        if path.startswith("/api/"):
             response.headers.setdefault("Cache-Control", "no-store")
+        elif path.startswith("/_next/static/"):  # file names carry a content hash
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif not path.startswith(("/webhook", "/health")):
+            response.headers.setdefault("Cache-Control", "no-cache")  # pages: always check for a new deploy
+            response.headers.setdefault("Content-Security-Policy", WEB_CSP)
         return response
 
     app.include_router(webhook.router)
-    app.include_router(dashboard_routes.router)
     app.include_router(api_v1.router)
-    app.mount("/dash-static", StaticFiles(directory=dashboard_routes.STATIC), name="dash-static")
+    app.include_router(api_staff.router)
 
-    @app.get("/")
-    def root() -> RedirectResponse:
-        clients = sorted(runtime.clients)
-        target = f"/d/{clients[0]}/" if clients else "/health"
-        return RedirectResponse(url=target, status_code=302)
+    @app.get("/d/{rest:path}")
+    def old_dashboard(rest: str) -> RedirectResponse:
+        """The old server-rendered dashboard is gone; saved links and installed phone apps land on the new site."""
+        return RedirectResponse(url="/", status_code=301)
 
     @app.get("/health")
     def health() -> dict[str, object]:
@@ -125,7 +122,7 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
         from fastapi.responses import JSONResponse
         from app.dashboard.auth import Sessions
         from app.dashboard.authz import normalize_role
-        from app.dashboard.routes import COOKIE
+        from app.api.common import COOKIE
         from app.storage.pg_backup import collect_system_health
 
         metrics_token = (os.environ.get("METRICS_TOKEN") or "").strip()
@@ -151,6 +148,16 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
                     return JSONResponse({"detail": "Admin role required for system metrics."}, status_code=403)
                 return collect_system_health(runtime.repo, settings, include_global=True)
         return JSONResponse({"detail": "Authentication required for system metrics."}, status_code=401)
+
+    # The staff website (Next.js in web/, built to plain files) at "/". Mounted last, so every route above
+    # (webhook, /api/v1, /health, ...) wins. Without a build (tests, bare checkout) "/" points to /health.
+    web_dist = settings.web_dist
+    if (web_dist / "index.html").is_file():
+        app.mount("/", StaticFiles(directory=web_dist, html=True), name="web")
+    else:
+        @app.get("/")
+        def root() -> RedirectResponse:
+            return RedirectResponse(url="/health", status_code=302)
 
     return app
 

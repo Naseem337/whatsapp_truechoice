@@ -4,7 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch, downloadExport } from "@/lib/api";
+import { apiFetch, downloadExport, leadHref } from "@/lib/api";
 
 interface PipeCard {
   key: string;
@@ -43,7 +43,7 @@ export default function PipelinePage() {
   async function moveCard(key: string, stage: string) {
     if (!stage) return;
     if (stage === "sold") {
-      router.push(`/lead/${key}?stage=sold`);
+      router.push(leadHref(key, "stage=sold"));
       return;
     }
     let reason = "";
@@ -122,7 +122,7 @@ export default function PipelinePage() {
                         className={`p-3 rounded-lg border text-sm space-y-1.5 ${c.stale ? "bg-red-50 border-red-300" : "bg-white border-slate-200"}`}
                       >
                         <div className="flex justify-between items-center gap-1">
-                          <Link href={`/lead/${c.key}`} className="font-semibold hover:underline">{c.name}</Link>
+                          <Link href={leadHref(c.key)} className="font-semibold hover:underline">{c.name}</Link>
                           <span className="text-xs px-1.5 py-0.5 rounded bg-slate-100">{c.temp}</span>
                         </div>
                         {(c.stage === "waiting_for_stock" || c.stage === "nurture") ? (

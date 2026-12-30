@@ -30,3 +30,20 @@ def clock() -> FixedClock:
 @pytest.fixture
 def clients_dir() -> Path:
     return CLIENTS_DIR
+
+
+@pytest.fixture
+def api_login():
+    """Log a TestClient in to the staff API: api_login(client, "truechoice", "admin", "boss-pass").
+    Sets the Bearer header on the client for later calls and returns the login response."""
+
+    def _login(client, client_id: str, username: str, pin: str, *, expect_ok: bool = True):
+        client.headers.pop("Authorization", None)
+        client.cookies.clear()
+        res = client.post(f"/api/v1/{client_id}/auth/login", json={"username": username, "pin": pin})
+        if expect_ok:
+            assert res.status_code == 200, res.text
+            client.headers["Authorization"] = f"Bearer {res.json()['token']}"
+        return res
+
+    return _login

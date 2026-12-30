@@ -75,7 +75,7 @@ def test_lead_key_migration_backfills_and_is_idempotent(tmp_path: Path):
         repo.close()
 
 
-def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch):
+def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "scale-test-secret")
     get_settings.cache_clear()
 
@@ -122,12 +122,12 @@ def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         with TestClient(create_app(rt), follow_redirects=False) as client:
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
+            api_login(client, CID, "admin", "boss-pass")
 
             queries: list[str] = []
             repo._connection.set_trace_callback(queries.append)
             try:
-                res = client.get(f"/d/{CID}/leads?tab=hot&page=2")
+                res = client.get(f"/api/v1/{CID}/leads?tab=hot&page=2")
             finally:
                 repo._connection.set_trace_callback(None)
 
@@ -139,13 +139,13 @@ def test_5000_leads_page_loads_with_bounded_queries(tmp_path: Path, monkeypatch)
             repo.save_rating(
                 Rating(CID, target_phone, NOW - timedelta(minutes=90), temp="hot", reason="UniqueNeedle Creta", showroom="Cochin", lead_key=svc.key(target_phone))
             )
-            search_res = client.get(f"/d/{CID}/leads?tab=hot&q=UniqueNeedle")
+            search_res = client.get(f"/api/v1/{CID}/leads?tab=hot&q=UniqueNeedle")
             assert search_res.status_code == 200
             assert "UniqueNeedle Creta" in search_res.text
-            assert "Page 1 of 1" in search_res.text
+            assert search_res.json()["pages"] == 1
 
             # Searching literal '%' must NOT act as a wildcard returning all 5,000 leads
-            pct_res = client.get(f"/d/{CID}/leads?tab=hot&q=%25")
+            pct_res = client.get(f"/api/v1/{CID}/leads?tab=hot&q=%25")
             assert pct_res.status_code == 200
             assert "UniqueNeedle Creta" not in pct_res.text
     finally:
@@ -221,7 +221,7 @@ def test_save_rating_with_empty_lead_key_computes_automatically(tmp_path: Path):
         repo.close()
 
 
-def test_webhook_lead_without_dashboard_service_has_lead_key_and_opens(tmp_path: Path, monkeypatch):
+def test_webhook_lead_without_dashboard_service_has_lead_key_and_opens(tmp_path: Path, monkeypatch, api_login):
     import hashlib
     import hmac
     import json
@@ -286,8 +286,8 @@ def test_webhook_lead_without_dashboard_service_has_lead_key_and_opens(tmp_path:
                 assert saved is not None and saved.lead_key != ""
 
                 # Opening /lead/{key} succeeds (200 OK)
-                assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-                lead_page = client.get(f"/d/{CID}/lead/{saved.lead_key}")
+                api_login(client, CID, "admin", "boss-pass")
+                lead_page = client.get(f"/api/v1/{CID}/lead/{saved.lead_key}")
                 assert lead_page.status_code == 200
     finally:
         repo.close()

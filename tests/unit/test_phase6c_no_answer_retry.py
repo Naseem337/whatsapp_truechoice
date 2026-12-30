@@ -8,7 +8,6 @@ from fastapi.testclient import TestClient
 from app.alerts.engine import AlertEngine
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard.auth import Sessions
 from app.dashboard.service import DashboardService
 from app.inventory import Car
 from app.main import create_app
@@ -52,25 +51,7 @@ class _EmptyInventory:
         return []
 
 
-def _csrf_client(raw_client: TestClient, secret: str):
-    sessions = Sessions(secret)
-
-    class _Wrapped:
-        def post(self, url: str, *, data=None, **kw):
-            if "/login" not in url and "/api/" not in url and "json" not in kw:
-                ck = raw_client.cookies.get("tc_session")
-                u = sessions.read(ck, CID) if ck else None
-                if u:
-                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-            return raw_client.post(url, data=data, **kw)
-
-        def __getattr__(self, name: str):
-            return getattr(raw_client, name)
-
-    return _Wrapped()
-
-
-def test_retry_scheduled_at_plus_2h(tmp_path: Path, monkeypatch):
+def test_retry_scheduled_at_plus_2h(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6c-secret")
     get_settings.cache_clear()
 
@@ -90,34 +71,34 @@ def test_retry_scheduled_at_plus_2h(tmp_path: Path, monkeypatch):
         key_retry = svc.key(phone_retry)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6c-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "mm1", "1111")
 
-            resp = client.post(f"/d/{CID}/lead/{key_retry}/update", data={"call_outcome": "no_answer"})
-            assert resp.status_code == 303
+            resp = client.post(f"/api/v1/{CID}/lead/{key_retry}/update", json={"call_outcome": "no_answer"})
+            assert resp.status_code == 200, resp.text
 
             r = repo.get_rating(CID, phone_retry)
             assert r.call_attempts == 1
             assert r.next_retry_at == NOW + timedelta(hours=2)
             assert r.follow_up_at == NOW + timedelta(hours=2)
 
-            lead_html = client.get(f"/d/{CID}/lead/{key_retry}").text
-            assert "Attempt 1 of 3" in lead_html
+            card = client.get(f"/api/v1/{CID}/lead/{key_retry}").json()["card"]
+            assert (card["call_attempts"], card["retry_max_attempts"]) == (1, 3)
 
             # Log 2nd failure (busy) and simulate time past next_retry_at -> due retry appears before plain warm
-            resp2 = client.post(f"/d/{CID}/lead/{key_retry}/update", data={"call_outcome": "busy"})
-            assert resp2.status_code == 303
+            resp2 = client.post(f"/api/v1/{CID}/lead/{key_retry}/update", json={"call_outcome": "busy"})
+            assert resp2.status_code == 200
             r2 = repo.get_rating(CID, phone_retry)
             assert r2.call_attempts == 2
             # Move next_retry_at into the past so it is due/overdue now
             r2.next_retry_at = NOW - timedelta(minutes=10)
             repo.save_rating(r2)
 
-            queue_html = client.get(f"/d/{CID}/leads?tab=warm").text
-            assert "Attempt 2 of 3" in queue_html
-            assert "Overdue" in queue_html
-            assert queue_html.index("RetryLead") < queue_html.index("PlainWarm")
+            cards = client.get(f"/api/v1/{CID}/leads?tab=warm").json()["cards"]
+            names = [c["name"] for c in cards]
+            retry = cards[names.index("RetryLead")]
+            assert retry["call_attempts"] == 2 and retry["retry_overdue"] is True
+            assert names.index("RetryLead") < names.index("PlainWarm")
     finally:
         repo.close()
 
@@ -318,7 +299,7 @@ def test_call_hours_moves_retry_and_queues_template_until_opening(tmp_path: Path
         repo.close()
 
 
-def test_first_no_answer_sends_immediately_via_background_task_and_no_double_send(tmp_path: Path, monkeypatch):
+def test_first_no_answer_sends_immediately_via_background_task_and_no_double_send(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6c-secret")
     get_settings.cache_clear()
 
@@ -338,12 +319,11 @@ def test_first_no_answer_sends_immediately_via_background_task_and_no_double_sen
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
         rt.clients[CID].alerts = AlertEngine(cfg, repo, lambda: _EmptyInventory(), fake_wa, FixedClock(NOW))
 
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6c-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "mm1", "1111")
 
-            resp = client.post(f"/d/{CID}/lead/{key}/update", data={"call_outcome": "no_answer"})
-            assert resp.status_code == 303
+            resp = client.post(f"/api/v1/{CID}/lead/{key}/update", json={"call_outcome": "no_answer"})
+            assert resp.status_code == 200
             # BackgroundTasks ran during request lifecycle and sent immediately
             assert len(fake_wa.sent_templates) == 1
             assert fake_wa.sent_templates[0][1] == "tc_tried_calling"

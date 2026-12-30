@@ -19,6 +19,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DATA_DIR = PROJECT_ROOT / "data"
+WEAK_SESSION_SECRETS = {"", "change-me", "changeme", "secret"}
+MIN_SESSION_SECRET_LEN = 32
 log = logging.getLogger(__name__)
 
 
@@ -27,7 +29,7 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_file=PROJECT_ROOT / ".env", extra="ignore")
 
-    app_env: Literal["local", "test", "production", "aws", "railway"] = "local"
+    app_env: Literal["local", "test", "production", "aws", "railway", "demo"] = "local"
     env: str = ""
     log_level: str = "INFO"
     clients_dir: Path = PROJECT_ROOT / "clients"
@@ -47,6 +49,7 @@ class Settings(BaseSettings):
     alerts_every_minutes: int = 0
     trusted_proxy_hops: int = 1
     cors_origins: str = ""
+    web_dist: Path = PROJECT_ROOT / "web" / "out"  # the built staff website (npm run build in web/)
     aws_region: str = "ap-south-1"
 
     @property
@@ -79,6 +82,24 @@ class Settings(BaseSettings):
             msg = f"Refusing to start in production: DATA_DIR '{self.data_dir}' is not writable ({exc})."
             log.error(msg)
             raise RuntimeError(msg) from exc
+
+    @property
+    def is_deployed(self) -> bool:
+        """Running on a real server (Railway/AWS/production), not on a laptop or in tests."""
+        return self.is_production or self.app_env in ("railway", "aws")
+
+    def validate_session_secret(self) -> None:
+        """SESSION_SECRET signs every login cookie and keys stored lead data (and is the backup key when
+        BACKUP_ENCRYPTION_KEY is unset). On a server, refuse to start with the default or a short one."""
+        if not self.is_deployed:
+            return
+        secret = self.session_secret.strip()
+        if secret in WEAK_SESSION_SECRETS or len(secret) < MIN_SESSION_SECRET_LEN:
+            msg = (f"Refusing to start: SESSION_SECRET is missing, the default, or shorter than "
+                   f"{MIN_SESSION_SECRET_LEN} characters. Generate one with: "
+                   f"python -c \"import secrets; print(secrets.token_urlsafe(32))\"")
+            log.error(msg)
+            raise RuntimeError(msg)
 
     def validate_database_config(self) -> None:
         """Fail closed if PostgreSQL is selected without valid DSN (never fall back to SQLite)."""

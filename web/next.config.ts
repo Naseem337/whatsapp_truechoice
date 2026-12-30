@@ -1,26 +1,14 @@
 import type { NextConfig } from "next";
 
+// The site is built to plain files (web/out) that the bot server itself serves at "/", so there is
+// one Railway service and one address. Security headers are set by the bot server (app/main.py).
 const nextConfig: NextConfig = {
+  output: "export",
+  trailingSlash: true, // /leads/ -> leads/index.html, which the bot server finds as a folder page
+  images: { unoptimized: true },
   reactStrictMode: true,
   experimental: {
     cpus: 2,
-  },
-  async headers() {
-    return [
-      {
-        source: "/:path*",
-        headers: [
-          { key: "X-Content-Type-Options", value: "nosniff" },
-          { key: "X-Frame-Options", value: "DENY" },
-          { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-          {
-            key: "Content-Security-Policy",
-            value:
-              "default-src 'self'; script-src 'self' 'unsafe-inline' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; media-src 'self' data: blob:; connect-src 'self' http://127.0.0.1:8000 http://localhost:8000 https:; frame-ancestors 'none';",
-          },
-        ],
-      },
-    ];
   },
 };
 

@@ -17,17 +17,20 @@ from app.core.phone import normalize_phone
 from app.dashboard.auth import ADMIN_USERNAME, LoginThrottle, Sessions, same_secret, verify_pin
 from app.dashboard.authz import CANONICAL_ROLES, AuthPolicy, normalize_role
 from app.dashboard.inbox import InboxService, PermissionDeniedError, WindowClosedError
-from app.dashboard.routes import (
+from app.api.common import (
     COOKIE,
     PAGE_SIZE,
+    _api_current,
     _client,
     _client_ip,
     _service,
+    _token_from_request,
     _trigger_call_retries,
     _trigger_car_alerts,
 )
 from app.dashboard.service import (
     PIPELINE_COLUMNS,
+    REMOVED_ROLES,
     STAGE_LABELS,
     TABS,
     DashboardError,
@@ -55,32 +58,6 @@ def _json_val(v: Any) -> Any:
     return v
 
 
-def _token_from_request(request: Request) -> str | None:
-    auth = request.headers.get("authorization") or ""
-    if auth.lower().startswith("bearer "):
-        tok = auth[7:].strip()
-        if tok:
-            return tok
-    return request.cookies.get(COOKIE)
-
-
-def _api_current(request: Request, client_id: str) -> tuple[DashboardService, Sessions, StaffUser]:
-    service, sessions = _service(request, client_id)
-    token = _token_from_request(request)
-    parsed = sessions.read_session(token, client_id)
-    if not parsed:
-        raise HTTPException(401, "Authentication required.")
-    username, token_ver = parsed
-    user = service.user(username)
-    if not user or not user.active or normalize_role(user.role) not in CANONICAL_ROLES:
-        raise HTTPException(401, "Authentication required.")
-    get_ver = getattr(service.repo, "get_auth_version", None)
-    if callable(get_ver) and get_ver(client_id, user.username) != token_ver:
-        raise HTTPException(401, "Session invalidated.")
-    is_revoked = getattr(service.repo, "is_session_revoked", None)
-    if callable(is_revoked) and is_revoked(token):
-        raise HTTPException(401, "Session revoked.")
-    return service, sessions, user
 
 
 def _serialize_user(user: StaffUser) -> dict[str, Any]:
@@ -135,7 +112,8 @@ def api_login(request: Request, client_id: str, body: _LoginBody):
     token = sessions.make(client_id, clean_user, auth_version=auth_ver)
     user = service.user(clean_user)
     resp = JSONResponse({"token": token, "user": _serialize_user(user) if user else None})
-    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=30 * 86400)
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
+    resp.set_cookie(COOKIE, token, httponly=True, samesite="lax", max_age=30 * 86400, secure=secure)
     return resp
 
 
@@ -226,27 +204,17 @@ def api_new_lead(request: Request, client_id: str, body: _NewLeadBody):
     _, _, user = _api_current(request, client_id)
     if not user.has_section("new_lead"):
         raise HTTPException(403, "Forbidden")
-    try:
-        phone = normalize_phone(body.phone)
-        budget = int(float(body.budget_lakhs) * 100_000) if body.budget_lakhs.strip() else None
-        year = int(body.min_year) if body.min_year.strip() else None
-    except ValueError as exc:
-        raise HTTPException(400, str(exc)) from exc
+    if not user.has_capability("edit"):
+        raise HTTPException(403, "Permission denied.")
+    # Only the admin picks the branch; everyone else's lead is filed under their own showroom.
+    showroom = (body.showroom or None) if user.is_admin else user.showroom
     try:
         message = runtime.leads.create_from_form(
-            phone,
-            name=body.name,
-            models_text=body.models,
-            budget_max=budget,
-            min_year=year,
-            fuel=body.fuel,
-            gearbox=body.gearbox,
-            body_type=body.body_type,
-            notes=body.notes,
-            consent=body.consent,
-            username=user.username,
-            showroom=body.showroom,
+            username=user.username, name=body.name, phone_raw=body.phone, models_text=body.models,
+            budget_lakh=body.budget_lakhs, fuel=body.fuel, gearbox=body.gearbox, body_type=body.body_type,
+            notes=body.notes, consent=body.consent, showroom=showroom,
         )
+        phone = normalize_phone(body.phone)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     service, _, _ = _api_current(request, client_id)
@@ -492,7 +460,8 @@ def api_inbox_conversations(
 
 
 @router.get("/inbox/{key}/messages")
-def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 50):
+def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 50,
+                       before_seq: int | None = None, after_seq: int | None = None):
     _, _, user = _api_current(request, client_id)
     if normalize_role(user.role) not in ("admin", "marketing_manager"):
         raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
@@ -502,7 +471,7 @@ def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 
 
     inbox = InboxService(_client(request, client_id), get_settings().session_secret)
     try:
-        data = inbox.get_messages(user, key, limit=limit)
+        data = inbox.get_messages(user, key, limit=limit, before_seq=before_seq, after_seq=after_seq)
     except PermissionDeniedError as exc:
         raise HTTPException(403, str(exc)) from exc
     except DashboardError as exc:
@@ -530,11 +499,11 @@ def api_inbox_reply(request: Request, client_id: str, key: str, body: _ReplyBody
         res = inbox.send_message(user, key, body.text, client_msg_id=body.client_msg_id, number_id=body.number_id)
     except PermissionDeniedError as exc:
         raise HTTPException(403, str(exc)) from exc
-    except WindowClosedError as exc:
-        raise HTTPException(409, str(exc)) from exc
+    except WindowClosedError as exc:  # the code tells the site to offer an approved template instead
+        return JSONResponse({"detail": str(exc), "error": str(exc), "code": "window_closed"}, status_code=409)
     except (ValueError, DashboardError) as exc:
         raise HTTPException(400, str(exc)) from exc
-    return _json_val(res)
+    return _json_val({"message": res})
 
 
 # --- Phase 4: Admin WhatsApp Account Management, Handovers & Unresolved Messages ---
@@ -902,10 +871,14 @@ def api_team(request: Request, client_id: str):
     service, _, user = _api_current(request, client_id)
     if not user.is_admin:
         raise HTTPException(403, "Boss access required.")
+    rows = _json_val(service.team(user))
+    for row in rows:  # never send PIN hashes to the browser
+        row.get("user", {}).pop("pin_hash", None)
     return _json_val({
-        "rows": service.team(user),
+        "rows": rows,
         "branches": service.filters(user),
         "roles": [{"key": r.key, "label": r.label} for r in _client(request, client_id).config.organization.roles],
+        "removed_roles": sorted(REMOVED_ROLES),
     })
 
 
@@ -915,6 +888,13 @@ class _TeamAddBody(BaseModel):
     pin: str
     showroom: str = ""
     role: str = "sales_executive"
+    role_label: str = ""
+    department: str = ""
+    reports_to: str = ""
+    phone: str = ""
+    assigned_branches: list[str] = []
+    allowed_sections: list[str] = []
+    capabilities: list[str] = []
 
 
 @router.post("/team/add")
@@ -923,7 +903,12 @@ def api_team_add(request: Request, client_id: str, body: _TeamAddBody):
     if not user.is_admin:
         raise HTTPException(403, "Boss access required.")
     try:
-        service.add_salesman(user, body.username, body.name, body.pin, body.showroom or None, role=body.role)
+        service.add_salesman(
+            user, body.username, body.name, body.pin, body.showroom or None, role=body.role,
+            role_label=body.role_label, department=body.department, reports_to=body.reports_to,
+            phone=body.phone, assigned_branches=body.assigned_branches,
+            allowed_sections=body.allowed_sections, capabilities=body.capabilities,
+        )
     except DashboardError as exc:
         raise HTTPException(400, str(exc)) from exc
     return {"ok": True}

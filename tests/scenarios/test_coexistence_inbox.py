@@ -15,7 +15,6 @@ from fastapi.testclient import TestClient
 
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard import routes
 from app.dashboard.auth import hash_pin
 from app.main import create_app
 from app.providers.llm import MockLLM
@@ -30,7 +29,7 @@ from app.storage.models import StaffUser
 from app.storage.sqlite_repo import SQLiteRepository
 
 CID = "truechoice"
-BASE = f"/d/{CID}"
+API = f"/api/v1/{CID}"
 PHONE_ID = "1414805245056988"
 WABA_ID = "998877665544"
 BIZ_DISPLAY = "919400000001"
@@ -152,7 +151,6 @@ def inbox_env(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, tmp_path: Path
 
     llm = MockLLM()
     stt = MockSTT()
-    routes._throttle._failures.clear()
     runtime = Runtime({CID: config}, repo, InboxSecrets(), clock, llm=llm, stt=stt)
 
     counter = iter(range(1, 9999))
@@ -179,39 +177,35 @@ def inbox_env(monkeypatch: pytest.MonkeyPatch, clients_dir: Path, tmp_path: Path
     repo.close()
 
 
-def _login_and_csrf(client: TestClient, username: str = "admin", pin: str = "boss-pass") -> str:
+def _sign_in(client: TestClient, username: str = "admin", pin: str = "boss-pass") -> str:
+    """Log in through the staff API and send the Bearer token from then on, as website B does."""
     client.cookies.clear()
-    res = client.post(f"{BASE}/login", data={"username": username, "pin": pin})
-    assert res.status_code == 303
-    page = client.get(f"{BASE}/inbox")
-    assert page.status_code == 200
-    m = re.search(r'<meta name="csrf-token" content="([^"]+)">', page.text)
-    assert m, "CSRF meta tag missing on inbox page"
-    return m.group(1)
+    client.headers.pop("Authorization", None)
+    res = client.post(f"{API}/auth/login", json={"username": username, "pin": pin})
+    assert res.status_code == 200, res.text
+    token = res.json()["token"]
+    client.headers["Authorization"] = f"Bearer {token}"
+    return token
 
 
 def test_inbox_auth_and_csrf_protection(inbox_env) -> None:
     client, *_ = inbox_env
-    assert client.get(f"{BASE}/inbox").status_code == 303
-    assert client.get(f"{BASE}/api/conversations").status_code == 401
-    assert client.post(f"{BASE}/api/conversations/abc/messages", json={"text": "hi"}).status_code == 401
+    assert client.get(f"{API}/inbox/conversations").status_code == 401
+    assert client.post(f"{API}/inbox/abc/reply", json={"text": "hi"}).status_code == 401
 
-    csrf = _login_and_csrf(client, "anil", "4821")
-    assert client.get(f"{BASE}/api/conversations").status_code == 200
-    # Missing or forged CSRF token is rejected with 403
-    assert client.post(f"{BASE}/api/conversations/abc/messages", json={"text": "hi"}).status_code == 403
-    assert client.post(
-        f"{BASE}/api/conversations/abc/messages",
-        json={"text": "hi"},
-        headers={"X-CSRF-Token": "forged-token"},
-    ).status_code == 403
-    assert csrf
+    token = _sign_in(client, "anil", "4821")
+    assert client.get(f"{API}/inbox/conversations").status_code == 200
+    # The session cookie alone (what a forged cross-site request carries) cannot send; a forged token cannot either
+    client.headers.pop("Authorization")
+    client.cookies.set("tc_session", token)
+    assert client.post(f"{API}/inbox/abc/reply", json={"text": "hi"}).status_code in (401, 403)
+    client.cookies.clear()
+    assert client.post(f"{API}/inbox/abc/reply", json={"text": "hi"}, headers={"Authorization": "Bearer forged-token"}).status_code == 401
 
     # Sales Executive and Branch Manager are denied private Marketing Manager WhatsApp inboxes (403)
     for denied_user in ("ben", "bm_cochin"):
-        assert client.post(f"{BASE}/login", data={"username": denied_user, "pin": "4821"}).status_code == 303
-        assert client.get(f"{BASE}/inbox").status_code == 403
-        assert client.get(f"{BASE}/api/conversations").status_code == 403
+        _sign_in(client, denied_user, "4821")
+        assert client.get(f"{API}/inbox/conversations").status_code == 403
 
 
 def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> None:
@@ -228,23 +222,22 @@ def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> N
     }]))
     assert r.status_code == 200 and r.json() == {"received": 1}
 
-    admin_csrf = _login_and_csrf(client, "admin", "boss-pass")
-    convs = client.get(f"{BASE}/api/conversations").json()
+    admin_csrf = _sign_in(client, "admin", "boss-pass")
+    convs = client.get(f"{API}/inbox/conversations").json()
     assert convs["total"] == 1 and convs["counts"]["unread"] == 1
     conv = convs["conversations"][0]
     key = conv["key"]
     assert conv["phone"] == CUSTOMER and conv["unread_count"] == 1 and conv["window_open"] is True
 
     # Mark read clears unread count
-    assert client.post(f"{BASE}/api/conversations/{key}/read", headers={"X-CSRF-Token": admin_csrf}).json()["unread_count"] == 0
-    assert client.get(f"{BASE}/api/conversations?filter=read").json()["total"] == 1
-    assert client.get(f"{BASE}/api/conversations?filter=unread").json()["total"] == 0
+    assert client.post(f"{API}/inbox/{key}/read").json()["unread_count"] == 0
+    assert client.get(f"{API}/inbox/conversations?filter=read").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?filter=unread").json()["total"] == 0
 
     # 3 & 4. Admin replies from dashboard -> sent via WhatsApp Cloud API -> recorded as dashboard_admin
     res_admin = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Showroom Makkaraparamba-il vandi kaanam sir.", "client_msg_id": "c1"},
-        headers={"X-CSRF-Token": admin_csrf},
     )
     assert res_admin.status_code == 200
     msg_admin = res_admin.json()["message"]
@@ -253,18 +246,16 @@ def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> N
     assert msg_admin["status"] == "sent"
     # Duplicate client_msg_id submission is blocked
     dup = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Showroom Makkaraparamba-il vandi kaanam sir.", "client_msg_id": "c1"},
-        headers={"X-CSRF-Token": admin_csrf},
     )
     assert dup.status_code == 400
 
     # 5 & 6. Salesman replies from dashboard -> recorded as dashboard_salesman with salesman's name
-    sales_csrf = _login_and_csrf(client, "anil", "4821")
+    sales_csrf = _sign_in(client, "anil", "4821")
     res_sales = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Njan Anil aanu, test drive ready aakkam.", "client_msg_id": "c2"},
-        headers={"X-CSRF-Token": sales_csrf},
     )
     assert res_sales.status_code == 200
     msg_sales = res_sales.json()["message"]
@@ -296,7 +287,7 @@ def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> N
         "text": {"body": "Location Google Maps link ayakkunnu."},
     }]))
 
-    thread = client.get(f"{BASE}/api/conversations/{key}/messages").json()["messages"]
+    thread = client.get(f"{API}/inbox/{key}/messages").json()["messages"]
     origins = [(m["origin"], m["text"]) for m in thread]
     assert origins == [
         ("customer", "Swift petrol undo?"),
@@ -311,7 +302,7 @@ def test_flows_customer_ai_admin_salesman_and_mobile_coexistence(inbox_env) -> N
         "timestamp": str(ts_base + 40), "type": "edit",
         "edit": {"original_message_id": "wamid.echo.mobile.1", "message": {"type": "text", "text": {"body": "Updated showroom map link"}}},
     }]))
-    edited_thread = client.get(f"{BASE}/api/conversations/{key}/messages").json()["messages"]
+    edited_thread = client.get(f"{API}/inbox/{key}/messages").json()["messages"]
     assert edited_thread[-1]["text"] == "Updated showroom map link" and edited_thread[-1]["edited"] is True
 
 
@@ -391,12 +382,12 @@ def test_coexistence_history_and_contact_sync_do_not_trigger_ai_or_fake_chats(in
     }
     assert _webhook_post(client, contact_payload).status_code == 200
 
-    _login_and_csrf(client)
-    convs = client.get(f"{BASE}/api/conversations").json()
+    _sign_in(client)
+    convs = client.get(f"{API}/inbox/conversations").json()
     assert convs["total"] == 1  # Random non-customer contact was NOT turned into a fake conversation
     c = convs["conversations"][0]
     assert c["name"] == "Faisal Malappuram" and c["unread_count"] == 0  # History sync did not inflate unread count
-    msgs = client.get(f"{BASE}/api/conversations/{c['key']}/messages").json()["messages"]
+    msgs = client.get(f"{API}/inbox/{c['key']}/messages").json()["messages"]
     assert [(m["origin"], m["status"]) for m in msgs] == [("customer", None), ("whatsapp_business_app", "read")]
 
 
@@ -408,13 +399,12 @@ def test_message_statuses_out_of_order_and_retry_failed_send(inbox_env) -> None:
         "from": CUSTOMER_WA, "id": "wamid.s.in", "timestamp": str(ts), "type": "text", "text": {"body": "Hi"},
     }]))
 
-    csrf = _login_and_csrf(client)
-    key = client.get(f"{BASE}/api/conversations").json()["conversations"][0]["key"]
+    csrf = _sign_in(client)
+    key = client.get(f"{API}/inbox/conversations").json()["conversations"][0]["key"]
 
     sent_msg = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Checking status progression"},
-        headers={"X-CSRF-Token": csrf},
     ).json()["message"]
     wa_id = sent_msg["wa_id"]
     assert sent_msg["status"] == "sent"
@@ -422,19 +412,18 @@ def test_message_statuses_out_of_order_and_retry_failed_send(inbox_env) -> None:
     # Out-of-order: 'read' arrives BEFORE 'delivered' -> must stay 'read', never downgrade to 'delivered'
     _webhook_post(client, _msg_envelope(statuses=[{"id": wa_id, "status": "read", "timestamp": str(ts + 10)}]))
     _webhook_post(client, _msg_envelope(statuses=[{"id": wa_id, "status": "delivered", "timestamp": str(ts + 5)}]))
-    msgs = client.get(f"{BASE}/api/conversations/{key}/messages").json()["messages"]
+    msgs = client.get(f"{API}/inbox/{key}/messages").json()["messages"]
     target = next(m for m in msgs if m["id"] == sent_msg["id"])
     assert target["status"] == "read"
 
     # Simulate temporary Graph API failure -> failed bubble stored -> Retry succeeds!
     sent_route.mock(return_value=httpx.Response(500, json={"error": {"message": "Temporary Meta outage", "code": 2}}))
     fail_res = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Will retry this message"},
-        headers={"X-CSRF-Token": csrf},
     )
     assert fail_res.status_code == 400
-    msgs_after_fail = client.get(f"{BASE}/api/conversations/{key}/messages").json()["messages"]
+    msgs_after_fail = client.get(f"{API}/inbox/{key}/messages").json()["messages"]
     failed_bubble = msgs_after_fail[-1]
     assert failed_bubble["status"] == "failed" and failed_bubble["can_retry"] is True
     assert "Temporary Meta outage" in failed_bubble["error"]
@@ -442,8 +431,7 @@ def test_message_statuses_out_of_order_and_retry_failed_send(inbox_env) -> None:
     # Restore Graph API and retry
     sent_route.mock(return_value=httpx.Response(200, json={"messages": [{"id": "wamid.retried.ok"}]}))
     retried = client.post(
-        f"{BASE}/api/conversations/{key}/retry/{failed_bubble['id']}",
-        headers={"X-CSRF-Token": csrf},
+        f"{API}/inbox/{key}/retry/{failed_bubble['id']}",
     )
     assert retried.status_code == 200
     assert retried.json()["message"]["status"] == "sent" and retried.json()["message"]["wa_id"] == "wamid.retried.ok"
@@ -459,46 +447,42 @@ def test_24h_window_closed_enforces_approved_templates_only(inbox_env) -> None:
 
     # Advance clock past 24 hours
     clock.advance(hours=25)
-    csrf = _login_and_csrf(client)
-    key = client.get(f"{BASE}/api/conversations").json()["conversations"][0]["key"]
+    csrf = _sign_in(client)
+    key = client.get(f"{API}/inbox/conversations").json()["conversations"][0]["key"]
 
     # Free-form text and attachments MUST be rejected with 409 window_closed
     blocked_text = client.post(
-        f"{BASE}/api/conversations/{key}/messages",
+        f"{API}/inbox/{key}/reply",
         json={"text": "Still looking for a Creta?"},
-        headers={"X-CSRF-Token": csrf},
     )
     assert blocked_text.status_code == 409 and blocked_text.json()["code"] == "window_closed"
 
     blocked_file = client.post(
-        f"{BASE}/api/conversations/{key}/attachments",
+        f"{API}/inbox/{key}/attachments",
         files={"file": ("brochure.pdf", b"%PDF-1.4 test", "application/pdf")},
-        headers={"X-CSRF-Token": csrf},
     )
     assert blocked_file.status_code == 409 and blocked_file.json()["code"] == "window_closed"
 
     # Templates endpoint lists ONLY APPROVED templates (filters out PENDING 'tc_unapproved_draft')
-    tpl_list = client.get(f"{BASE}/api/templates").json()
+    tpl_list = client.get(f"{API}/inbox/templates").json()
     assert tpl_list["available"] is True
     assert [t["name"] for t in tpl_list["templates"]] == ["tc_car_alert_2"]
 
     # Attempting to send an unapproved template is rejected
     bad_tpl = client.post(
-        f"{BASE}/api/conversations/{key}/templates",
+        f"{API}/inbox/{key}/templates",
         json={"template_name": "tc_unapproved_draft", "language": "en", "body_params": ["Car 1"]},
-        headers={"X-CSRF-Token": csrf},
     )
     assert bad_tpl.status_code == 400 and "not approved" in bad_tpl.json()["error"]
 
     # Sending the approved template succeeds outside the 24h window
     ok_tpl = client.post(
-        f"{BASE}/api/conversations/{key}/templates",
+        f"{API}/inbox/{key}/templates",
         json={
             "template_name": "tc_car_alert_2",
             "language": "en",
             "body_params": ["Hyundai Creta SX 2020, Rs 9.8 lakh", "Kia Seltos HTX 2021, Rs 10.5 lakh"],
         },
-        headers={"X-CSRF-Token": csrf},
     )
     assert ok_tpl.status_code == 200
     msg = ok_tpl.json()["message"]
@@ -515,20 +499,19 @@ def test_media_attachments_proxy_and_pagination(inbox_env) -> None:
         "type": "image", "image": {"id": "media-img-in", "mime_type": "image/jpeg", "caption": "My exchange car"},
     }]))
 
-    csrf = _login_and_csrf(client)
-    key = client.get(f"{BASE}/api/conversations").json()["conversations"][0]["key"]
+    csrf = _sign_in(client)
+    key = client.get(f"{API}/inbox/conversations").json()["conversations"][0]["key"]
 
     # Authenticated media proxy downloads customer's image; unknown media id returns 404
-    img_res = client.get(f"{BASE}/api/media/media-img-in")
+    img_res = client.get(f"{API}/inbox/media/media-img-in")
     assert img_res.status_code == 200 and img_res.content.startswith(b"\xff\xd8\xff")
-    assert client.get(f"{BASE}/api/media/unknown-foreign-media-id").status_code == 404
+    assert client.get(f"{API}/inbox/media/unknown-foreign-media-id").status_code == 404
 
     # Staff uploads a PDF document from the dashboard
     doc_res = client.post(
-        f"{BASE}/api/conversations/{key}/attachments",
+        f"{API}/inbox/{key}/attachments",
         files={"file": ("quote-swift.pdf", b"%PDF-1.4 quote bytes", "application/pdf")},
         data={"caption": "Indicative quote", "voice": "0"},
-        headers={"X-CSRF-Token": csrf},
     )
     assert doc_res.status_code == 200 and upload_route.called
     doc_msg = doc_res.json()["message"]
@@ -538,13 +521,12 @@ def test_media_attachments_proxy_and_pagination(inbox_env) -> None:
     # Pagination: add 6 messages and fetch 3 at a time using before_seq cursor
     for i in range(6):
         client.post(
-            f"{BASE}/api/conversations/{key}/messages",
+            f"{API}/inbox/{key}/reply",
             json={"text": f"Paged line {i}"},
-            headers={"X-CSRF-Token": csrf},
         )
-    page1 = client.get(f"{BASE}/api/conversations/{key}/messages?limit=3").json()
+    page1 = client.get(f"{API}/inbox/{key}/messages?limit=3").json()
     assert len(page1["messages"]) == 3 and page1["has_more"] is True
-    page2 = client.get(f"{BASE}/api/conversations/{key}/messages?limit=3&before_seq={page1['oldest_seq']}").json()
+    page2 = client.get(f"{API}/inbox/{key}/messages?limit=3&before_seq={page1['oldest_seq']}").json()
     assert len(page2["messages"]) == 3
     assert [m["text"] for m in page1["messages"]] == ["Paged line 3", "Paged line 4", "Paged line 5"]
     assert [m["text"] for m in page2["messages"]] == ["Paged line 0", "Paged line 1", "Paged line 2"]
@@ -564,20 +546,20 @@ def test_handoff_controls_filters_search_notes_permissions_and_sse(inbox_env) ->
         "type": "text", "text": {"body": "Ente 2017 Alto exchange cheyyanam"},
     }]))
 
-    admin_csrf = _login_and_csrf(client, "admin", "boss-pass")
+    admin_csrf = _sign_in(client, "admin", "boss-pass")
     # SSE stream delivers initial frame and replays missed events cleanly
-    sse_res = client.get(f"{BASE}/api/events?last_event_id=0&once=1")
+    sse_res = client.get(f"{API}/inbox/events?last_event_id=0&once=1")
     assert sse_res.status_code == 200 and "event: message.created" in sse_res.text
 
     # Filters & Search
-    assert client.get(f"{BASE}/api/conversations?filter=handoff").json()["total"] == 1
-    assert client.get(f"{BASE}/api/conversations?filter=ai_paused").json()["total"] == 1
-    assert client.get(f"{BASE}/api/conversations?filter=ai_active").json()["total"] == 0
-    assert client.get(f"{BASE}/api/conversations?q=Alto exchange").json()["total"] == 1
-    assert client.get(f"{BASE}/api/conversations?q=9847012345").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?filter=handoff").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?filter=ai_paused").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?filter=ai_active").json()["total"] == 0
+    assert client.get(f"{API}/inbox/conversations?search=Alto exchange").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?search=9847012345").json()["total"] == 1
 
-    key = client.get(f"{BASE}/api/conversations").json()["conversations"][0]["key"]
-    prof = client.get(f"{BASE}/api/conversations/{key}/profile").json()
+    key = client.get(f"{API}/inbox/conversations").json()["conversations"][0]["key"]
+    prof = client.get(f"{API}/inbox/{key}/profile").json()
     assert prof["header"]["handoff"] is True
     assert prof["header"]["paused_reason"] == "wants exchange valuation"
     assert "2017 Alto exchange for Swift" in (prof["profile"]["ai_summary"] or "")
@@ -585,45 +567,40 @@ def test_handoff_controls_filters_search_notes_permissions_and_sse(inbox_env) ->
 
     # Admin adds a note; Salesman adds a note; Salesman can edit own note, CANNOT edit/delete Admin's note
     admin_note = client.post(
-        f"{BASE}/api/conversations/{key}/notes",
+        f"{API}/inbox/{key}/notes",
         json={"text": "Manager note: offer fair exchange inspection at Makkaraparamba"},
-        headers={"X-CSRF-Token": admin_csrf},
     ).json()["note"]
 
-    sales_csrf = _login_and_csrf(client, "anil", "4821")
+    sales_csrf = _sign_in(client, "anil", "4821")
     sales_note = client.post(
-        f"{BASE}/api/conversations/{key}/notes",
+        f"{API}/inbox/{key}/notes",
         json={"text": "Anil note: spoke with customer, coming Saturday"},
-        headers={"X-CSRF-Token": sales_csrf},
     ).json()["note"]
 
     # Salesman edits own note -> 200
     edited = client.patch(
-        f"{BASE}/api/conversations/{key}/notes/{sales_note['id']}",
+        f"{API}/inbox/{key}/notes/{sales_note['id']}",
         json={"text": "Anil note: confirmed Saturday 11 AM"},
-        headers={"X-CSRF-Token": sales_csrf},
     )
     assert edited.status_code == 200 and edited.json()["note"]["updated_at"] is not None
 
     # Salesman tries to edit or delete Admin's note -> 403 Forbidden
     assert client.patch(
-        f"{BASE}/api/conversations/{key}/notes/{admin_note['id']}",
+        f"{API}/inbox/{key}/notes/{admin_note['id']}",
         json={"text": "tamper"},
-        headers={"X-CSRF-Token": sales_csrf},
     ).status_code == 403
     assert client.delete(
-        f"{BASE}/api/conversations/{key}/notes/{admin_note['id']}",
-        headers={"X-CSRF-Token": sales_csrf},
+        f"{API}/inbox/{key}/notes/{admin_note['id']}",
     ).status_code == 403
 
     # Internal notes are NEVER mixed into customer chat messages or activity history
-    chat_texts = [m["text"] for m in client.get(f"{BASE}/api/conversations/{key}/messages").json()["messages"]]
+    chat_texts = [m["text"] for m in client.get(f"{API}/inbox/{key}/messages").json()["messages"]]
     assert all("Manager note" not in t and "Anil note" not in t for t in chat_texts)
-    act_texts = [a["summary"] for a in client.get(f"{BASE}/api/conversations/{key}/activity").json()["activity"]]
+    act_texts = [a["summary"] for a in client.get(f"{API}/inbox/{key}/activity").json()["activity"]]
     assert all("Manager note" not in t and "Anil note" not in t for t in act_texts)
     assert any("Handoff" in t for t in act_texts)
 
     # Resume AI -> returns to AI Active
-    resumed = client.post(f"{BASE}/api/conversations/{key}/resume-ai", headers={"X-CSRF-Token": sales_csrf})
+    resumed = client.post(f"{API}/inbox/{key}/ai", json={"paused": False})
     assert resumed.status_code == 200 and resumed.json()["conversation"]["ai_state"] == "ai_active"
-    assert client.get(f"{BASE}/api/conversations?filter=ai_active").json()["total"] == 1
+    assert client.get(f"{API}/inbox/conversations?filter=ai_active").json()["total"] == 1

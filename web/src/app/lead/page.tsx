@@ -1,6 +1,5 @@
 "use client";
 
-import { useParams } from "next/navigation";
 import { FormEvent, useEffect, useState } from "react";
 import Shell from "@/components/Shell";
 import { apiFetch } from "@/lib/api";
@@ -38,7 +37,11 @@ interface LeadDetailRes {
 }
 
 export default function LeadDetailPage() {
-  const { key } = useParams<{ key: string }>();
+  // Static build: the lead is picked by ?key= (no per-lead page address).
+  const [key, setKey] = useState("");
+  useEffect(() => {
+    setKey(new URLSearchParams(window.location.search).get("key") || "");
+  }, []);
   const [data, setData] = useState<LeadDetailRes | null>(null);
   const [msg, setMsg] = useState("");
   const [callOutcome, setCallOutcome] = useState("");
@@ -58,7 +61,7 @@ export default function LeadDetailPage() {
   }
 
   useEffect(() => {
-    load();
+    if (key) load();
   }, [key]);
 
   async function saveUpdate(e: FormEvent) {
@@ -111,6 +114,28 @@ export default function LeadDetailPage() {
     }
   }
 
+  /** Logs the call (counts attempts, schedules the "tried calling" message) and opens the phone dialer. */
+  async function startCall() {
+    try {
+      const res = await apiFetch<{ tel: string }>(`/lead/${key}/call`, { method: "POST" });
+      load();
+      window.location.href = res.tel;
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
+  async function toggleBot() {
+    if (!data) return;
+    try {
+      await apiFetch(`/lead/${key}/ai`, { method: "POST", body: JSON.stringify({ paused: !data.card.paused }) });
+      setMsg(data.card.paused ? "The bot answers this customer again." : "Bot paused: staff handle this chat.");
+      load();
+    } catch (err: unknown) {
+      setMsg(err instanceof Error ? err.message : "Failed");
+    }
+  }
+
   return (
     <Shell title={data ? data.card.name : "Lead"}>
       {(me) => !data ? <div className="text-sm text-slate-500">Loading…</div> : (
@@ -122,6 +147,12 @@ export default function LeadDetailPage() {
               <div>Stage: <b>{me.stage_labels[data.card.stage] || data.card.stage}</b> · Temp: <b>{data.card.temp}</b></div>
               <div>Looking for: {data.card.interest || data.card.reason || "—"}</div>
               {data.card.call_attempts ? <div>Call attempts: {data.card.call_attempts} of {data.card.retry_max_attempts}</div> : null}
+              <div className="flex gap-2 pt-1 flex-wrap">
+                <button onClick={startCall} className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold">📞 Call</button>
+                <button onClick={toggleBot} className="px-3 py-1.5 rounded-lg border text-xs">
+                  {data.card.paused ? "Resume bot" : "Pause bot"}
+                </button>
+              </div>
             </section>
 
             <section className="bg-white border border-slate-200 rounded-xl p-4">

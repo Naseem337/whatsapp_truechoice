@@ -175,9 +175,9 @@ def test_pg_fastapi_auth_throttle_revocation_and_legacy_routes(tmp_path: Path, m
             replay = client.get(f"/api/v1/{cid}/auth/me", headers=headers)
             assert replay.status_code == 401
 
-            # Legacy Jinja2 login route renders cleanly
-            legacy = client.get(f"/d/{cid}/login")
-            assert legacy.status_code == 200
+            # Old dashboard links (/d/...) send people to the staff website at /
+            legacy = client.get(f"/d/{cid}/login", follow_redirects=False)
+            assert legacy.status_code == 301 and legacy.headers["location"] == "/"
     finally:
         _drop_test_db(db_name)
 

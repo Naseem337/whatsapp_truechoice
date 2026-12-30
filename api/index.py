@@ -15,7 +15,7 @@ sys.path.insert(0, str(ROOT))
 # Must be set before the app is imported. setdefault: values from the Vercel dashboard win.
 os.environ.setdefault("SQLITE_PATH", "/tmp/demo.sqlite3")
 os.environ.setdefault("ALERTS_EVERY_MINUTES", "0")
-os.environ.setdefault("APP_ENV", "aws")  # only a label; the setting has no Vercel value
+os.environ.setdefault("APP_ENV", "demo")  # the Vercel showcase: demo data only, never real customers
 os.environ.setdefault("TRUECHOICE_WHATSAPP_PHONE_NUMBER_ID", "demo")
 os.environ.setdefault("TRUECHOICE_WHATSAPP_TOKEN", "demo")  # never works: there is no real WhatsApp here
 os.environ.setdefault("TRUECHOICE_WHATSAPP_APP_SECRET", "demo")
@@ -30,10 +30,4 @@ _client_id = "truechoice"
 _runtime = app.state.runtime.get(_client_id)
 if not _runtime.repo.list_staff(_client_id, active_only=False):
     seed_demo(_runtime.repo, _client_id, os.environ.get("DEMO_PIN", "4821"), _runtime.clock.now())
-
-from fastapi.responses import RedirectResponse  # noqa: E402
-
-
-@app.get("/", include_in_schema=False)
-def _home() -> RedirectResponse:
-    return RedirectResponse(f"/d/{_client_id}/", status_code=307)
+# The staff website (web/out) is served at / by app.main when it has been built.

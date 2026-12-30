@@ -182,16 +182,18 @@ def test_session_revocation_across_legacy_media_exports_and_sse(tmp_path: Path):
     # Verify works before logout
     assert client.get(f"/api/v1/{CID}/notifications/stream?once=1", headers=hdrs).status_code == 200
     assert client.get(f"/api/v1/{CID}/analytics/overview", headers=hdrs).status_code == 200
-    assert client.get(f"/d/{CID}/", cookies={"tc_session": tok}, follow_redirects=False).status_code == 200
-    assert client.get(f"/d/{CID}/api/media/m_rev", cookies={"tc_session": tok}).status_code == 200
+    assert client.get(f"/api/v1/{CID}/auth/me", cookies={"tc_session": tok}).status_code == 200
+    assert client.get(f"/api/v1/{CID}/inbox/media/m_rev", headers=hdrs).status_code == 200
+    assert client.get(f"/api/v1/{CID}/leads/export?format=csv", headers=hdrs).status_code == 200
 
-    # Logout via API revokes token across BOTH JSON API and Legacy Jinja2/Media/SSE
+    # Logout revokes the token everywhere: JSON API, the cookie, media, exports and the inbox stream
     assert client.post(f"/api/v1/{CID}/auth/logout", headers=hdrs).status_code == 200
     assert client.get(f"/api/v1/{CID}/notifications/stream?once=1", headers=hdrs).status_code == 401
     assert client.get(f"/api/v1/{CID}/analytics/overview", headers=hdrs).status_code == 401
-    assert client.get(f"/d/{CID}/", cookies={"tc_session": tok}, follow_redirects=False).status_code == 303
-    assert client.get(f"/d/{CID}/api/media/m_rev", cookies={"tc_session": tok}).status_code == 401
-    assert client.get(f"/d/{CID}/api/events?once=1", cookies={"tc_session": tok}).status_code == 401
+    assert client.get(f"/api/v1/{CID}/auth/me", cookies={"tc_session": tok}).status_code == 401
+    assert client.get(f"/api/v1/{CID}/inbox/media/m_rev", headers=hdrs).status_code == 401
+    assert client.get(f"/api/v1/{CID}/leads/export?format=csv", headers=hdrs).status_code == 401
+    assert client.get(f"/api/v1/{CID}/inbox/events?once=1", headers=hdrs).status_code == 401
 
 
 def test_notification_center_filters_bulk_read_sse_and_reassignment_privacy(tmp_path: Path):

@@ -3,7 +3,7 @@
 import { useRouter } from "next/navigation";
 import { FormEvent, useState } from "react";
 import Shell from "@/components/Shell";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, leadHref } from "@/lib/api";
 
 export default function NewLeadPage() {
   const router = useRouter();
@@ -12,7 +12,7 @@ export default function NewLeadPage() {
   const [models, setModels] = useState("");
   const [budgetLakhs, setBudgetLakhs] = useState("");
   const [showroom, setShowroom] = useState("");
-  const [consent, setConsent] = useState(true);
+  const [consent, setConsent] = useState(false); // staff tick it only when the customer agreed
   const [err, setErr] = useState("");
 
   async function onSubmit(e: FormEvent) {
@@ -23,7 +23,7 @@ export default function NewLeadPage() {
         method: "POST",
         body: JSON.stringify({ phone, name, models, budget_lakhs: budgetLakhs, showroom, consent }),
       });
-      router.push(`/lead/${res.lead_key}`);
+      router.push(leadHref(res.lead_key));
     } catch (e: unknown) {
       setErr(e instanceof Error ? e.message : "Failed to create lead");
     }
@@ -52,13 +52,17 @@ export default function NewLeadPage() {
               <input value={budgetLakhs} onChange={(e) => setBudgetLakhs(e.target.value)} type="number" step="0.5" placeholder="8" className="w-full px-3 py-2 border rounded-lg text-sm" />
             </div>
           </div>
-          <div>
-            <label className="block text-xs font-medium mb-1">Branch</label>
-            <select value={showroom} onChange={(e) => setShowroom(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm">
-              <option value="">Select branch…</option>
-              {me.branches.map((b) => <option key={b} value={b}>{b}</option>)}
-            </select>
-          </div>
+          {me.user.is_admin ? (
+            <div>
+              <label className="block text-xs font-medium mb-1">Branch</label>
+              <select value={showroom} onChange={(e) => setShowroom(e.target.value)} className="w-full px-3 py-2 border rounded-lg text-sm">
+                <option value="">Select branch…</option>
+                {me.branches.map((b) => <option key={b} value={b}>{b}</option>)}
+              </select>
+            </div>
+          ) : (
+            <div className="text-xs text-slate-500">Branch: <b>{me.user.showroom || "—"}</b> (your own)</div>
+          )}
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
             <span>Customer agreed in person to WhatsApp car alerts</span>

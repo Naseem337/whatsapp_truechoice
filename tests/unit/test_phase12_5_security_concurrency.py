@@ -169,8 +169,9 @@ def test_multi_tenant_isolation_escalation_and_injection_safety(tmp_path: Path, 
                 assert client.get("/api/v1/truechoice/analytics/overview", headers={"Authorization": f"Bearer {tok_ex_a}"}).status_code == 403
                 assert client.get("/api/v1/truechoice/whatsapp/accounts", headers={"Authorization": f"Bearer {tok_ex_a}"}).status_code == 403
 
-                # Path traversal blocked on legacy media route
-                assert client.get("/d/truechoice/media/..%2f..%2fetc%2fpasswd").status_code in (400, 401, 403, 404)
+                # Path traversal blocked on the inbox media route (signed in, so the guard itself answers)
+                trav = client.get("/api/v1/truechoice/inbox/media/..%2f..%2fetc%2fpasswd", headers={"Authorization": f"Bearer {tok_a}"})
+                assert trav.status_code in (400, 404) and "root:" not in trav.text
 
                 # SQLi + Unicode + wildcard search safety
                 res = client.get("/api/v1/truechoice/search?q=മലയാളം", headers={"Authorization": f"Bearer {tok_a}"})

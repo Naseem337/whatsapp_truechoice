@@ -36,6 +36,14 @@ export default function Shell({ title, actions, children }: ShellProps) {
   const [searchResults, setSearchResults] = useState<GlobalSearchResult | null>(null);
   const [unreadNotifs, setUnreadNotifs] = useState<number>(0);
   const [liveConnected, setLiveConnected] = useState<boolean>(false);
+  const liveRef = useRef(false);
+  useEffect(() => {
+    // Installable as a phone app ("Add to Home screen").
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  }, []);
+  useEffect(() => {
+    liveRef.current = liveConnected;
+  }, [liveConnected]);
   const searchSeqRef = useRef<number>(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const lastEventIdRef = useRef<string>("");
@@ -135,7 +143,10 @@ export default function Shell({ title, actions, children }: ShellProps) {
 
     loadNotifs();
     connectStream();
-    const fallbackTimer = window.setInterval(loadNotifs, 30000);
+    // Only poll while the live stream is down (it pushes the unread count itself).
+    const fallbackTimer = window.setInterval(() => {
+      if (!liveRef.current && !document.hidden) loadNotifs();
+    }, 30000);
     return () => {
       active = false;
       setLiveConnected(false);

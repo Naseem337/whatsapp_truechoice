@@ -9,7 +9,6 @@ from app.alerts.engine import AlertEngine
 from app.conversation.router import MessageRouter
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard.auth import Sessions
 from app.dashboard.service import DashboardService
 from app.inventory import Car
 from app.main import create_app
@@ -79,24 +78,6 @@ class _FakePhotos:
         return f"media-{car.id}"
 
 
-def _csrf_client(raw_client: TestClient, secret: str):
-    sessions = Sessions(secret)
-
-    class _Wrapped:
-        def post(self, url: str, *, data=None, **kw):
-            if "/login" not in url and "/api/" not in url and "json" not in kw:
-                ck = raw_client.cookies.get("tc_session")
-                u = sessions.read(ck, CID) if ck else None
-                if u:
-                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-            return raw_client.post(url, data=data, **kw)
-
-        def __getattr__(self, name: str):
-            return getattr(raw_client, name)
-
-    return _Wrapped()
-
-
 def _sample_car(car_id: str = "TC-1001", model: str = "Creta", year: int = 2022, price: int = 850000) -> Car:
     return Car(
         id=car_id,
@@ -116,7 +97,7 @@ def _sample_car(car_id: str = "TC-1001", model: str = "Creta", year: int = 2022,
     )
 
 
-def test_waiting_stock_and_auto_match_role_access_403_for_executive(tmp_path: Path, monkeypatch):
+def test_waiting_stock_and_auto_match_role_access_403_for_executive(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6b-secret")
     get_settings.cache_clear()
 
@@ -130,43 +111,39 @@ def test_waiting_stock_and_auto_match_role_access_403_for_executive(tmp_path: Pa
         svc.add_salesman(boss, "se1", "Anil", "3333", "Cochin", role="sales_executive")
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6b-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api = f"/api/v1/{CID}"
+            # Sales executive: 403 on reads and on actions, and the sections are not in their login
+            me = api_login(client, CID, "se1", "3333").json()["user"]
+            assert "waiting_stock" not in me["sections"] and "auto_match_log" not in me["sections"]
+            assert client.get(f"{api}/waiting-stock").status_code == 403
+            assert client.get(f"{api}/auto-match-log").status_code == 403
+            assert client.post(f"{api}/waiting-stock/req1/check").status_code == 403
 
-            # Sales executive gets 403 on GET & POST, and no sidebar links
-            assert client.post(f"/d/{CID}/login", data={"username": "se1", "pin": "3333"}).status_code == 303
-            home_se = client.get(f"/d/{CID}/").text
-            assert "/waiting-stock" not in home_se
-            assert "/auto-match-log" not in home_se
-            assert client.get(f"/d/{CID}/waiting-stock").status_code == 403
-            assert client.get(f"/d/{CID}/auto-match-log").status_code == 403
-            assert client.post(f"/d/{CID}/waiting-stock/req1/check").status_code == 403
+            # Branch manager also gets 403
+            api_login(client, CID, "sm1", "2222")
+            assert client.get(f"{api}/waiting-stock").status_code == 403
+            assert client.get(f"{api}/auto-match-log").status_code == 403
 
-            # Sales manager also gets 403
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "2222"}).status_code == 303
-            assert client.get(f"/d/{CID}/waiting-stock").status_code == 403
-            assert client.get(f"/d/{CID}/auto-match-log").status_code == 403
+            # Marketing manager gets 200
+            api_login(client, CID, "mm1", "1111")
+            assert client.get(f"{api}/waiting-stock").status_code == 200
+            assert client.get(f"{api}/auto-match-log").status_code == 200
 
-            # Marketing manager gets 200 and sees sidebar links
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
-            ws_resp = client.get(f"/d/{CID}/waiting-stock")
-            assert ws_resp.status_code == 200
-            assert "/waiting-stock" in ws_resp.text
-            assert "/auto-match-log" in ws_resp.text
-            assert client.get(f"/d/{CID}/auto-match-log").status_code == 200
-
-            # Missing CSRF on POST returns 403
-            assert raw_client.post(f"/d/{CID}/waiting-stock/req1/close").status_code == 403
+            # The session cookie alone (no Bearer header) cannot change anything
+            token = client.headers.pop("Authorization").split(" ", 1)[1]
+            client.cookies.set("tc_session", token)
+            assert client.post(f"{api}/waiting-stock/req1/close").status_code in (401, 403)
 
             # Boss gets 200
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            assert client.get(f"/d/{CID}/waiting-stock").status_code == 200
-            assert client.get(f"/d/{CID}/auto-match-log").status_code == 200
+            api_login(client, CID, "admin", "boss-pass")
+            assert client.get(f"{api}/waiting-stock").status_code == 200
+            assert client.get(f"{api}/auto-match-log").status_code == 200
     finally:
         repo.close()
 
 
-def test_waiting_stock_check_matches_now_trigger(tmp_path: Path, monkeypatch):
+def test_waiting_stock_check_matches_now_trigger(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "p6b-secret")
     get_settings.cache_clear()
 
@@ -193,13 +170,13 @@ def test_waiting_stock_check_matches_now_trigger(tmp_path: Path, monkeypatch):
         client_rt = rt.clients[CID]
         client_rt.alerts = AlertEngine(cfg, repo, lambda: fake_inv, fake_wa, FixedClock(NOW), photos=lambda: _FakePhotos())
 
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "p6b-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "1111"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api = f"/api/v1/{CID}"
+            api_login(client, CID, "mm1", "1111")
 
             # Trigger "Check matches now"
-            resp = client.post(f"/d/{CID}/waiting-stock/{req.id}/check")
-            assert resp.status_code == 303
+            resp = client.post(f"{api}/waiting-stock/{req.id}/check")
+            assert resp.status_code == 200 and resp.json()["sent"] == 1
             assert len(fake_wa.sent_templates) == 1
             assert fake_wa.sent_templates[0][1] == "tc_car_alert_1"
 
@@ -208,21 +185,19 @@ def test_waiting_stock_check_matches_now_trigger(tmp_path: Path, monkeypatch):
 
             # Simulate WhatsApp status webhook updating message delivery/read
             repo.update_message_delivery(CID, alerts[0].wa_message_id, status="read")
-            log_html = client.get(f"/d/{CID}/auto-match-log").text
-            assert "Ramesh" in log_html
-            assert "TC-1001" in log_html
-            assert f"/d/{CID}/stock?q=TC-1001" in log_html
+            log = client.get(f"{api}/auto-match-log")
+            assert "Ramesh" in log.text and "TC-1001" in log.text
 
-            # Edit and Close also work on /waiting-stock
+            # Edit and Close also work
             edit_resp = client.post(
-                f"/d/{CID}/waiting-stock/{req.id}/edit",
-                data={"model": "Seltos", "min_year": "2022", "budget_max": "1200000", "fuel": "diesel", "notes": "White"},
+                f"{api}/waiting-stock/{req.id}/edit",
+                json={"model": "Seltos", "min_year": 2022, "budget_max": 1200000, "fuel": "diesel", "notes": "White"},
             )
-            assert edit_resp.status_code == 303
+            assert edit_resp.status_code == 200
             assert repo.get_requirement(CID, req.id).model == "Seltos"
 
-            close_resp = client.post(f"/d/{CID}/waiting-stock/{req.id}/close")
-            assert close_resp.status_code == 303
+            close_resp = client.post(f"{api}/waiting-stock/{req.id}/close")
+            assert close_resp.status_code == 200
             assert repo.get_requirement(CID, req.id).status == "fulfilled"
     finally:
         repo.close()

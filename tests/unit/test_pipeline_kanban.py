@@ -7,7 +7,6 @@ from fastapi.testclient import TestClient
 
 from app.core.client_config import load_client_config
 from app.core.clock import FixedClock
-from app.dashboard.auth import Sessions
 from app.dashboard.service import DashboardService
 from app.main import create_app
 from app.runtime import Runtime
@@ -27,25 +26,17 @@ class _Secrets:
         raise SecretNotFound(name)
 
 
-def _csrf_client(raw_client: TestClient, secret: str):
-    sessions = Sessions(secret)
-
-    class _Wrapped:
-        def post(self, url: str, *, data=None, **kw):
-            if "/login" not in url and "/api/" not in url and "json" not in kw:
-                ck = raw_client.cookies.get("tc_session")
-                u = sessions.read(ck, CID) if ck else None
-                if u:
-                    data = {**(data or {}), "csrf_token": sessions.csrf_token(ck, CID, u)}
-            return raw_client.post(url, data=data, **kw)
-
-        def __getattr__(self, name: str):
-            return getattr(raw_client, name)
-
-    return _Wrapped()
+def _cookie_only_post(client, url: str, body: dict) -> int:
+    """The same call with only the session cookie (no Bearer header), as a forged cross-site form would send it."""
+    token = client.headers.pop("Authorization").split(" ", 1)[1]
+    client.cookies.set("tc_session", token)
+    try:
+        return client.post(url, json=body).status_code
+    finally:
+        client.cookies.clear()
 
 
-def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: Path, monkeypatch):
+def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
     get_settings.cache_clear()
 
@@ -76,47 +67,44 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
         k_p = svc.key(p_p)
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
 
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "pipe-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
 
             # 1. Admin sees both branches on /pipeline, plus stale indicator and List|Board toggle
-            assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-            sm_pipe = client.get(f"/d/{CID}/pipeline").text
+            api_login(client, CID, "admin", "boss-pass")
+            sm_pipe = client.get(f"/api/v1/{CID}/pipeline").text
             assert "CochinCreta" in sm_pipe and "PattambiSwift" in sm_pipe
-            assert "4d (stale)" in sm_pipe
-            assert f"/d/{CID}/leads" in sm_pipe
+            stale_card = next(c for col in client.get(f"/api/v1/{CID}/pipeline").json()["cols"].values() for c in col if c["reason"] == "CochinCreta")
+            assert stale_card["stale"] is True and stale_card["days_in_stage"] == 4
 
             # Branch filter works for Sales Manager
-            sm_cochin = client.get(f"/d/{CID}/pipeline?showroom=Cochin").text
+            sm_cochin = client.get(f"/api/v1/{CID}/pipeline?showroom=Cochin").text
             assert "CochinCreta" in sm_cochin and "PattambiSwift" not in sm_cochin
 
             # 2. Branch Manager sees ONLY own branch
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_c", "pin": "2222"}).status_code == 303
-            bm_pipe = client.get(f"/d/{CID}/pipeline").text
+            api_login(client, CID, "bm_c", "2222")
+            bm_pipe = client.get(f"/api/v1/{CID}/pipeline").text
             assert "CochinCreta" in bm_pipe and "PattambiSwift" not in bm_pipe
 
             # 3. Sales Executive sees ONLY own leads, can move own lead, and CANNOT move another executive's lead
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303
-            se_pipe = client.get(f"/d/{CID}/pipeline").text
+            api_login(client, CID, "se_c", "3333")
+            se_pipe = client.get(f"/api/v1/{CID}/pipeline").text
             assert "CochinCreta" in se_pipe and "PattambiSwift" not in se_pipe
 
             # Unprotected POST (without CSRF) is rejected with 403
-            no_csrf = raw_client.post(f"/d/{CID}/lead/{k_c}/stage", data={"stage": "negotiation"})
-            assert no_csrf.status_code == 403
+            assert _cookie_only_post(client, f"/api/v1/{CID}/lead/{k_c}/stage", {"stage": "negotiation"}) in (401, 403)
+            api_login(client, CID, "se_c", "3333")
 
             # Moving another executive's lead returns 404
             other_move = client.post(
-                f"/d/{CID}/lead/{k_p}/stage",
-                data={"stage": "negotiation"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{k_p}/stage",
+                json={"stage": "negotiation"},
             )
             assert other_move.status_code == 404
 
             # Valid move writes stage history
             ok_move = client.post(
-                f"/d/{CID}/lead/{k_c}/stage",
-                data={"stage": "finance"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{k_c}/stage",
+                json={"stage": "finance"},
             )
             assert ok_move.status_code == 200
             assert repo.get_rating(CID, p_c).stage == "finance"
@@ -125,18 +113,16 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
 
             # Moving to Lost without a reason is rejected (400)
             bad_lost = client.post(
-                f"/d/{CID}/lead/{k_c}/stage",
-                data={"stage": "lost", "reason": "   "},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{k_c}/stage",
+                json={"stage": "lost", "reason": "   "},
             )
             assert bad_lost.status_code == 400
             assert repo.get_rating(CID, p_c).stage == "finance"
 
             # Moving to Lost WITH a reason succeeds and records the reason in history
             ok_lost = client.post(
-                f"/d/{CID}/lead/{k_c}/stage",
-                data={"stage": "lost", "reason": "Bought elsewhere"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{k_c}/stage",
+                json={"stage": "lost", "reason": "Bought elsewhere"},
             )
             assert ok_lost.status_code == 200
             assert repo.get_rating(CID, p_c).stage == "lost"
@@ -146,7 +132,7 @@ def test_pipeline_scoping_stale_highlight_stage_move_and_lost_reason(tmp_path: P
         repo.close()
 
 
-def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch):
+def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
     get_settings.cache_clear()
 
@@ -169,10 +155,9 @@ def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch):
         )
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "pipe-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
-            html = client.get(f"/d/{CID}/pipeline").text
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "sm1", "1111")
+            html = client.get(f"/api/v1/{CID}/pipeline").text
             for st in ("new", "contacted", "follow_up", "waiting_for_stock", "nurture"):
                 assert f"Mkt_{st}" not in html
             assert "SalesConvertedLead" in html
@@ -180,7 +165,7 @@ def test_unconverted_lead_is_not_on_pipeline(tmp_path: Path, monkeypatch):
         repo.close()
 
 
-def test_direct_post_stage_sold_returns_400(tmp_path: Path, monkeypatch):
+def test_direct_post_stage_sold_returns_400(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
     get_settings.cache_clear()
 
@@ -201,23 +186,22 @@ def test_direct_post_stage_sold_returns_400(tmp_path: Path, monkeypatch):
         key = svc.key(phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "pipe-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "sm1", "1111")
 
-            resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": "sold"})
+            resp = client.post(f"/api/v1/{CID}/lead/{key}/stage", json={"stage": "sold"})
             assert resp.status_code == 400
             assert repo.get_rating(CID, phone).stage == "negotiation"
 
             for mkt_stage in ("new", "follow_up", "waiting_for_stock", "nurture"):
-                back_resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": mkt_stage})
+                back_resp = client.post(f"/api/v1/{CID}/lead/{key}/stage", json={"stage": mkt_stage})
                 assert back_resp.status_code == 400
                 assert repo.get_rating(CID, phone).stage == "negotiation"
     finally:
         repo.close()
 
 
-def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Path, monkeypatch):
+def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
     get_settings.cache_clear()
 
@@ -244,20 +228,18 @@ def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Pat
         key = svc.key(phone)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "pipe-secret")
-            assert client.post(f"/d/{CID}/login", data={"username": "sm1", "pin": "1111"}).status_code == 303
+        with TestClient(create_app(rt), follow_redirects=False) as client:
+            api_login(client, CID, "sm1", "1111")
 
-            html = client.get(f"/d/{CID}/pipeline").text
-            assert "Creta" in html
-            assert "Waiting for Stock" in html
-            assert "Stock requirement active (read-only)" in html
+            html = client.get(f"/api/v1/{CID}/pipeline").text
+            card = next(c for col in client.get(f"/api/v1/{CID}/pipeline").json()["cols"].values() for c in col if c["reason"] == "WaitingCretaLead")
+            assert card["stage"] == "waiting_for_stock"
 
             assert repo.get_rating(CID, phone).stage == "waiting_for_stock"
             reqs = repo.list_requirements(CID, status="active")
             assert any(req.phone == phone and req.model == "Creta" for req in reqs)
 
-            move_resp = client.post(f"/d/{CID}/lead/{key}/stage", data={"stage": "negotiation"})
+            move_resp = client.post(f"/api/v1/{CID}/lead/{key}/stage", json={"stage": "negotiation"})
             assert move_resp.status_code == 400
             assert repo.get_rating(CID, phone).stage == "waiting_for_stock"
             reqs_after = repo.list_requirements(CID, status="active")
@@ -266,7 +248,7 @@ def test_waiting_for_stock_lead_keeps_requirement_after_board_view(tmp_path: Pat
         repo.close()
 
 
-def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, monkeypatch):
+def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, monkeypatch, api_login):
     monkeypatch.setenv("SESSION_SECRET", "pipe-secret")
     get_settings.cache_clear()
 
@@ -312,35 +294,35 @@ def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, mo
         key2 = svc.key(phone2)
 
         rt = Runtime({CID: cfg}, repo, _Secrets(), FixedClock(NOW))
-        with TestClient(create_app(rt), follow_redirects=False) as raw_client:
-            client = _csrf_client(raw_client, "pipe-secret")
+        with TestClient(create_app(rt), follow_redirects=False) as client:
 
             # Another executive cannot access or trigger Car found -> continue
-            assert client.post(f"/d/{CID}/login", data={"username": "se_p", "pin": "4444"}).status_code == 303
-            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code == 404
+            api_login(client, CID, "se_p", "4444")
+            assert client.post(f"/api/v1/{CID}/lead/{key1}/car-found", json={"stage": "test_drive"}).status_code == 404
 
             # Marketing manager is not owner or branch manager -> rejected (404 hidden by scoping)
-            assert client.post(f"/d/{CID}/login", data={"username": "mm1", "pin": "5555"}).status_code == 303
-            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "test_drive"}).status_code in (400, 403, 404)
+            api_login(client, CID, "mm1", "5555")
+            assert client.post(f"/api/v1/{CID}/lead/{key1}/car-found", json={"stage": "test_drive"}).status_code in (400, 403, 404)
 
             # Owner (se_c) sees the action on /pipeline
-            assert client.post(f"/d/{CID}/login", data={"username": "se_c", "pin": "3333"}).status_code == 303
-            html = client.get(f"/d/{CID}/pipeline").text
-            assert "Car found → continue" in html
-            assert f"/d/{CID}/lead/{key1}/car-found" in html
+            api_login(client, CID, "se_c", "3333")
+            html = client.get(f"/api/v1/{CID}/pipeline").text
+            card = next(c for col in client.get(f"/api/v1/{CID}/pipeline").json()["cols"].values() for c in col if c["reason"] == "WaitingSeltos")
+            assert card["key"] == key1 and card["stage"] == "waiting_for_stock"  # B shows "Car found → continue" for this stage
 
             # Missing CSRF token is rejected with 403
-            assert raw_client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "negotiation"}).status_code == 403
+            assert _cookie_only_post(client, f"/api/v1/{CID}/lead/{key1}/car-found", {"stage": "negotiation"}) in (401, 403)
+            api_login(client, CID, "se_c", "3333")
 
             # Invalid target stage (e.g. sold) is rejected with 400
-            assert client.post(f"/d/{CID}/lead/{key1}/car-found", data={"stage": "sold"}).status_code == 400
+            assert client.post(f"/api/v1/{CID}/lead/{key1}/car-found", json={"stage": "sold"}).status_code == 400
 
             # Owner triggers Car found -> continue to negotiation
             ok1 = client.post(
-                f"/d/{CID}/lead/{key1}/car-found",
-                data={"stage": "negotiation", "back": f"/d/{CID}/pipeline"},
+                f"/api/v1/{CID}/lead/{key1}/car-found",
+                json={"stage": "negotiation"},
             )
-            assert ok1.status_code == 303
+            assert ok1.status_code == 200
             assert repo.get_rating(CID, phone1).stage == "negotiation"
             assert repo.list_requirements(CID, status="active", phone=phone1) == []
             fulfilled1 = repo.list_requirements(CID, status="fulfilled", phone=phone1)
@@ -349,11 +331,10 @@ def test_car_found_continue_closes_requirement_and_moves_lead(tmp_path: Path, mo
             assert any("Car found" in a.text and "Negotiation" in a.text and "requirement closed" in a.text for a in acts1)
 
             # Branch manager (bm_c) can trigger Car found -> continue to test_drive for a branch lead
-            assert client.post(f"/d/{CID}/login", data={"username": "bm_c", "pin": "2222"}).status_code == 303
+            api_login(client, CID, "bm_c", "2222")
             ok2 = client.post(
-                f"/d/{CID}/lead/{key2}/car-found",
-                data={"stage": "test_drive"},
-                headers={"Accept": "application/json"},
+                f"/api/v1/{CID}/lead/{key2}/car-found",
+                json={"stage": "test_drive"},
             )
             assert ok2.status_code == 200
             assert repo.get_rating(CID, phone2).stage == "test_drive"

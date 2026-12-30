@@ -184,37 +184,31 @@ class _Secrets:
         raise SecretNotFound(name)
 
 
-def test_stock_page_shows_the_yard_form_and_adds_a_car(repo: SQLiteRepository, monkeypatch) -> None:
+def test_staff_api_adds_lists_and_removes_a_yard_car_by_plate(repo: SQLiteRepository, monkeypatch) -> None:
     monkeypatch.setenv("SESSION_SECRET", "yard-page-secret")
     get_settings.cache_clear()
     rt = Runtime({CID: load_client_config(CID, CLIENTS_DIR)}, repo, _Secrets(), FixedClock(NOW))
     with TestClient(create_app(rt), follow_redirects=False) as client:
-        assert client.post(f"/d/{CID}/login", data={"username": "admin", "pin": "boss-pass"}).status_code == 303
-        page = client.get(f"/d/{CID}/stock")
-        assert page.status_code == 200 and "Add yard car" in page.text and 'name="reg_no"' in page.text
-        token = client.cookies.get("csrf_token") or _csrf(page.text)
-        res = client.post(f"/d/{CID}/stock/add", data={
-            "csrf_token": token, "reg_no": "KL 14 A 3211", "branch": "Pattambi", "make": "Hyundai",
-            "model": "Creta", "year": "2021", "fuel": "diesel", "transmission": "manual", "price": "1150000",
-            "km_driven": "30000", "owners": "1"})
-        assert res.status_code == 303, res.text
-        assert [yc.reg_no for yc in repo.list_yard_cars(CID)] == ["KL 14 A 3211"]
-        assert "KL 14 A 3211" in client.get(f"/d/{CID}/stock").text  # staff see the plate on the dashboard
-        # Redirect URLs land in the server's access log and the browser history: never the plate.
-        dup = client.post(f"/d/{CID}/stock/add", data={
-            "csrf_token": token, "reg_no": "kl-14-a-3211", "branch": "Pattambi", "make": "Hyundai",
-            "model": "Creta", "year": "2021", "fuel": "diesel", "price": "1150000", "km_driven": "30000"})
+        login = client.post(f"/api/v1/{CID}/auth/login", json={"username": "admin", "pin": "boss-pass"})
+        h = {"Authorization": f"Bearer {login.json()['token']}"}
+        base = f"/api/v1/{CID}"
+        res = client.post(f"{base}/stock/add", headers=h, json={
+            "reg_no": "KL 10 B 7788", "branch": "Pattambi", "make": "Hyundai", "model": "Creta", "year": 2021,
+            "fuel": "diesel", "transmission": "manual", "price": 1150000, "km_driven": 30000, "owners": 1})
+        assert res.status_code == 200, res.text
+        assert [yc.reg_no for yc in repo.list_yard_cars(CID)] == ["KL 10 B 7788"]
+        rows = client.get(f"{base}/stock", headers=h).json()["yard_rows"]
+        assert [r["car"]["reg_no"] for r in rows] == ["KL 10 B 7788"]  # staff see the plate
+        missing = client.post(f"{base}/stock/add", headers=h, json={
+            "branch": "Pattambi", "make": "Hyundai", "model": "Creta", "year": 2021, "price": 1150000})
+        assert missing.status_code == 400  # the plate is required
+        dup = client.post(f"{base}/stock/add", headers=h, json={
+            "reg_no": "kl-10-b-7788", "branch": "Pattambi", "make": "Hyundai", "model": "Creta", "year": 2021,
+            "fuel": "diesel", "price": 1150000, "km_driven": 30000})
+        assert dup.status_code == 400 and len(repo.list_yard_cars(CID)) == 1  # same plate, other spelling
         car_id = repo.list_yard_cars(CID)[0].car_id
-        gone = client.post(f"/d/{CID}/stock/{car_id}/delete", data={"csrf_token": token})
-        assert repo.list_yard_cars(CID) == []
-        for r in (res, dup, gone):
-            location = r.headers["location"].upper()
-            assert "KL14A3211" not in location and "3211" not in location, location
-
-
-def _csrf(html: str) -> str:
-    import re
-
-    m = re.search(r'name="csrf_token" value="([^"]+)"', html)
-    assert m, "no csrf field on the page"
-    return m.group(1)
+        gone = client.post(f"{base}/stock/{car_id}/delete", headers=h)
+        assert gone.status_code == 200 and repo.list_yard_cars(CID) == []
+        # Error messages end up in browser consoles and logs: never the plate.
+        for r in (missing, dup, gone):
+            assert "7788" not in r.text, r.text

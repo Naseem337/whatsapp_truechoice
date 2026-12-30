@@ -311,7 +311,7 @@ def test_media_path_traversal_and_stt_telemetry(tmp_path: Path):
     tok = _login(client, "admin", "1234")
 
     # Path traversal blocked with 400
-    r_trav = client.get(f"/d/{CID}/api/media/..%5Csecret", cookies={"tc_session": tok})
+    r_trav = client.get(f"/api/v1/{CID}/inbox/media/..%5Csecret", headers={"Authorization": f"Bearer {tok}"})
     assert r_trav.status_code == 400
 
     # Active-content media served as attachment + nosniff
@@ -336,7 +336,7 @@ def test_media_path_traversal_and_stt_telemetry(tmp_path: Path):
             return b"<svg onload=alert(1)></svg>", "image/svg+xml"
 
     rt.clients[CID].whatsapp = _StubWA()
-    r_svg = client.get(f"/d/{CID}/api/media/m123", cookies={"tc_session": tok})
+    r_svg = client.get(f"/api/v1/{CID}/inbox/media/m123", headers={"Authorization": f"Bearer {tok}"})
     assert r_svg.status_code == 200
     assert r_svg.headers.get("x-content-type-options") == "nosniff"
     assert "attachment" in (r_svg.headers.get("content-disposition") or "")
