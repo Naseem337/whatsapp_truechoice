@@ -146,16 +146,19 @@ class _Photos:
 
     def __init__(self, log: list, inv: MockInventoryAdapter) -> None:
         self.log, self.inv = log, inv
+        self.numbers: list[str] = []  # the WhatsApp number each photo was tagged with
 
-    def send(self, phone: str, car_id: str) -> bool:
+    def send(self, phone: str, car_id: str, *, number_id: str = "") -> bool:
         self.log.append(("photo", car_id))
+        self.numbers.append(number_id)
         return True
 
     def find_car(self, car_id: str) -> Car | None:
         return self.inv.get_car(car_id)
 
-    def send_url(self, phone: str, car: Car, url: str, caption_text: str | None) -> bool:
+    def send_url(self, phone: str, car: Car, url: str, caption_text: str | None, *, number_id: str = "") -> bool:
         self.log.append(("url", url, caption_text))
+        self.numbers.append(number_id)
         return url != URLS[1]  # one photo fails: the rest still go
 
 
@@ -249,3 +252,32 @@ def test_unknown_car_details_get_the_sales_number_at_once(clients_dir, repo) -> 
     assert "scratches" in system and "don't ask whether they want it" in system
     assert "A photo of a part (engine" in system
     assert "asks a car detail we don't have (then give it at once" in sales_numbers.prompt_note(repo, "truechoice")
+
+
+# Bug 2026-12-30: photos were saved without the customer's WhatsApp number, so a marketing manager's
+# dashboard (which shows only the numbers they handle) left them out of the chat.
+def test_photos_are_tagged_with_the_number_the_customer_wrote_to(clients_dir, repo, monkeypatch) -> None:
+    inv, _ = stock(monkeypatch)
+
+    class _Agent:
+        def handle(self, phone: str, text_in: str, **kw) -> AgentReply:
+            return AgentReply("Here you go.", "en", photos=["TC-000002"], gallery=("TC-C1A218", list(URLS)))
+
+    log: list = []
+    photos = _Photos(log, inv)
+    router = MessageRouter(load_client_config("truechoice", clients_dir), repo, lambda: _Agent(), _WhatsApp(log),
+                           FixedClock(NOW), photos=lambda: photos)
+    router.handle(InboundMessage(id="wamid.in2", phone=PHONE, type="text", timestamp=NOW, text="photos",
+                                 number_id="NUM-2"))
+    assert photos.numbers and set(photos.numbers) == {"NUM-2"}
+
+
+def test_photo_sender_saves_the_number_on_the_message(clients_dir, repo, clock, monkeypatch) -> None:
+    inv = MockInventoryAdapter([car("TC-C1A218")])
+    sender = PhotoSender(load_client_config("truechoice", clients_dir), lambda: inv, WhatsAppClient("123", "t"),
+                         repo, clock, "ffmpeg")
+    monkeypatch.setattr(sender, "url_media_id", lambda url: "img-1")
+    monkeypatch.setattr(sender.whatsapp, "send_image", lambda phone, media_id, cap: "wamid.p1")
+    assert sender.send(PHONE, "TC-C1A218", number_id="NUM-2")
+    saved = repo.list_messages("truechoice", PHONE)[-1]
+    assert saved.meta["number_id"] == "NUM-2" and saved.number_id in ("", "NUM-2")  # column only on the v2 schema

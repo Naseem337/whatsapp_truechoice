@@ -277,7 +277,8 @@ class MessageRouter:
                 self.repo.add_message(Message(cid, phone, "in", f"[voice note: {problem}]", now,
                                               source="voice", id=msg.id, wa_id=msg.id, meta=in_meta))
                 replies = VOICE_PROBLEM_REPLY[problem]
-                ok = self._send(phone, replies.get(customer.language, replies["en"]), store=True, source="ai_agent")
+                ok = self._send(phone, replies.get(customer.language, replies["en"]), store=True, source="ai_agent",
+                                number_id=msg.number_id or "")
                 return "voice_problem" if ok else "send_failed"  # text only: no voice for problems
             in_meta = _inbound_meta(msg, duration_s=result.duration_s)
             text, source = result.text, "voice"
@@ -287,7 +288,8 @@ class MessageRouter:
             self.repo.add_message(Message(cid, phone, "in", body_fallback, now, source="customer",
                                           id=msg.id, wa_id=msg.id, meta=in_meta))
             reply_text = UNSUPPORTED_REPLY.get(customer.language, UNSUPPORTED_REPLY["en"])
-            return "unsupported" if self._send(phone, reply_text, store=True, source="ai_agent") else "send_failed"
+            return ("unsupported" if self._send(phone, reply_text, store=True, source="ai_agent",
+                                                number_id=msg.number_id or "") else "send_failed")
         else:
             self.whatsapp.mark_read(msg.id, typing=True)
 
@@ -311,19 +313,20 @@ class MessageRouter:
             else:
                 log.warning("Handoff requested for %s but no handoff service: %s", mask_phone(phone),
                             reply.handoff.reason)
-        outcome, question = self._send_reply(phone, reply, voice_out)
+        nid = msg.number_id or ""  # every message we store is tagged with the number the customer wrote to
+        outcome, question = self._send_reply(phone, reply, voice_out, number_id=nid)
         if outcome == "replied" and reply.photos:
             sender = self._photos()
             for car_id in reply.photos:  # after the words, like a salesman forwarding pictures
-                if not (sender and sender.send(phone, car_id)):
+                if not (sender and sender.send(phone, car_id, number_id=nid)):
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
         if outcome == "replied" and reply.gallery:
-            self._send_gallery(phone, *reply.gallery)
+            self._send_gallery(phone, *reply.gallery, number_id=nid)
         if outcome == "replied" and question:  # the question after the car list, as its own message, last
             self._send(phone, question, store=False)
         return outcome
 
-    def _send_gallery(self, phone: str, car_id: str, urls: list[str]) -> None:
+    def _send_gallery(self, phone: str, car_id: str, urls: list[str], *, number_id: str = "") -> None:
         """Send the "more photos" of one car (user, 2026-12-30) in order; only the first carries the caption."""
         sender = self._photos()
         if sender is None:
@@ -335,7 +338,7 @@ class MessageRouter:
             return
         first = True
         for url in urls:
-            if sender.send_url(phone, car, url, caption(car) if first else None):
+            if sender.send_url(phone, car, url, caption(car) if first else None, number_id=number_id):
                 first = False
             else:
                 log.warning("A photo of %s not sent to %s", car_id, mask_phone(phone))
@@ -351,12 +354,13 @@ class MessageRouter:
             return True  # no recent message from us to close: let the agent handle it
         return "?" in last[-1].text[-160:]
 
-    def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None) -> tuple[Outcome, str]:
+    def _send_reply(self, phone: str, reply: AgentReply, voice_out: VoiceOut | None, *,
+                    number_id: str = "") -> tuple[Outcome, str]:
         """One reply, one form (user, 2026-11-18): text OR voice, never both. Returns the outcome and the
         question after a car list (user, 2026-12-30), which the caller sends as its own message after the photos.
         The stored message keeps the whole text."""
         if voice_out and reply.spoken_text and not reply.has_car_details:
-            if voice_out.send(phone, reply.spoken_text, reply.language):
+            if voice_out.send(phone, reply.spoken_text, reply.language, number_id=number_id):
                 if reply.message_id:
                     self.repo.update_message_delivery(self.config.client_id, reply.message_id, status="sent")
                 return "replied", ""

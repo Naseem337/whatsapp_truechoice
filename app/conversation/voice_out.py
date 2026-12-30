@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from datetime import timedelta
+from typing import Any
 
 from app.core.client_config import ClientConfig
 from app.core.language import asks_for_voice
@@ -55,7 +56,7 @@ class VoiceOut:
         raw = f"{tts.model}|{tts.speaker}|{getattr(tts, 'style', '')}|{language_code}|{text}"
         return "tts:" + hashlib.sha256(raw.encode()).hexdigest()
 
-    def send(self, phone: str, spoken_text: str, language: str) -> bool:
+    def send(self, phone: str, spoken_text: str, language: str, *, number_id: str = "") -> bool:
         """Speak `spoken_text` to the customer. Returns False (and logs why) on any failure."""
         cid, now = self.config.client_id, self.clock.now()
         language_code = "en-IN" if language == "en" else "ml-IN"
@@ -67,8 +68,9 @@ class VoiceOut:
         except (AudioError, WhatsAppError) as exc:
             log.error("Voice reply to %s failed, text was sent: %s", mask_phone(phone), exc)
             return False
+        meta: dict[str, Any] = {"voice_note": True, **({"number_id": number_id} if number_id else {})}
         msg = Message(cid, phone, "out", spoken_text, self.clock.now(), source="voice",
-                      meta={"voice_note": True}, status="sent", wa_id=wamid, sender="ai")
+                      meta=meta, status="sent", wa_id=wamid, sender="ai", number_id=number_id)
         self.repo.add_message(msg)
         self.repo.put_cached_media(cid, f"msg_media:{msg.id}", media_id, now + timedelta(days=CACHE_DAYS))
         return True
