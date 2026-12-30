@@ -247,3 +247,8 @@ resort. The weak Groq 20b backup is not in the chain. Test any change with real 
 - **Mileage (user's choice b):** the stock list has no km/l figures, so no mileage number and no "best mileage in our stock" (`mileage_problem`). Plain general facts are fine: diesel usually gives more km/l than petrol, CNG is cheapest to run.
 - **When the rewrite is still wrong**, the customer gets the real car details from the code plus "which of these?" (`data_only`), not "I'll ask the team". The fixed fallback line now says only what really happens: "Our team will contact you with the exact details." (staff get an alert, at most once a day per customer; nothing comes back to the customer by itself).
 - **No self-blame**: sentences like "Sorry, ente bhaagathu oru thettu patti" / "my mistake" are cut from every reply (`without_self_blame`); a complaint apology ("sorry for the delay") stays.
+
+## 26. Details bring the main photo; asked by vehicle number gets that car (user, 2026-12-30)
+
+- When the bot gives one car's details, its main photo goes out right after the text, once per chat. More photos only when the customer asks (then every remaining photo).
+- A customer who types a vehicle number ("KL 10 AB 1234 undo?") gets that very car's details and photo. An unknown number gets one short line asking for the model, or the sales team number. Plates of other cars are never shown.

@@ -292,6 +292,15 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
                 data = None
             plates[sid] = clean_plate(data.get("regNumber")) if isinstance(data, dict) else ""  # "" = no plate
 
+    def find_car_by_plate(self, plate: str) -> Car | None:
+        """A customer asked by number plate (user, 2026-12-30): matched against the plates the background refresh
+        already read, so a car whose plate isn't looked up yet is simply not found."""
+        key = clean_plate(plate)
+        sid = next((s for s, p in self._plates.items() if p and p == key), None) if key else None
+        if not sid:
+            return None
+        return next((c for c in self._load().values() if c.source_id == sid), None)
+
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self._load().values(), query, self._aliases)
 

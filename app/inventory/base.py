@@ -69,6 +69,29 @@ def is_plate(raw: object) -> bool:
     return _plate_parts(raw) is not None
 
 
+# State/UT codes on Indian plates: a plate in a chat message must start with one, so "is 2 a 1" is never a plate.
+_STATE_CODES = frozenset(
+    "AN AP AR AS BR CG CH DD DL DN GA GJ HP HR JH JK KA KL LA LD MH ML MN MP MZ NL OD OR PB PY RJ SK TN TR TS "
+    "UA UK UP WB".split())
+_PLATE_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])([A-Za-z]{2})[\s.-]*(\d{1,2})[\s.-]*([A-Za-z]{0,3})[\s.-]*(\d{3,4})"
+                            r"(?![A-Za-z0-9])")
+_BH_IN_TEXT = re.compile(r"(?<![A-Za-z0-9])(\d{2})[\s.-]*(BH)[\s.-]*(\d{4})[\s.-]*([A-Za-z]{1,2})(?![A-Za-z0-9])",
+                         re.IGNORECASE)
+
+
+def plate_in_text(text: object) -> str:
+    """The first number plate a customer wrote ('KL 14 A 3211 undo?', 'kl-10-ab-1234'), cleaned like clean_plate;
+    '' when there is none. The number part needs 3-4 digits and a real state code, so prices and years don't match."""
+    s = str(text or "")
+    for m in _BH_IN_TEXT.finditer(s):
+        return clean_plate("".join(m.groups()))
+    for m in _PLATE_IN_TEXT.finditer(s):
+        state, district, series, number = m.groups()
+        if state.upper() in _STATE_CODES and (series or len(district) + len(number) >= 5):  # not "KL 2019"
+            return clean_plate("".join(m.groups()))
+    return ""
+
+
 def _ordinal(n: int) -> str:
     """Ownership is said as a position: 1 → '1st owner', 3 → '3rd owner'."""
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
@@ -269,6 +292,11 @@ class InventoryAdapter(ABC):
         """Fresh lookup of one car. None, or a car whose is_available is False, both mean
         'do not offer it'. Adapters with a single-car endpoint should override this."""
         return next((c for c in self.list_all_cars() if c.id == car_id), None)
+
+    def find_car_by_plate(self, plate: str) -> Car | None:
+        """The car (any status) whose number plate is `plate`, from what is already known: no download here.
+        None when the plate is unknown or the source has no plates. The plate itself never goes on the Car."""
+        return None
 
     def get_car_photos(self, car_id: str) -> list[str]:
         """Every photo URL of the car (main photo first when known), fetched only when a customer asks for more

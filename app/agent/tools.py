@@ -18,6 +18,7 @@ from app.core.client_config import ClientConfig
 from app.core.money import format_inr, format_lakh, parse_budget
 from app.inventory import Car, CarQuery, InventoryAdapter, InventoryError
 from app.inventory.aliases import closest_model
+from app.inventory.base import plate_in_text
 from app.providers.llm import ToolCall, ToolSpec
 from app.storage.models import Enquiry, PendingAction, Requirement
 from app.storage.repository import Repository
@@ -52,6 +53,7 @@ class ToolContext:
     # Car ids are never written to the customer (user, 2026-12-14), so the code keeps track of them:
     shown_cars: dict[str, Car] = field(default_factory=dict)  # cars the tools found this turn, in order
     recent_cars: list[str] = field(default_factory=list)  # ids of the cars in our last message that showed cars
+    detailed: set[str] = field(default_factory=set)  # cars get_car_details showed this turn (their photo goes too)
     customer_text: str = ""  # this turn's message, to tell which of the recent cars they mean
 
 
@@ -85,7 +87,7 @@ TOOL_SPECS: list[ToolSpec] = [
     ),
     ToolSpec(
         "get_car_details",
-        "One car's details and availability, by id.",
+        "One car's details and availability, by id or by the number plate the customer gave.",
         {"type": "object", "properties": {"car_id": _STR}, "required": ["car_id"]},
     ),
     ToolSpec(
@@ -229,9 +231,15 @@ def search_cars(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
 def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     car_id = (_text(args, "car_id") or "").upper()
     car = ctx.inventory.get_car(car_id) if car_id else None
+    plate = plate_in_text(car_id) if car is None else ""  # a real state code: our "TC-…" ids never count
+    if plate:  # asked by number plate (user, 2026-12-30)
+        car = ctx.inventory.find_car_by_plate(plate)
+        if car is None:
+            return ToolResult(_dump({"not_in_stock_list": car_id, "say": _PLATE_NOT_FOUND}))
     if car is None:
         return ToolResult(_dump({"error": f"no car with id {car_id or '(missing)'}"}), is_error=True)
     details = car.to_summary()
+    ctx.detailed.add(car.id)
     ctx.shown_cars.setdefault(car.id, car)
     if car.location:
         ctx.showroom = car.location  # the car they ask about is more specific than a search result
@@ -242,7 +250,27 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         why = {"booked": "already booked by another customer", "sold": "sold",
                "coming_soon": "not ready for sale yet (under inspection); it may be available soon"}
         details["note"] = f"This car is {why.get(car.status, car.status)}. Do not offer it."
+    elif _queue_main_photo(ctx, car):
+        details["photo"] = ("Its main photo is sent after your reply by itself: don't offer or describe a photo. "
+                            "If they then want more photos, send_car_photo with this car and all_photos=true.")
     return ToolResult(_dump(details))
+
+
+_PLATE_NOT_FOUND = ("that number plate is not in our current stock list: say so in one short line and ask for the "
+                    "model or year, or offer the sales team number")
+
+
+def _queue_main_photo(ctx: ToolContext, car: Car) -> bool:
+    """Details of one car → its main photo after the text (user, 2026-12-30), once per chat; more only when asked."""
+    if not car.image_url or car.id in ctx.photos or len(ctx.photos) >= MAX_PHOTOS_PER_TURN:
+        return car.id in ctx.photos
+    if ctx.gallery is not None and ctx.gallery[0] == car.id:
+        return True
+    sent_cars, sent_urls = _sent_photos(ctx)
+    if car.id in sent_cars or car.image_url in sent_urls:
+        return False
+    ctx.photos.append(car.id)
+    return True
 
 
 def emi_estimate(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
