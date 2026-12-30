@@ -266,7 +266,7 @@ class InboxService:
             media_obj = {
                 "type": mtype,
                 "media_id": media_id,
-                "url": f"/d/{self.cid}/api/media/{media_id}",
+                "url": f"/api/v1/{self.cid}/inbox/media/{media_id}",
                 "mime_type": meta.get("mime_type"),
                 "filename": meta.get("filename"),
                 "file_size": fsize,
@@ -280,7 +280,7 @@ class InboxService:
             media_obj = {
                 "type": "audio",
                 "media_id": cached_id,
-                "url": f"/d/{self.cid}/api/media/msg/{msg.id}" if cached_id else None,
+                "url": f"/api/v1/{self.cid}/inbox/media/msg/{msg.id}" if cached_id else None,
                 "voice": True,
                 "caption": "",
             }
@@ -779,7 +779,7 @@ class InboxService:
             "stage": rating.stage if rating else "new",
             "showroom": (rating.showroom if rating else None) or self._number_label(cust.number_id if cust else None),
             "number_label": self._number_label(cust.number_id if cust else None),
-            "lead_url": f"/d/{self.cid}/lead/{self.key(phone)}" if rating else None,
+            "lead_url": f"/lead/?key={self.key(phone)}" if rating else None,
         }
 
     def get_messages(

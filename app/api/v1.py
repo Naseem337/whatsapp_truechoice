@@ -468,7 +468,8 @@ def api_inbox_conversations(
 
 
 @router.get("/inbox/{key}/messages")
-def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 50):
+def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 50,
+                       before_seq: int | None = None, after_seq: int | None = None):
     _, _, user = _api_current(request, client_id)
     if normalize_role(user.role) not in ("admin", "marketing_manager"):
         raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
@@ -478,7 +479,7 @@ def api_inbox_messages(request: Request, client_id: str, key: str, limit: int = 
 
     inbox = InboxService(_client(request, client_id), get_settings().session_secret)
     try:
-        data = inbox.get_messages(user, key, limit=limit)
+        data = inbox.get_messages(user, key, limit=limit, before_seq=before_seq, after_seq=after_seq)
     except PermissionDeniedError as exc:
         raise HTTPException(403, str(exc)) from exc
     except DashboardError as exc:

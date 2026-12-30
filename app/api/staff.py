@@ -1,14 +1,20 @@
 """Staff website features under /api/v1/<client>/ that the old server-rendered dashboard had and the JSON API
-lacked: CSV/Excel exports (more endpoints are added here as the old pages are retired)."""
+lacked: CSV/Excel exports, the full WhatsApp inbox, yard car edits, team admin and bulk lead actions."""
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+import json
+from urllib.parse import quote
 
-from app.api.common import _api_current, _client, _require_marketing_or_boss
-from app.dashboard.authz import normalize_role
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
+
+from app.api.common import _api_current, _client, _inbox_service, _require_marketing_or_boss
+from app.dashboard.authz import AuthPolicy, normalize_role
+from app.dashboard.inbox import PermissionDeniedError, WindowClosedError
 from app.dashboard.exports import stream_export_response
-from app.dashboard.service import DashboardService
+from app.dashboard.service import DashboardError, DashboardService
+from app.settings import SecretNotFound
 
 router = APIRouter(prefix="/api/v1/{client_id}", tags=["api-v1-staff"])
 
@@ -139,3 +145,259 @@ def reports_export(request: Request, client_id: str, table: str = "leads_source_
         on_complete=lambda n: service.record_export_audit(user, what=f"report:{table}", fmt=format, filters=f_str,
                                                           row_count=n),
     )
+
+
+# --------------------------------------------------------------------------- WhatsApp inbox (full)
+# The basic list / messages / reply routes live in v1.py; these add what the old inbox page had:
+# templates (to write after the 24-hour window), attachments and voice notes, retry, AI pause,
+# read receipts, profile, notes, activity, media and the live event stream.
+
+
+def _inbox_auth(request: Request, client_id: str, *, capability: str | None = None):
+    """Inbox access: Admin and Marketing Manager with the inbox section (same rules as the old page)."""
+    _, _, user = _api_current(request, client_id)
+    if normalize_role(user.role) not in ("admin", "marketing_manager"):
+        raise HTTPException(403, "WhatsApp inbox access is restricted to Admin and Marketing Manager.")
+    if not (user.has_section("inbox") or user.has_section("whatsapp")):
+        raise HTTPException(403, "Section access denied.")
+    if capability and not user.has_capability(capability):
+        raise HTTPException(403, "Permission denied.")
+    return _inbox_service(request, client_id), user
+
+
+async def _json_body(request: Request) -> dict:
+    try:
+        data = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Invalid JSON body.") from exc
+    return data if isinstance(data, dict) else {}
+
+
+def _fail(exc: Exception, default: int = 400) -> JSONResponse:
+    if isinstance(exc, PermissionDeniedError):
+        return JSONResponse({"error": str(exc)}, status_code=403)
+    if isinstance(exc, WindowClosedError):
+        return JSONResponse({"error": str(exc), "code": "window_closed"}, status_code=409)
+    return JSONResponse({"error": str(exc)}, status_code=default)
+
+
+@router.get("/inbox/events")
+async def inbox_events(request: Request, client_id: str, last_event_id: int | None = None, once: int = 0):
+    """Live inbox updates (server-sent events). The site reads it with fetch + Authorization header."""
+    inbox, _ = _inbox_auth(request, client_id)
+    header_id = request.headers.get("last-event-id")
+    if last_event_id is None and header_id and header_id.isdigit():
+        last_event_id = int(header_id)
+    bus = request.app.state.runtime.events
+
+    async def guarded():
+        async for chunk in bus.stream(client_id, last_event_id=last_event_id,
+                                      is_disconnected=request.is_disconnected, once=bool(once)):
+            try:  # re-check the login on every frame: a revoked or demoted user stops receiving
+                _, _, live = _api_current(request, client_id)
+            except HTTPException:
+                break
+            role = normalize_role(live.role)
+            if role not in ("admin", "marketing_manager"):
+                break
+            if role == "marketing_manager":
+                data_line = next((ln for ln in chunk.splitlines() if ln.startswith("data:")), None)
+                if data_line is not None:
+                    try:
+                        payload = json.loads(data_line[5:].strip())
+                        ctx = inbox._auth_context(live)
+                        if payload.get("number_id") and not AuthPolicy.can_access_whatsapp_inbox(
+                                ctx, client_id, payload["number_id"]):
+                            continue
+                        if payload.get("phone") and not inbox._can_access_phone(live, payload["phone"]):
+                            continue
+                    except Exception:
+                        continue
+            yield chunk
+
+    return StreamingResponse(guarded(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache", "Connection": "keep-alive",
+                                      "X-Accel-Buffering": "no"})
+
+
+@router.get("/inbox/templates")
+def inbox_templates(request: Request, client_id: str, refresh: int = 0):
+    inbox, _ = _inbox_auth(request, client_id)
+    return JSONResponse(inbox.list_approved_templates(force_refresh=bool(refresh)))
+
+
+@router.post("/inbox/{key}/templates")
+async def inbox_send_template(request: Request, client_id: str, key: str):
+    inbox, user = _inbox_auth(request, client_id, capability="whatsapp_reply")
+    payload = await _json_body(request)
+    params = payload.get("body_params") or []
+    if not isinstance(params, list):
+        return JSONResponse({"error": "body_params must be a list of strings."}, status_code=400)
+    try:
+        sent = inbox.send_template(
+            user, key,
+            template_name=str(payload.get("template_name") or ""),
+            language=str(payload.get("language") or "en"),
+            body_params=[str(p) for p in params],
+            header_image_id=(str(payload["header_image_id"]) if payload.get("header_image_id") else None),
+            car_id=(str(payload["car_id"]) if payload.get("car_id") else None),
+            client_msg_id=str(payload.get("client_msg_id") or ""),
+        )
+    except DashboardError as exc:
+        return _fail(exc)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/inbox/{key}/attachments")
+async def inbox_attachment(request: Request, client_id: str, key: str, file: UploadFile = File(...),
+                           caption: str = Form(""), voice: str = Form("0")):
+    inbox, user = _inbox_auth(request, client_id, capability="whatsapp_reply")
+    data = await file.read()
+    try:
+        sent = inbox.send_attachment(user, key, filename=file.filename or "attachment",
+                                     content_type=file.content_type or "application/octet-stream",
+                                     data=data, caption=caption, is_voice=(voice == "1"))
+    except DashboardError as exc:
+        return _fail(exc)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/inbox/{key}/retry/{message_id}")
+def inbox_retry(request: Request, client_id: str, key: str, message_id: str):
+    inbox, user = _inbox_auth(request, client_id, capability="whatsapp_reply")
+    try:
+        sent = inbox.retry_message(user, key, message_id)
+    except DashboardError as exc:
+        return _fail(exc)
+    return JSONResponse({"message": sent})
+
+
+@router.post("/inbox/{key}/ai")
+async def inbox_ai(request: Request, client_id: str, key: str):
+    """Body {"paused": true|false}: a salesperson takes the chat over, or hands it back to the bot."""
+    inbox, user = _inbox_auth(request, client_id)
+    payload = await _json_body(request)
+    try:
+        header = inbox.set_ai_paused(user, key, bool(payload.get("paused", True)))
+    except DashboardError as exc:
+        return _fail(exc, 404)
+    return JSONResponse({"conversation": header})
+
+
+@router.post("/inbox/{key}/read")
+def inbox_read(request: Request, client_id: str, key: str):
+    inbox, user = _inbox_auth(request, client_id)
+    try:
+        return JSONResponse(inbox.mark_read(user, key))
+    except DashboardError as exc:
+        return _fail(exc, 404)
+
+
+@router.get("/inbox/{key}/profile")
+def inbox_profile(request: Request, client_id: str, key: str):
+    inbox, user = _inbox_auth(request, client_id)
+    try:
+        return JSONResponse(_json_safe(inbox.get_profile(user, key)))
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.get("/inbox/{key}/activity")
+def inbox_activity(request: Request, client_id: str, key: str, limit: int = 80):
+    inbox, user = _inbox_auth(request, client_id)
+    try:
+        return JSONResponse(_json_safe(inbox.get_activity_feed(user, key, limit=limit)))
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
+@router.post("/inbox/{key}/notes")
+async def inbox_add_note(request: Request, client_id: str, key: str):
+    inbox, user = _inbox_auth(request, client_id)
+    payload = await _json_body(request)
+    try:
+        return JSONResponse({"note": inbox.add_note(user, key, str(payload.get("text") or ""))})
+    except DashboardError as exc:
+        return _fail(exc)
+
+
+@router.patch("/inbox/{key}/notes/{note_id}")
+async def inbox_edit_note(request: Request, client_id: str, key: str, note_id: str):
+    inbox, user = _inbox_auth(request, client_id)
+    payload = await _json_body(request)
+    try:
+        return JSONResponse({"note": inbox.edit_note(user, key, note_id, str(payload.get("text") or ""))})
+    except DashboardError as exc:
+        return _fail(exc)
+
+
+@router.delete("/inbox/{key}/notes/{note_id}")
+def inbox_delete_note(request: Request, client_id: str, key: str, note_id: str):
+    inbox, user = _inbox_auth(request, client_id)
+    try:
+        inbox.delete_note(user, key, note_id)
+    except DashboardError as exc:
+        return _fail(exc, 404)
+    return JSONResponse({"deleted": True})
+
+
+def _media_response(inbox, user, ref: str, *, by_message_id: bool, download: bool = False) -> Response:
+    if ".." in ref or "/" in ref or "\\" in ref:
+        raise HTTPException(400, "Invalid media reference")
+    try:
+        data, mime, filename = inbox.fetch_media(ref, by_message_id=by_message_id, user=user)
+    except PermissionDeniedError as exc:
+        raise HTTPException(403, str(exc)) from exc
+    except DashboardError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    active = any(x in (mime or "").lower() for x in ("html", "svg", "xml", "javascript"))
+    headers = {"Cache-Control": "private, max-age=3600", "X-Content-Type-Options": "nosniff"}
+    if filename or active:
+        disp = "attachment" if (download or active) else "inline"
+        headers["Content-Disposition"] = f"{disp}; filename*=UTF-8''{quote(filename or 'attachment')}"
+    return Response(content=data, media_type=mime, headers=headers)
+
+
+@router.get("/inbox/media/msg/{message_id}")
+def inbox_media_by_message(request: Request, client_id: str, message_id: str):
+    inbox, user = _inbox_auth(request, client_id)
+    return _media_response(inbox, user, message_id, by_message_id=True)
+
+
+@router.get("/inbox/media/{media_id}")
+def inbox_media(request: Request, client_id: str, media_id: str, download: int = 0):
+    inbox, user = _inbox_auth(request, client_id)
+    return _media_response(inbox, user, media_id, by_message_id=False, download=bool(download))
+
+
+@router.get("/inbox/coexistence-status")
+def inbox_coexistence_status(request: Request, client_id: str):
+    _, user = _inbox_auth(request, client_id)
+    if normalize_role(user.role) != "admin":
+        raise HTTPException(403, "Admin access required.")
+    runtime = _client(request, client_id)
+    try:
+        app_secret = runtime.secret(runtime.config.whatsapp.app_secret_secret)
+    except SecretNotFound:
+        app_secret = ""
+    try:
+        info = runtime.whatsapp.inspect_coexistence(app_secret=app_secret)
+    except Exception as exc:
+        info = {"configured": False, "error": str(exc)}
+    return JSONResponse(info)
+
+
+def _json_safe(v):
+    """Dates and dataclasses to JSON-friendly values."""
+    from dataclasses import asdict, is_dataclass
+    from datetime import date, datetime
+
+    if isinstance(v, (datetime, date)):
+        return v.isoformat()
+    if isinstance(v, dict):
+        return {k: _json_safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x) for x in v]
+    if is_dataclass(v) and not isinstance(v, type):
+        return _json_safe(asdict(v))
+    return v
