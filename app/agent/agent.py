@@ -19,7 +19,7 @@ from typing import Any
 from app.agent import prompts
 from app.core import sales_numbers
 from app.agent.confirmation import resolve_pending
-from app.agent.prefetch import MAX_MODELS, stock_note
+from app.agent.prefetch import MAX_MODELS, VAGUE_CAR_NOTE, stock_note, vague_car_request
 from app.agent.guardrails import SourcedFacts, Violation, check_reply, facts_from, rounding_gap
 from app.leads.parse import rule_based
 from app.leads.rating import classify_turn, update_rating
@@ -710,6 +710,8 @@ class Agent:
         stock = stock_note(ctx, text, self.config.business_rules.model_aliases) if source != "voice" or text else None
         if stock:
             notes.append(stock[0])
+        elif vague_car_request(text):
+            notes.append(VAGUE_CAR_NOTE)
         plate_note = number_plate_note(ctx, text)
         if plate_note:
             notes.append(plate_note)

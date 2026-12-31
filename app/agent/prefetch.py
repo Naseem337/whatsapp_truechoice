@@ -59,3 +59,29 @@ def stock_note(ctx: ToolContext, text: str, aliases: dict[str, list[str]]) -> tu
     log.info("Stock pre-search for %s: %s", ctx.phone, [list(a) for a in searches])
     return ("Stock search ALREADY DONE for this message (real stock; answer from it, don't guess, and don't search "
             "again unless they change what they want): " + " | ".join(parts)), found
+
+
+# "Need a car" with no model, budget or anything else (user, 2026-12-31: ask their budget, fuel etc.). Every word
+# must be one of these, so a named model the stock doesn't know ("need a Tesla") is never taken as vague.
+_CAR_WORDS = frozenset("car cars vandi vehicle vehicles wagon caar kar കാർ കാറ് വണ്ടി വാഹനം".split())
+_FILLER = frozenset("""
+i im i'm am we need needed want wanted looking look for to buy purchase get a an one some any good nice used second
+hand secondhand pre-owned preowned owned old please pls plz sir madam bro chetta ikka hi hello hai hey dear can you
+show me is there do have ur your any available kittumo kittum undo und venam venom veno vendi vangan vaanganam vanganam
+nokkunnu nokkunnund nokkuvaan nokkan enikku enik eniku njan njangalku oru nalla onnu oke ok ayirunnu aanu
+എനിക്ക് ഒരു വേണം വേണമായിരുന്നു നോക്കുന്നു നോക്കുന്നുണ്ട് വാങ്ങണം വാങ്ങാൻ നല്ല ഉണ്ടോ കിട്ടുമോ
+""".split())
+
+
+def vague_car_request(text: str) -> bool:
+    """'I need a car', 'oru vandi venam', 'എനിക്ക് ഒരു കാർ വേണം': a car is wanted and nothing else is said."""
+    words = [w.strip(".,!?;:'\"()") for w in text.lower().split()]
+    words = [w for w in words if w]
+    return (0 < len(words) <= 12 and any(w in _CAR_WORDS for w in words)
+            and all(w in _CAR_WORDS or w in _FILLER for w in words))
+
+
+VAGUE_CAR_NOTE = ("The customer wants a car but named no model, budget or other detail. Don't search or list cars "
+                  "yet: in one short friendly message ask for their budget, fuel (petrol/diesel), manual or "
+                  "automatic, and what it's for (family, daily use); skip anything they already told you in the "
+                  "earlier chat, and if they already gave enough, search instead.")
