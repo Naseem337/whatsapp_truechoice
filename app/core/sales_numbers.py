@@ -57,3 +57,13 @@ def prompt_note(repo: Any, client_id: str) -> str:
             "says yes to getting it, or asks a car detail we don't have (then give it at once, no question first); give the one for the showroom of the car they're discussing. When you share it "
             "and their name on record is unknown, also ask their name in the same message, so the team knows who is "
             "calling; when they tell it, call save_customer_name.")
+
+
+def number_for(repo: Any, client_id: str, showroom: str = "") -> str:
+    """The sales number for a showroom ("Makkaraparamba showroom" or "Makkaraparamba"), else the default/demo one."""
+    data = load(repo, client_id)
+    want = showroom.lower().removesuffix(" showroom").strip()
+    for name, num in data["showrooms"].items():
+        if name.lower().removesuffix(" showroom").strip() == want:
+            return num
+    return data["default"] or DEMO_SALES_NUMBER

@@ -13,7 +13,7 @@ import logging
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from app.agent import prompts
@@ -210,6 +210,58 @@ def split_after_cars(text: str) -> tuple[str, str]:
     if not after:
         return text, ""
     return "\n".join(lines[:end]).strip(), after
+
+
+def quoted_car_note(repo: Repository, ctx: ToolContext, reply_to: str) -> str | None:
+    """The customer quoted (replied to) one of our messages: a car photo or a car message says which car they mean
+    (user, 2026-12-31: "if replied to a car photo you have to know which car it is")."""
+    if not reply_to:
+        return None
+    msg = next((m for m in repo.list_messages(ctx.config.client_id, ctx.phone, limit=200)
+                if m.direction == "out" and reply_to in (m.wa_id, m.id)), None)
+    if msg is None:
+        return None
+    if msg.meta.get("photo"):
+        car = ctx.inventory.get_car(str(msg.meta["photo"]))
+        if car is None:
+            return None
+        return (f"The customer replied to our photo of {car.title} (id {car.id}): their message is about that car; "
+                "use this id in the tools.")
+    cars = shown_car_ids(msg.meta)
+    if not cars:
+        return None
+    if len(cars) == 1:
+        car_id, title = next(iter(cars.items()))
+        return (f"The customer replied to our message about {title} (id {car_id}): their message is about that car; "
+                "use this id in the tools.")
+    return ("The customer replied to our message that showed these cars: "
+            + "; ".join(f"{t} = {i}" for i, t in cars.items()) + ". Use these ids in the tools.")
+
+
+PHOTOS_DOWN_NOTE = ("Car photos could not be sent a moment ago (the photo server isn't working). Don't promise or "
+                    "send photos now: if they ask, say in one short line the photos aren't available right now and "
+                    "give the sales team number.")
+
+
+def photos_down(history: list[Message], now: datetime, within: timedelta = timedelta(hours=1)) -> bool:
+    """Our last photo attempt failed (router stored a `photo_failed` notice) within the hour, with no photo sent
+    since: the next reply shouldn't promise photos again."""
+    for m in reversed(history):
+        if m.direction != "out":
+            continue
+        if m.meta.get("photo") or m.meta.get("photo_url"):
+            return False
+        if m.meta.get("photo_failed"):
+            return now - m.ts < within
+    return False
+
+
+_MAIN_PHOTO = re.compile(r"\b(the )?main (photos?|pictures?|pics?|images?)\b", re.IGNORECASE)
+
+
+def without_main_photo_words(text: str) -> str:
+    """'main photo' is our own word (one photo per car first); customers just hear 'photo' (user, 2026-12-31)."""
+    return _MAIN_PHOTO.sub(lambda m: (m.group(1) or "") + m.group(2), text)
 
 
 def number_plate_note(ctx: ToolContext, text: str) -> str | None:
@@ -715,6 +767,11 @@ class Agent:
         plate_note = number_plate_note(ctx, text)
         if plate_note:
             notes.append(plate_note)
+        quoted = quoted_car_note(self.repo, ctx, str((inbound_meta or {}).get("reply_to") or ""))
+        if quoted:
+            notes.append(quoted)
+        if photos_down(history, now):
+            notes.append(PHOTOS_DOWN_NOTE)
         facts_fn = getattr(self.repo, "get_customer_facing_opportunity_facts", None)
         if facts_fn is not None:
             opp_facts = facts_fn(cid, phone, number_id=number_id)
@@ -777,6 +834,7 @@ class Agent:
             reply.text = without_sulaimani(reply.text) or reply.text
         reply.text = without_car_ids(reply.text, [*ctx.shown_cars, *ctx.recent_cars, *ctx.photos,
                                                   *([ctx.gallery[0]] if ctx.gallery else [])])
+        reply.text = without_main_photo_words(reply.text)
         reply.text = tidy_car_blocks(reply.text)  # the same car layout whichever model answered (user, 2026-12-22)
         if reply.guardrail in ("ok", "rewritten"):
             pictured = [*ctx.photos, *([ctx.gallery[0]] if ctx.gallery else [])]
