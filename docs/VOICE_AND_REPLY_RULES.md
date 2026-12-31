@@ -252,3 +252,7 @@ resort. The weak Groq 20b backup is not in the chain. Test any change with real 
 
 - When the bot gives one car's details, its main photo goes out right after the text, once per chat. More photos only when the customer asks (then every remaining photo).
 - A customer who types a vehicle number ("KL 10 AB 1234 undo?") gets that very car's details and photo. An unknown number gets one short line asking for the model, or the sales team number. Plates of other cars are never shown.
+
+## 27. "Need a car" with no details: ask first (user, 2026-12-31)
+
+- A message that only says they want a car (no model, brand, budget or fuel) gets one short friendly question for budget, fuel, manual/automatic and usage, skipping what they already said. No car list yet. Code: `vague_car_request` in `app/agent/prefetch.py`.
