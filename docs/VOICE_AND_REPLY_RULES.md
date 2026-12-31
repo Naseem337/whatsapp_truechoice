@@ -256,3 +256,10 @@ resort. The weak Groq 20b backup is not in the chain. Test any change with real 
 ## 27. "Need a car" with no details: ask first (user, 2026-12-31)
 
 - A message that only says they want a car (no model, brand, budget or fuel) gets one short friendly question for budget, fuel, manual/automatic and usage, skipping what they already said. No car list yet. Code: `vague_car_request` in `app/agent/prefetch.py`.
+
+## 28. Photos that fail, "main photo", quoted photos (user, 2026-12-31)
+
+- If a promised photo cannot be sent, the customer gets one honest line with the sales team number, and for the next hour the bot does not promise photos again.
+- Never say "main photo" to a customer: just "photo".
+- A reply that quotes one of our car photos (or a car message) is about that car.
+- "Yes" to "more photos?" with two cars in question → ask which one; "both" → both photos.

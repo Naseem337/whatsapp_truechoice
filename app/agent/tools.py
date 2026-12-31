@@ -251,7 +251,7 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
                "coming_soon": "not ready for sale yet (under inspection); it may be available soon"}
         details["note"] = f"This car is {why.get(car.status, car.status)}. Do not offer it."
     elif _queue_main_photo(ctx, car):
-        details["photo"] = ("Its main photo is sent after your reply by itself: don't offer or describe a photo. "
+        details["photo"] = ("Its photo is sent after your reply by itself: don't offer or describe a photo. "
                             "If they then want more photos, send_car_photo with this car and all_photos=true.")
     return ToolResult(_dump(details))
 
@@ -463,7 +463,8 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
         **({"no_photo_for": missing} if missing else {}),
         **({"not_available_now": unavailable,
             "say": "tell the customer that car is no longer available; do not send its photo"} if unavailable else {}),
-        "note": "One main photo per car is sent after your reply; don't describe it or repeat its details. "
+        "note": "One photo per car is sent after your reply; just say the photos are coming (never say 'main photo'); "
+                "don't describe it or repeat its details. "
                 "If they then want more photos of one car, call again with that car and all_photos=true. "
                 + _VIDEO_NOTE,
     }))

@@ -28,6 +28,7 @@ from app.conversation.voice_out import VoiceOut
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock
 from app.core.language import classify_confirmation, is_closer, is_emoji_only, is_opt_in, is_opt_out
+from app.core import sales_numbers
 from app.core.phone import mask_phone
 from app.handoff.handoff import HandoffService
 from app.handoff.staff_commands import StaffCommands
@@ -54,6 +55,13 @@ RESTART_REPLY = {
     "ml": "ശരി സാർ, പുതുതായി തുടങ്ങാം. ഏത് വണ്ടിയാണ് നോക്കുന്നത്?",
     "manglish": "Sheri sir, puthuthayi thudangaam. Ethu vandiyanu nokkunnath?",
     "en": "Sure, let's start fresh. Which car are you looking for?",
+}
+
+# Promised photos that could not be sent (the dealer's photo server refused them, live 2026-12-31).
+PHOTOS_FAILED_REPLY = {
+    "ml": "ക്ഷമിക്കണം, ഫോട്ടോ ഇപ്പോൾ അയക്കാൻ പറ്റുന്നില്ല. Sales team അയച്ചു തരും: {number}",
+    "manglish": "Sorry, photos ippo ayakkan pattunnilla. Sales team ayachu tharum: {number}",
+    "en": "Sorry, the photos won't send right now. Our sales team can send them to you: {number}",
 }
 
 UNSUPPORTED_REPLY = {
@@ -93,6 +101,8 @@ def _inbound_meta(msg: InboundMessage, *, duration_s: float | None = None) -> di
         meta["profile_name"] = msg.profile_name
     if msg.number_id:
         meta["number_id"] = msg.number_id
+    if msg.context_id:
+        meta["reply_to"] = msg.context_id  # the message they quoted (a car photo → that car)
     return meta
 
 
@@ -315,33 +325,49 @@ class MessageRouter:
                             reply.handoff.reason)
         nid = msg.number_id or ""  # every message we store is tagged with the number the customer wrote to
         outcome, question = self._send_reply(phone, reply, voice_out, number_id=nid)
+        failed: list[str] = []
         if outcome == "replied" and reply.photos:
             sender = self._photos()
             for car_id in reply.photos:  # after the words, like a salesman forwarding pictures
                 if not (sender and sender.send(phone, car_id, number_id=nid)):
                     log.warning("Photo of %s not sent to %s", car_id, mask_phone(phone))
-        if outcome == "replied" and reply.gallery:
-            self._send_gallery(phone, *reply.gallery, number_id=nid)
+                    failed.append(car_id)
+        if outcome == "replied" and reply.gallery and not self._send_gallery(phone, *reply.gallery, number_id=nid):
+            failed.append(reply.gallery[0])
+        if failed:  # never leave a promised photo hanging (live 2026-12-31: three promises, no photo)
+            self._photos_failed(phone, failed, reply.language, number_id=nid)
         if outcome == "replied" and question:  # the question after the car list, as its own message, last
             self._send(phone, question, store=False)
         return outcome
 
-    def _send_gallery(self, phone: str, car_id: str, urls: list[str], *, number_id: str = "") -> None:
-        """Send the "more photos" of one car (user, 2026-12-30) in order; only the first carries the caption."""
+    def _send_gallery(self, phone: str, car_id: str, urls: list[str], *, number_id: str = "") -> bool:
+        """Send the "more photos" of one car (user, 2026-12-30) in order; only the first carries the caption.
+        False when not one of them went out."""
         sender = self._photos()
         if sender is None:
             log.warning("Photos of %s not sent to %s: no photo sender", car_id, mask_phone(phone))
-            return
+            return False
         car = sender.find_car(car_id)
         if car is None:
             log.warning("Photos of %s not sent to %s: car not found", car_id, mask_phone(phone))
-            return
+            return False
         first = True
         for url in urls:
             if sender.send_url(phone, car, url, caption(car) if first else None, number_id=number_id):
                 first = False
             else:
                 log.warning("A photo of %s not sent to %s", car_id, mask_phone(phone))
+        return not first
+
+    def _photos_failed(self, phone: str, car_ids: list[str], language: str, *, number_id: str = "") -> None:
+        """Photos we promised couldn't go out: say so once, with the sales number, so the bot stops promising
+        (the next turn sees `photo_failed` in this message)."""
+        sender = self._photos()
+        car = sender.find_car(car_ids[0]) if sender else None
+        number = sales_numbers.number_for(self.repo, self.config.client_id, (car.location or "") if car else "")
+        text = PHOTOS_FAILED_REPLY.get(language, PHOTOS_FAILED_REPLY["en"]).format(number=number)
+        self._send(phone, text, store=True, source="ai_agent", number_id=number_id,
+                   meta={"photo_failed": list(car_ids)})
 
     def _we_asked_something(self, cid: str, phone: str, *, number_id: str | None = None) -> bool:
         """Did our last message end with a question? Then a short 'ok' is an answer, not a goodbye."""
@@ -554,7 +580,7 @@ class MessageRouter:
             ))
 
     def _send(self, phone: str, text: str, *, store: bool, message_id: str | None = None,
-              source: str = "ai_agent", number_id: str = "") -> bool:
+              source: str = "ai_agent", number_id: str = "", meta: dict[str, Any] | None = None) -> bool:
         cid = self.config.client_id
         try:
             wamid = self.whatsapp.send_text(phone, text)
@@ -564,7 +590,7 @@ class MessageRouter:
                 self.repo.update_message_delivery(cid, message_id, status="failed", error=str(exc))
             return False
         if store:  # agent replies are stored by the agent itself
-            meta = {"number_id": number_id} if number_id else {}
+            meta = {**(meta or {}), **({"number_id": number_id} if number_id else {})}
             self.repo.add_message(Message(
                 cid, phone, "out", text, self.clock.now(),
                 source=source,  # type: ignore[arg-type]
