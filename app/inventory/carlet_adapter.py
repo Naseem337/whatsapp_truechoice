@@ -255,6 +255,10 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         super().refresh()
         self._fill_plates()
 
+    def plates_by_source(self) -> dict[str, str]:
+        """Carlet id → cleaned plate, for the STAFF dashboard only (never the bot or customers); no download here."""
+        return {sid: p for sid, p in self._plates.items() if p}
+
     def listed_plates(self) -> set[str]:
         """Plates of every car in the app's list (any status), from the last copy; no download here."""
         ids = {c.source_id for c in self._cars.values()}

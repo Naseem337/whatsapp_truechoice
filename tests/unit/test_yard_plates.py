@@ -212,3 +212,22 @@ def test_staff_api_adds_lists_and_removes_a_yard_car_by_plate(repo: SQLiteReposi
         # Error messages end up in browser consoles and logs: never the plate.
         for r in (missing, dup, gone):
             assert "7788" not in r.text, r.text
+
+
+def test_stock_page_shows_the_car_number_of_app_cars(repo: SQLiteRepository, monkeypatch) -> None:
+    # "Display the car number also in the dashboard stock" (user, 2026-12-31): staff screens only.
+    import app.api.v1 as v1
+
+    monkeypatch.setenv("SESSION_SECRET", "yard-page-secret")
+    get_settings.cache_clear()
+    rt = Runtime({CID: load_client_config(CID, CLIENTS_DIR)}, repo, _Secrets(), FixedClock(NOW))
+    with TestClient(create_app(rt), follow_redirects=False) as client:
+        login = client.post(f"/api/v1/{CID}/auth/login", json={"username": "admin", "pin": "boss-pass"})
+        h = {"Authorization": f"Bearer {login.json()['token']}"}
+        base = f"/api/v1/{CID}"
+        first = client.get(f"{base}/stock", headers=h).json()["cars"][0]
+        monkeypatch.setattr(v1, "_app_plates", lambda rt_: {first["id"]: "KL10AB1234"})
+        cars = client.get(f"{base}/stock", headers=h).json()["cars"]
+        assert next(c for c in cars if c["id"] == first["id"])["reg_no"] == "KL 10 AB 1234"
+        found = client.get(f"{base}/stock", headers=h, params={"q": "kl 10 ab"}).json()["cars"]
+        assert [c["id"] for c in found] == [first["id"]]  # staff can search by the number too

@@ -39,6 +39,7 @@ from app.dashboard.service import (
     DashboardService,
 )
 from app.inventory import yard_car_to_car
+from app.inventory.base import format_plate
 from app.settings import SecretNotFound
 from app.storage.models import SALES_STAGES, TEMPERATURES, StaffUser
 from app.storage.sqlite_repo_v2 import DuplicateOpportunityError, SchemaNotMigratedError
@@ -713,7 +714,11 @@ def api_stock(request: Request, client_id: str, showroom: str = "", q: str = "",
             yc for yc in yard_cars
             if needle in f"{yc.car_id} {yc.year} {yc.make} {yc.model} {yc.variant} {yc.color} {yc.fuel} {yc.branch}".lower()
         ]
-        cars = [c for c in cars if needle in f"{c.id} {c.title} {c.color} {c.fuel} {c.location}".lower()]
+    plates = _app_plates(_client(request, client_id))
+    if needle:
+        plate_needle = re.sub(r"[^a-z0-9]", "", needle)  # "kl 10 ab" finds KL10AB1234
+        cars = [c for c in cars if needle in f"{c.id} {c.title} {c.color} {c.fuel} {c.location}".lower()
+                or (plate_needle and plate_needle in plates.get(c.source_id or c.id, "").lower())]
     yard_rows = [
         {
             "car": yc,
@@ -726,7 +731,8 @@ def api_stock(request: Request, client_id: str, showroom: str = "", q: str = "",
     pages = max(1, -(-len(cars) // PAGE_SIZE))
     page = min(max(page, 1), pages)
     return _json_val({
-        "cars": [c.model_dump() for c in cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]],
+        "cars": [{**c.model_dump(), "reg_no": format_plate(plates.get(c.source_id or c.id, ""))}
+                 for c in cars[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]],
         "yard_rows": yard_rows,
         "can_manage_stock": service.can_manage_stock(user),
         "all_rooms": service.filters(user),
@@ -736,6 +742,15 @@ def api_stock(request: Request, client_id: str, showroom: str = "", q: str = "",
         "pages": pages,
         "error": error,
     })
+
+
+def _app_plates(client_rt) -> dict[str, str]:
+    """Carlet id → cleaned plate of app cars, for staff screens only (the Stock page shows the car number)."""
+    fn = getattr(client_rt.inventory, "plates_by_source", None)
+    try:
+        return fn() if fn else {}
+    except Exception:
+        return {}
 
 
 def _listed_plates(client_rt) -> set[str]:
@@ -1609,6 +1624,12 @@ def api_branch_inventory(
         raise HTTPException(403, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
+    plates = _app_plates(runtime)  # the car number for staff (user, 2026-12-31)
+    list_yard = getattr(runtime.repo, "list_yard_cars", None)
+    yard_plates = {yc.car_id: yc.reg_no for yc in list_yard(client_id)} if list_yard else {}
+    for it in data.get("items", []):
+        raw = yard_plates.get(it["vehicle_id"], "") if it.get("source") == "yard" else plates.get(it["vehicle_id"], "")
+        it["reg_no"] = format_plate(raw) or (raw or "")
     return _json_val(data)
 
 

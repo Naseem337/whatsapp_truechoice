@@ -5,7 +5,7 @@ import Shell from "@/components/Shell";
 import { apiFetch, downloadExport, MeResponse } from "@/lib/api";
 
 interface StockRes {
-  cars: { id: string; title: string; price: number; km: number; fuel: string; location: string; status: string }[];
+  cars: { id: string; title: string; price: number; km: number; fuel: string; location: string; status: string; reg_no?: string }[];
   yard_rows: {
     car: { car_id: string; branch: string; year: number; make: string; model: string; variant?: string; price: number; status: string; reg_no?: string; km_driven?: number; fuel?: string };
     waiting_count: number;
@@ -27,6 +27,7 @@ interface BranchInvRes {
     variant: string;
     title: string;
     registration: string;
+    reg_no?: string;
     year: number;
     fuel: string;
     transmission: string;
@@ -110,6 +111,7 @@ function BranchInventoryBody() {
           <thead className="bg-slate-50 border-b text-xs text-slate-600 uppercase">
             <tr>
               <th className="p-3">Vehicle</th>
+              <th className="p-3">Number</th>
               <th className="p-3">Specs</th>
               <th className="p-3">Price</th>
               <th className="p-3">Branch</th>
@@ -119,9 +121,9 @@ function BranchInventoryBody() {
           </thead>
           <tbody className="divide-y divide-slate-100">
             {!data ? (
-              <tr><td colSpan={6} className="p-6 text-center text-slate-500">Loading inventory…</td></tr>
+              <tr><td colSpan={7} className="p-6 text-center text-slate-500">Loading inventory…</td></tr>
             ) : data.items.length === 0 ? (
-              <tr><td colSpan={6} className="p-6 text-center text-slate-500">No branch vehicles match these filters.</td></tr>
+              <tr><td colSpan={7} className="p-6 text-center text-slate-500">No branch vehicles match these filters.</td></tr>
             ) : (
               data.items.map((c) => (
                 <tr key={c.vehicle_id}>
@@ -129,6 +131,7 @@ function BranchInventoryBody() {
                     <div className="font-medium text-slate-900">{c.title} {c.variant}</div>
                     <div className="text-xs text-slate-500">{c.vehicle_id}{c.registration ? ` · ${c.registration}` : ""}</div>
                   </td>
+                  <td className="p-3 font-mono text-xs whitespace-nowrap">{c.reg_no || "—"}</td>
                   <td className="p-3 text-xs text-slate-600">{c.year} · {c.fuel} {c.transmission ? `· ${c.transmission}` : ""}</td>
                   <td className="p-3 font-medium">₹{c.price.toLocaleString()}</td>
                   <td className="p-3">{c.branch_name}</td>
@@ -347,12 +350,13 @@ export default function StockPage() {
             <div className="bg-white border border-slate-200 rounded-xl overflow-x-auto">
               <table className="w-full text-sm text-left">
                 <thead className="bg-slate-50 border-b text-xs text-slate-600 uppercase">
-                  <tr><th className="p-3">Car</th><th className="p-3">Price</th><th className="p-3">Fuel</th><th className="p-3">Showroom</th></tr>
+                  <tr><th className="p-3">Car</th><th className="p-3">Number</th><th className="p-3">Price</th><th className="p-3">Fuel</th><th className="p-3">Showroom</th></tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
                   {(data?.cars || []).map((c) => (
                     <tr key={c.id}>
                       <td className="p-3 font-medium">{c.title} <span className="text-xs text-slate-400">({c.id})</span></td>
+                      <td className="p-3 font-mono text-xs whitespace-nowrap">{c.reg_no || "—"}</td>
                       <td className="p-3">₹{c.price.toLocaleString()}</td>
                       <td className="p-3">{c.fuel}</td>
                       <td className="p-3">{c.location || "—"}</td>
