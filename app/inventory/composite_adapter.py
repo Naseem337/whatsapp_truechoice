@@ -96,6 +96,10 @@ class CompositeInventoryAdapter(InventoryAdapter):
         fn = getattr(self._base, "listed_plates", None)
         return fn() if fn else set()
 
+    def plates_by_source(self) -> dict[str, str]:
+        fn = getattr(self._base, "plates_by_source", None)
+        return fn() if fn else {}
+
     def refresh(self) -> None:
         self._base.refresh()  # yard cars are read from our own database every time
         # A yard car whose number plate is now in the dealer's app is the same car: delete our temporary entry,
