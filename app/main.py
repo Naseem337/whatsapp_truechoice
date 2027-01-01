@@ -25,6 +25,7 @@ from app.runtime import Runtime
 from app.scheduler import start_background_jobs
 from app.settings import get_settings
 from app.whatsapp import webhook
+from app.whatsapp.accounts import ensure_configured_accounts
 
 
 # For the staff website served at "/" (Next.js inlines small boot scripts, hence 'unsafe-inline').
@@ -42,6 +43,12 @@ def create_app(runtime: Runtime | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
+        if owns_runtime:  # the configured WhatsApp numbers are always dashboard accounts (live 2027-01-01)
+            for client_rt in runtime.clients.values():
+                try:
+                    ensure_configured_accounts(client_rt.repo, client_rt.config)
+                except Exception:
+                    logging.getLogger(__name__).exception("Could not register WhatsApp accounts")
         stop = start_background_jobs(runtime, settings.alerts_every_minutes)  # off unless configured
         try:
             yield

@@ -142,7 +142,8 @@ export default function InboxPage() {
         setIsAdminView(Boolean(d.is_admin));
         setAccounts(d.accounts || []);
         setUnassigned(Boolean(d.account_unassigned));
-        if ((d.accounts || []).length > 0) setSelectedNumberId((cur) => cur || d.accounts[0].number_id);
+        // Admin starts on "All numbers" (a retired number first hid every new chat, 2027-01-01); others on theirs.
+        if (!d.is_admin && (d.accounts || []).length > 0) setSelectedNumberId((cur) => cur || d.accounts[0].number_id);
       })
       .catch((err: unknown) => setError(err instanceof Error ? err.message : "Failed to load WhatsApp accounts"));
   }, []);
@@ -434,10 +435,11 @@ export default function InboxPage() {
                       }}
                       className="px-3 py-1.5 border border-slate-300 rounded-lg text-sm"
                     >
+                      <option value="">All numbers</option>
                       {accounts.map((a) => (
                         <option key={a.number_id} value={a.number_id}>
                           {a.label || a.display_phone || a.number_id}
-                          {a.assigned_name ? ` — ${a.assigned_name}` : " (Unassigned)"}
+                          {a.status === "retired" ? " (old number)" : a.assigned_name ? ` — ${a.assigned_name}` : " (Unassigned)"}
                         </option>
                       ))}
                     </select>

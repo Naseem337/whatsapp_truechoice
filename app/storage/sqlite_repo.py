@@ -666,8 +666,9 @@ class SQLiteRepository(SQLiteV2Mixin):
         with self._lock:
             rows = self._connection.execute(
                 """SELECT * FROM customers WHERE client_id=?
-                ORDER BY MAX(COALESCE(last_inbound_at, created_at),
-                             COALESCE(last_outbound_at, created_at)) DESC LIMIT ?""",
+                ORDER BY CASE WHEN COALESCE(last_inbound_at, created_at) > COALESCE(last_outbound_at, created_at)
+                              THEN COALESCE(last_inbound_at, created_at)
+                              ELSE COALESCE(last_outbound_at, created_at) END DESC LIMIT ?""",
                 (client_id, limit),
             ).fetchall()
         return [self._customer(row) for row in rows]

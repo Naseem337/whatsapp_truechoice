@@ -357,6 +357,37 @@ class SQLiteV2Mixin:
                 ).fetchall()
             return [r["number_id"] for r in rows]
 
+    def upsert_whatsapp_account(
+        self,
+        client_id: str,
+        number_id: str,
+        *,
+        phone_number_id: str = "",
+        display_phone: str = "",
+        label: str = "",
+        branch_id: str = "",
+        status: str = "active",
+    ) -> dict[str, Any]:
+        """Same as PostgresRepository.upsert_whatsapp_account."""
+        self.require_v2_schema()
+        ts = datetime.now(timezone.utc).isoformat()
+        with self._lock:
+            self._connection.execute(
+                """INSERT INTO whatsapp_accounts (
+                    client_id, number_id, phone_number_id, display_phone, label, branch_id, status, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (client_id, number_id) DO UPDATE SET
+                    phone_number_id=excluded.phone_number_id, display_phone=excluded.display_phone,
+                    label=excluded.label, branch_id=excluded.branch_id, status=excluded.status,
+                    updated_at=excluded.updated_at""",
+                (client_id, number_id, phone_number_id or number_id, display_phone, label, branch_id, status, ts, ts),
+            )
+            self._connection.commit()
+            row = self._connection.execute(
+                "SELECT * FROM whatsapp_accounts WHERE client_id=? AND number_id=?", (client_id, number_id),
+            ).fetchone()
+        return dict(row)
+
     def list_whatsapp_accounts(self, client_id: str, ctx: AuthContext | None = None) -> list[dict[str, Any]]:
         if not self.has_v2_schema():
             return []
