@@ -263,7 +263,7 @@ def test_every_listed_lead_opens_including_bot_made_ones(env) -> None:
     from app.storage.models import Message
 
     client, repo, service = env
-    phone, now = "+918136931505", service.clock.now()
+    phone, now = "+919800000505", service.clock.now()
     repo.get_or_create_customer(CID, phone, now)
     repo.add_message(Message(CID, phone, "in", "Ertiga undo", now))
     repo.add_message(Message(CID, phone, "out", "Ithu 2020 Ertiga ZXI AT: 70,261 km, ₹9.15 lakh, Pattambi", now))
