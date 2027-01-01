@@ -46,15 +46,15 @@ def test_manual_new_lead_appears_in_leads_and_not_in_whatsapp_inbox(tmp_path: Pa
             assert login.status_code == 200
             h = {"Authorization": f"Bearer {login.json()['token']}"}
             resp = client.post(f"/api/v1/{CID}/leads", headers=h, json={
-                "phone": "+917593040157", "name": "Adityan", "models": "Nexon", "budget_lakhs": "6",
+                "phone": "+919800000404", "name": "Anil Test", "models": "Nexon", "budget_lakhs": "6",
                 "consent": True, "showroom": "Makkaraparamba",
             })
             assert resp.status_code == 200, resp.text
 
             leads = client.get(f"/api/v1/{CID}/leads?tab=warm", headers=h).json()["cards"]
-            assert any(c["name"] == "Adityan" for c in leads)
+            assert any(c["name"] == "Anil Test" for c in leads)
 
             inbox = client.get(f"/api/v1/{CID}/inbox/conversations", headers=h).json()["conversations"]
-            assert not any(c["name"] == "Adityan" for c in inbox)
+            assert not any(c["name"] == "Anil Test" for c in inbox)
     finally:
         repo.close()
