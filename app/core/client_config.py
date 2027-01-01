@@ -97,6 +97,8 @@ class BusinessRules(BaseModel):
     # Facts about the dealership the bot may state (address, exchange, finance, …), one per
     # line in plain words. Anything not listed here or in the stock data: "team will confirm".
     dealer_facts: list[str] = []
+    # Sent as it is when a chat opens with a hello (user, 2027-01-01); empty = the AI words the welcome.
+    opening_greeting: str = ""
     # canonical model name -> spellings customers use ("xuv 7oo", "crysta", …)
     model_aliases: dict[str, list[str]] = {}
 

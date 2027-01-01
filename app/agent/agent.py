@@ -25,12 +25,12 @@ from app.leads.parse import rule_based
 from app.leads.rating import classify_turn, update_rating
 from app.agent.spoken import invented_words, draft_spoken, to_speech
 from app.agent.tools import (MAX_GALLERY_PHOTOS, MAX_PHOTOS_PER_TURN, SEARCH_LIMIT, TOOL_SPECS, HandoffRequest,
-                             ToolContext, run_tool, search_cars, send_car_photo)
+                             ToolContext, get_car_details, run_tool, search_cars, send_car_photo)
 from app.inventory.aliases import ModelAliases
 from app.inventory.base import plate_in_text
 from app.core.client_config import ClientConfig
 from app.core.clock import Clock, ist_today
-from app.core.language import asks_for_voice, detect_language, is_greeting, is_language_neutral, reply_language_problem
+from app.core.language import starts_with_greeting, asks_for_voice, detect_language, is_greeting, is_language_neutral, reply_language_problem
 from app.core.money import extract_numbers, format_lakh
 from app.inventory import Car, InventoryAdapter, InventoryError
 from app.providers.llm import ChatMessage, LLMError, LLMProvider, LLMResponse
@@ -264,18 +264,52 @@ def without_main_photo_words(text: str) -> str:
     return _MAIN_PHOTO.sub(lambda m: (m.group(1) or "") + m.group(2), text)
 
 
-def number_plate_note(ctx: ToolContext, text: str) -> str | None:
-    """A customer asking by number plate (user, 2026-12-30) gets that very car. The plate is matched in code; only
-    the car's id goes to the model (for the tools), and the customer already knows the plate they typed."""
+_PLATE_WORDS = re.compile(r"\b(reg(istration|istation)?|number|no\.?|plate|vandi|car|vehicle)\b|വണ്ടി|നമ്പർ",
+                          re.IGNORECASE)
+_FOUR_DIGITS = re.compile(r"(?<![\d₹.,])(\d{4})(?![\d,]|\s*(lakh|lac|l\b|k\b|km|rs|/-))", re.IGNORECASE)
+
+
+def _plate_found_note(ctx: ToolContext, car: Car) -> str:
+    details = get_car_details(ctx, {"car_id": car.id}).content  # in code, so a rewrite can't lose the car
+    return ("The customer asked about a car by its vehicle number; it is this car of ours (lookup already done, "
+            f"don't call get_car_details again): {details}. Answer about this car only, as a polite senior sales "
+            "executive, and show it with {{car:" + car.id + "}} on its own line.")
+
+
+def number_plate_note(ctx: ToolContext, text: str, earlier: Iterable[str] = ()) -> str | None:
+    """A customer asking by vehicle number (user, 2026-12-30; 2027-01-01: also by its last 4 digits, and a
+    follow-up like "tell me with the registration number I asked" reuses the plate they just gave). The plate is
+    matched in code; the customer already knows the number they typed, other cars' plates are never shown."""
     plate = plate_in_text(text)
-    if not plate:
-        return None
-    car = ctx.inventory.find_car_by_plate(plate)
-    if car is None:
-        return ("The customer gave a vehicle number that is not in our current stock list: say so in one short "
-                "line and ask for the model or year, or offer the sales team number. Don't search by the number.")
-    return (f"The customer gave the vehicle number of our car {car.id}: call get_car_details with car_id {car.id} "
-            "and answer about that car only.")
+    if not plate and _PLATE_WORDS.search(text):
+        plate = next((p for p in map(plate_in_text, earlier) if p), "")
+    if plate:
+        car = ctx.inventory.find_car_by_plate(plate)
+        if car is not None:
+            return _plate_found_note(ctx, car)
+        return ("The customer gave a vehicle number that isn't one of the cars we have now: say so politely in "
+                "one short line and ask which model or budget they want, or give the sales team number. Never "
+                "mention lists, data, systems or tools.")
+    bare = text.strip()
+    for m in _FOUR_DIGITS.finditer(text):
+        digits = m.group(1)
+        vehicle_words = bool(_PLATE_WORDS.search(text))
+        if 1990 <= int(digits) <= 2035 and not vehicle_words:
+            continue  # "2019" is a model year unless they say it's a number
+        cars = ctx.inventory.find_cars_by_plate_end(digits)
+        if len(cars) == 1:
+            return _plate_found_note(ctx, cars[0])
+        if len(cars) > 1:
+            for car in cars:
+                ctx.shown_cars.setdefault(car.id, car)
+            return (f"The customer means a car whose vehicle number ends in {digits}; we have {len(cars)} such cars: "
+                    + "; ".join(f"{c.title} = {c.id}" for c in cars[:6])
+                    + ". Show each with {{car:ID}} on its own line and ask politely which one they mean.")
+        if vehicle_words or bare == digits:
+            return (f"The customer may mean a car whose vehicle number ends in {digits}: none of our cars now has "
+                    "that number. Say so politely in one short line and ask for the full number, model or budget. "
+                    "Never mention lists, data, systems or tools.")
+    return None
 
 
 def without_repeated_photo_cars(text: str, cars: Iterable[Car]) -> str:
@@ -490,15 +524,31 @@ _MILEAGE_RANK = re.compile(
     re.IGNORECASE)
 
 
+# How the bot works is never the customer's business (live 2027-01-01: "I can't search cars by registration number
+# from here", "Our stock list doesn't have km/l figures").
+_INTERNAL_WORDS = re.compile(
+    r"stock (list|details|data)|\bour (data|system|database|records)\b|\b(km/?l|kmpl) figures|\bfrom here\b"
+    r"|\btools?\b|search(ing)? (cars )?by (registration|number)", re.IGNORECASE)
+
+
+def internal_words_problem(text: str) -> str | None:
+    text = re.sub(r"\[car ids[^\]]*\]", "", text, flags=re.IGNORECASE)  # a copied note of ours is cut later anyway
+    if _INTERNAL_WORDS.search(text):
+        return ("INTERNAL WORDS: the reply talks about how you work (stock list, data, system, tools, 'from here'). "
+                "Say it in plain customer words: what we have, or that our sales team will confirm it, with the "
+                "sales team number.")
+    return None
+
+
 def mileage_problem(text: str, cars: Iterable[Car]) -> str | None:
     """Our stock list has no km/l figures (Carlet gives none), so no km/l number and no 'best mileage in our stock'
     claim. Plain general facts stay (user, 2026-12-24, option b): 'diesel usually gives more mileage than petrol'."""
     known = {c.mileage_kmpl for c in cars if c.mileage_kmpl is not None}
     numbers = [float(m.group(1)) for m in _MILEAGE_FIGURE.finditer(text)]
     if any(n not in known for n in numbers) or (_MILEAGE_RANK.search(text) and not known):
-        return ("MILEAGE: our stock list has no km/l figures, so never give a mileage number or say which car we have "
-                "gives the best mileage. Plain general facts are fine (diesel usually gives more km/l than petrol, "
-                "CNG is cheapest to run); then offer the cars that fit")
+        return ("MILEAGE: never give a km/l number or say which of our cars gives the best mileage. Say simply that "
+                "our sales team will confirm the mileage and give the sales team number; plain general facts are fine "
+                "(diesel usually gives more km/l than petrol)")
     return None
 
 
@@ -563,6 +613,8 @@ class AgentReply:
     photos: list[str] = field(default_factory=list)  # car ids: send their main photo after the reply
     gallery: tuple[str, list[str]] | None = None  # (car id, photo urls): "more photos" of one car, after `photos`
     message_id: str | None = None  # stored Message.id so the router can attach wamid / delivery status
+    intro: str = ""  # the dealer's welcome, sent as its own message before `text` (already stored)
+    intro_id: str | None = None
 
     @property
     def has_car_details(self) -> bool:
@@ -735,9 +787,12 @@ class Agent:
 
         # A bare "Hi" that opens a conversation gets an English hello and a welcome (user, 2026-12-30);
         # the customer's saved language is untouched, so the next replies follow their language again.
-        opening_greeting = source != "voice" and is_greeting(text) and not any(
+        opening_chat = source != "voice" and not any(
             m.direction == "in" and now - m.ts < OPENING_GREETING_GAP for m in history
         )
+        opening_greeting = opening_chat and is_greeting(text)
+        fixed_greeting = self.config.business_rules.opening_greeting.strip()  # the dealer's own welcome text
+        greet_first = bool(fixed_greeting) and opening_chat and not opening_greeting and starts_with_greeting(text)
         if opening_greeting:
             language = "en"
         ctx = ToolContext(self.config, self.repo, self.inventory, phone, now, language, source, number_id=number_id)
@@ -746,9 +801,12 @@ class Agent:
         ctx.enforce_language = not is_language_neutral(text) or any(m.direction == "in" for m in history)
         notes = [n for n in [resolve_pending(ctx, text)] if n]
         notes.append(sales_numbers.prompt_note(self.repo, cid))
-        if opening_greeting:
+        if opening_greeting and not fixed_greeting:
             notes.append(f"The customer just said hello to start a chat. Reply in English: say hi back, welcome them "
                          f"to {self.config.display_name}, and ask what car they are looking for, in one short message.")
+        if greet_first:
+            notes.append("Our welcome message was sent just before your reply: don't greet or welcome them again; "
+                         "answer what they asked.")
         if want_voice and source != "voice" and asks_for_voice(text):
             notes.append("The customer asked for a voice reply: your reply WILL be sent as a voice note. Give "
                          "the answer they were waiting for (e.g. explain or compare the cars just discussed) "
@@ -764,7 +822,7 @@ class Agent:
             notes.append(stock[0])
         elif vague_car_request(text):
             notes.append(VAGUE_CAR_NOTE)
-        plate_note = number_plate_note(ctx, text)
+        plate_note = number_plate_note(ctx, text, [m.text for m in reversed(history) if m.direction == "in"][:3])
         if plate_note:
             notes.append(plate_note)
         quoted = quoted_car_note(self.repo, ctx, str((inbound_meta or {}).get("reply_to") or ""))
@@ -819,7 +877,19 @@ class Agent:
         meter = _Meter(self.llm, on_event=_record_usage)
         # What the customer said (budget, km wanted): a reply may repeat it next to a car's name.
         said = facts_from(texts=[m.text for m in history if m.direction == "in"] + [text])
-        reply = self._run(messages, ctx, facts, language, meter, said)
+        intro_id = None
+        if greet_first:  # stored first, so the dashboard shows the welcome before the answer
+            intro = Message(cid, phone, "out", fixed_greeting, self.clock.now(), source="ai_agent", sender="ai",
+                            meta={"greeting": True, **({"number_id": number_id} if number_id else {})},
+                            number_id=number_id)
+            self.repo.add_message(intro)
+            intro_id = intro.id
+        if opening_greeting and fixed_greeting:  # a plain hello: the dealer's welcome as it is, no AI call
+            reply = AgentReply(fixed_greeting, "en", provider="fixed")
+        else:
+            reply = self._run(messages, ctx, facts, language, meter, said)
+        if intro_id:
+            reply.intro, reply.intro_id = fixed_greeting, intro_id
         filled = self.fill_cars(ctx, reply.text, facts)  # car details are written from the stock list
         if filled != reply.text and not set(reply.tools_used) & DATA_TOOLS:
             reply.tools_used.append("search_cars")  # it shows car details: they go out as text, as usual
@@ -969,7 +1039,7 @@ class Agent:
         problems: list[Any] = [*check_reply(bare, facts),
                                *[p for p in (stock_problem, self._car_problem(ctx, bare, said)) if p]]
         wrong_language = ((reply_language_problem(bare, language) if ctx.enforce_language else None)
-                          or placeholder_problem(bare) or hedge_problem(bare))
+                          or placeholder_problem(bare) or hedge_problem(bare) or internal_words_problem(bare))
         soft = [p for p in (wrong_language, photo_problem) if p]
         if not problems and not soft:
             return AgentReply(text, language, ctx.handoff, tools_used, "ok", provider=response.provider)

@@ -114,13 +114,13 @@ def test_nothing_left_to_send_says_so(clients_dir, repo, monkeypatch) -> None:
         sent(repo, photo_url=url, car_id="TC-C1A218")
     c = ctx(clients_dir, repo, inv)
     result = json.loads(send_car_photo(c, {"car_ids": ["TC-C1A218"], "all_photos": True}).content)
-    assert result["will_send_photos"] == 0 and "already sent" in result["say"] and "sales team" in result["say"]
+    assert result["will_send_photos"] == 0 and "already sent" in result["reply"] and "sales team" in result["reply"]
     assert c.gallery is None
 
     inv, _ = stock(monkeypatch, photos=[MAIN])  # the dealer has only the main photo, and it was sent
     c = ctx(clients_dir, repo, inv)
     result = json.loads(send_car_photo(c, {"car_ids": ["TC-C1A218"], "all_photos": True}).content)
-    assert "only the main photo" in result["say"]
+    assert "the only photo of this car" in result["reply"]
 
 
 def test_gallery_is_capped(clients_dir, repo, monkeypatch) -> None:
@@ -250,7 +250,7 @@ def test_unknown_car_details_get_the_sales_number_at_once(clients_dir, repo) -> 
     from app.core import sales_numbers
     system = prompts.build_system_prompt(load_client_config("truechoice", clients_dir))
     assert "scratches" in system and "don't ask whether they want it" in system
-    assert "A photo of a part (engine" in system
+    assert "A photo of a part → send_car_photo" in system
     assert "asks a car detail we don't have (then give it at once" in sales_numbers.prompt_note(repo, "truechoice")
 
 

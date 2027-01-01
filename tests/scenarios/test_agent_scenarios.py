@@ -76,12 +76,12 @@ def test_car_blocks_are_sent_and_stored_in_one_layout(make_agent, repo) -> None:
 
 
 def test_history_is_sent_on_the_next_turn(make_agent) -> None:
-    agent, llm = make_agent(MockLLM.text("Namaskaram! Ethu car aanu nokkunnath?"), MockLLM.text("Sure."))
-    agent.handle(PHONE, "Hi")
-    agent.handle(PHONE, "SUV venam")
+    agent, llm = make_agent(MockLLM.text("Hello! Which car are you looking for?"), MockLLM.text("Sure."))
+    agent.handle(PHONE, "What cars do you have?")  # (a bare "Hi" gets the dealer's fixed welcome, no AI call)
+    agent.handle(PHONE, "SUV please")
     second = llm.calls[1].messages
     assert [m.role for m in second] == ["user", "assistant", "user"]
-    assert second[0].content == "Hi" and second[1].content.startswith("Namaskaram")
+    assert second[0].content == "What cars do you have?" and second[1].content.startswith("Hello!")
 
 
 def test_invented_price_is_rewritten(make_agent) -> None:
@@ -285,25 +285,29 @@ def test_no_stock_search_for_a_greeting_or_a_follow_up(make_agent) -> None:
     assert all("Stock search ALREADY DONE" not in call.messages[-1].content for call in llm.calls)
 
 
-def test_a_hello_that_opens_a_chat_gets_an_english_welcome(make_agent, repo, clock) -> None:
-    # User, 2026-12-30: a "Hi" starting a chat is answered in English with a welcome, even for a
-    # Malayalam customer; their saved language stays, so later replies follow it again.
-    agent, llm = make_agent(
-        MockLLM.text("സ്വിഫ്റ്റ് ഉണ്ട്."),
-        MockLLM.text("Hi! Welcome to True Choice. What kind of car are you looking for?"),
-        MockLLM.text("ഹലോ!"),
-    )
+def test_a_hello_that_opens_a_chat_gets_the_dealers_welcome(make_agent, repo, clock) -> None:
+    # User, 2027-01-01: a "Hi" starting a chat gets the dealer's own welcome text (app links included), as it
+    # is and with no AI call; their saved language stays, so later replies follow it again.
+    agent, llm = make_agent(MockLLM.text("സ്വിഫ്റ്റ് ഉണ്ട്."), MockLLM.text("ഹലോ!"))
     agent.handle(PHONE, "സ്വിഫ്റ്റ് ഉണ്ടോ? ബജറ്റ് ഏഴ് ലക്ഷം")
     clock.advance(hours=13)
     reply = agent.handle(PHONE, "Hi")
-    opening = llm.calls[1].messages[-1].content
-    assert reply.language == "en"
-    assert "Reply language: simple English ONLY" in opening and "welcome them to True Choice" in opening
-    assert repo.get_customer("truechoice", PHONE).language == "ml"
+    assert reply.text.startswith("Hi! Welcome to True Choice. What kind of car are you looking for?")
+    assert "play.google.com/store/apps/details?id=com.softdeck.carlet" in reply.text
+    assert len(llm.calls) == 1 and repo.get_customer("truechoice", PHONE).language == "ml"
 
     agent.handle(PHONE, "Hello")  # mid-conversation: no second welcome, their language again
-    again = llm.calls[2].messages[-1].content
-    assert "welcome them" not in again and "Reply language: Malayalam" in again
+    again = llm.calls[1].messages[-1].content
+    assert "welcome" not in again.lower() and "Reply language: Malayalam" in again
+
+
+def test_a_hello_with_a_question_gets_the_welcome_then_the_answer(make_agent, repo) -> None:
+    agent, llm = make_agent(MockLLM.text("Yes, we have Swift cars. What's your budget?"))
+    reply = agent.handle(PHONE, "Hi, do you have a Swift?")
+    assert reply.intro.startswith("Hi! Welcome to True Choice.") and reply.text.startswith("Yes, we have Swift")
+    assert "Our welcome message was sent just before your reply" in llm.calls[0].messages[-1].content
+    outs = [m.text for m in repo.list_messages("truechoice", PHONE) if m.direction == "out"]
+    assert outs[0].startswith("Hi! Welcome") and outs[1].startswith("Yes, we have Swift")  # in order
 
 
 def test_a_profile_name_without_letters_still_gets_sir(make_agent) -> None:

@@ -263,3 +263,13 @@ resort. The weak Groq 20b backup is not in the chain. Test any change with real 
 - Never say "main photo" to a customer: just "photo".
 - A reply that quotes one of our car photos (or a car message) is about that car.
 - "Yes" to "more photos?" with two cars in question → ask which one; "both" → both photos.
+
+## 29. Senior sales executive, plain words; plates, photos by part, video, app, welcome (user, 2027-01-01)
+
+- The bot is a polite, accurate senior sales executive. It never talks about how it works: no "tool says", "stock list", "our data/system", "from here". A reply that does gets one rewrite (`internal_words_problem`).
+- Mileage (km/l) asked → "our sales team will confirm the mileage" with the sales team number; never a number.
+- A vehicle number is looked up in code and the car's details go to the AI (a rewrite can't lose it). A follow-up ("the registration number I asked") reuses the plate just given. The last 4 digits ("0041 vandi") find the car; several → the bot lists them and asks which.
+- "Engine photo" → that car's engine room photos from the dealer's app (also interior / exterior / tyres).
+- A video → "our sales team will send you the video and details" with the number; a video call only if they asked for one.
+- App link asked → the Play Store and App Store links (business_rules.yaml dealer_facts).
+- A "Hi" that opens a chat gets the dealer's own welcome text (business_rules.yaml `opening_greeting`), with no AI call; a hello with a question gets the welcome, then the answer.

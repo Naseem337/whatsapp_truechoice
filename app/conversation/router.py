@@ -324,6 +324,8 @@ class MessageRouter:
                 log.warning("Handoff requested for %s but no handoff service: %s", mask_phone(phone),
                             reply.handoff.reason)
         nid = msg.number_id or ""  # every message we store is tagged with the number the customer wrote to
+        if reply.intro:  # the dealer's welcome before the answer (the agent already stored it)
+            self._send(phone, reply.intro, store=False, number_id=nid)
         outcome, question = self._send_reply(phone, reply, voice_out, number_id=nid)
         failed: list[str] = []
         if outcome == "replied" and reply.photos:

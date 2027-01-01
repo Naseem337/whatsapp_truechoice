@@ -42,12 +42,31 @@ opt_out_extra_phrases: []
 # (placeholder) items need checking by True Choice before go-live.
 dealer_facts:
   - "Showroom: True Choice, Makkaraparamba, Malappuram, Kerala (exact address / Google Maps link: the team shares it)."
-  - "True Choice has four showrooms: Makkaraparamba (main), Panangangara, Pattambi and Cochin. Each car's location says which showroom it's at; the customer visits that one."
+  - "True Choice has five showrooms: Makkaraparamba (main), Panangangara, Pattambi, Cochin and Calicut. Each car's location says which showroom it's at; the customer visits that one."
   - "Open Monday to Saturday, 9:30 AM to 7:00 PM. Closed on Sunday."
   - "Test drives are only for customers who visit the yard/showroom; no home test drives or bringing cars to the customer."
   - "We accept the customer's old car in exchange; its value is decided only after the team inspects it."
   - "We also buy cars from customers (outright purchase, no need to buy one from us); price only after inspection."
+  - "Our own app (Carlet): when asked for the app or its link, share exactly these two lines: Play Store (Android): https://play.google.com/store/apps/details?id=com.softdeck.carlet and App Store (iPhone): https://carlet.onelink.me/e2l2?af_xp=custom&pid=details&af_dp=carlet%3A%2F%2F&deep_link_value=6a75bedf76428ed24adfbabf"
   - "(placeholder) Loans can be arranged through partner banks/NBFCs; approval and rate depend on the bank."
+
+# Sent as it is when a customer opens a chat with a hello (user, 2027-01-01).
+opening_greeting: |-
+  Hi! Welcome to True Choice. What kind of car are you looking for?
+
+  Hi it's from Carlet
+
+  Please tell me how I can help you today 👋
+
+  Now we have introduced our own app,please check out 👏
+
+  ->Playstore(android users)
+
+  https://play.google.com/store/apps/details?id=com.softdeck.carlet
+
+  -> Appstore(ios users)
+
+  https://carlet.onelink.me/e2l2?af_xp=custom&pid=details&af_dp=carlet%3A%2F%2F&deep_link_value=6a75bedf76428ed24adfbabf
 
 # How the bot talks: dialect, slang and politeness, written in plain words. It shapes both
 # the text replies and the voice notes. Edit freely, then restart the bot.
