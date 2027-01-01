@@ -129,6 +129,8 @@ TOOL_SPECS: list[ToolSpec] = [
             "car_ids": {"type": "array", "items": _STR},
             "all_photos": {"type": "boolean",
                            "description": "true when the customer asks for more/all photos of ONE car"},
+            "part": {"type": "string", "enum": ["engine", "interior", "exterior", "tyres"],
+                     "description": "photos of one part of ONE car (e.g. 'engine photo')"},
         }, "required": ["car_ids"]},
     ),
     ToolSpec(
@@ -256,8 +258,8 @@ def get_car_details(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     return ToolResult(_dump(details))
 
 
-_PLATE_NOT_FOUND = ("that number plate is not in our current stock list: say so in one short line and ask for the "
-                    "model or year, or offer the sales team number")
+_PLATE_NOT_FOUND = ("that vehicle number isn't one of the cars we have now: say so politely in one short line and "
+                    "ask for the model or budget, or give the sales team number (never mention lists or tools)")
 
 
 def _queue_main_photo(ctx: ToolContext, car: Car) -> bool:
@@ -376,7 +378,9 @@ def save_requirement(ctx: ToolContext, args: dict[str, Any], *, confirmed: bool 
 
 MAX_PHOTOS_PER_TURN = 3  # cost control: one main photo per car, at most 3 cars per message
 MAX_GALLERY_PHOTOS = 30  # safety cap for "send all photos" of one car (user, 2026-12-30)
-_VIDEO_NOTE = "For a video or video call, offer to share the sales team number (handoff_to_human if they say yes)."
+_VIDEO_NOTE = ("A video → our sales team will send the video and details: give the sales team number. Mention a video "
+               "call only if they asked for one.")
+_PART_WORDS = {"engine": "engine", "interior": "interior", "exterior": "outside", "tyres": "tyre"}
 
 
 def _sent_photos(ctx: ToolContext) -> tuple[set[str], set[str]]:
@@ -391,6 +395,32 @@ def _sent_photos(ctx: ToolContext) -> tuple[set[str], set[str]]:
         if msg.meta.get("photo_url"):
             urls.add(str(msg.meta["photo_url"]))
     return cars, urls
+
+
+def _send_part_photos(ctx: ToolContext, ids: list[Any], part: str) -> ToolResult:
+    """'Need engine photo' (user, 2027-01-01): the engine room photos of that car from the dealer's app, after the
+    reply; none of that part → say so plainly, the sales team can send them."""
+    if part not in _PART_WORDS:
+        raise ToolArgError("part must be one of engine, interior, exterior, tyres")
+    if len(ids) != 1:
+        raise ToolArgError("part photos take exactly one car id; ask which car they mean")
+    car = ctx.inventory.get_car(str(ids[0]).strip().upper())
+    if car is None:
+        raise ToolArgError(f"no car with id {ids[0]}")
+    if not car.is_available:
+        return ToolResult(_dump({"not_available_now": [car.id], "reply": "that car is no longer available"}))
+    ctx.shown_cars.setdefault(car.id, car)
+    _, sent_urls = _sent_photos(ctx)
+    urls = [u for u in ctx.inventory.get_car_photos(car.id, part=part) if u not in sent_urls][:MAX_GALLERY_PHOTOS]
+    word = _PART_WORDS[part]
+    if not urls:
+        return ToolResult(_dump({"will_send_photos": 0,
+                                 "reply": f"there are no separate {word} photos of this car right now; our sales team "
+                                          "can send them: give the sales team number (never mention tools or data)"}))
+    ctx.gallery = (car.id, urls)
+    return ToolResult(_dump({"will_send_photos": len(urls),
+                             "note": f"{len(urls)} {word} photo(s) go after your reply: say they're coming in a few "
+                                     "words, don't describe them."}))
 
 
 def _send_all_photos(ctx: ToolContext, ids: list[Any]) -> ToolResult:
@@ -413,10 +443,12 @@ def _send_all_photos(ctx: ToolContext, ids: list[Any]) -> ToolResult:
         all_urls = list(dict.fromkeys(ctx.inventory.get_car_photos(car.id) or ([car.image_url] if car.image_url else [])))
         urls = [u for u in all_urls if u not in sent_urls][:MAX_GALLERY_PHOTOS]
         if not urls:
-            say = ("say all photos of this car were already sent above" if len(all_urls) > 1
-                   else "say only the main photo of this car is available" if all_urls
-                   else "say we have no photos of this car here")
-            return ToolResult(_dump({"will_send_photos": 0, "say": f"{say}; {_VIDEO_NOTE}"}))
+            say = ("all photos of this car were already sent above" if len(all_urls) > 1
+                   else "this is the only photo of this car we have right now; our sales team can send more"
+                   if all_urls else "we don't have photos of this car right now; our sales team can send them")
+            return ToolResult(_dump({"will_send_photos": 0,
+                                     "reply": f"{say} (say it in your own polite words, never mention tools or "
+                                              f"data); {_VIDEO_NOTE}"}))
         ctx.gallery = (car.id, urls)
         if car.id in ctx.photos:  # the gallery already has its main photo
             ctx.photos.remove(car.id)
@@ -432,6 +464,9 @@ def send_car_photo(ctx: ToolContext, args: dict[str, Any]) -> ToolResult:
     ids = [ids] if isinstance(ids, str) else ids
     if not isinstance(ids, list) or not ids:
         raise ToolArgError("give car_ids, e.g. ['TC-A72F0B']")
+    part = str(args.get("part") or "").strip().lower()
+    if part:
+        return _send_part_photos(ctx, ids, part)
     if args.get("all_photos") is True or str(args.get("all_photos")).lower() == "true":
         return _send_all_photos(ctx, ids)
     queued, missing, already, unavailable = [], [], [], []

@@ -261,6 +261,14 @@ def is_greeting(text: str) -> bool:
     return bool(words) and all(w in GREETING_WORDS for w in words) and any(w in _GREETING_CORE for w in words)
 
 
+def starts_with_greeting(text: str) -> bool:
+    """'Hi, do you have a Swift?': a hello first, then more (the welcome goes first, then the answer)."""
+    if detect_script(text) != "latin":
+        return False
+    words = re.findall(r"[a-z]+", text.lower())
+    return bool(words) and words[0] in _GREETING_CORE
+
+
 def is_language_neutral(text: str) -> bool:
     """True if the message says nothing about the language ("Hi", "ok", "crysta", emoji)."""
     script = detect_script(text)

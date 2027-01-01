@@ -129,14 +129,14 @@ def test_verification_handshake(env) -> None:
 
 def test_text_message_gets_agent_reply(env) -> None:
     client, llm, repo, sent = env
-    llm.script.append(MockLLM.text("Namaskaram! Ethu car aanu nokkunnath?"))
-    response = post(client, payload(text_msg("Hi")))
+    llm.script.append(MockLLM.text("Hello! Which car are you looking for?"))
+    response = post(client, payload(text_msg("Which cars do you have?")))
     assert response.status_code == 200 and response.json() == {"received": 1}
 
     read_receipt, reply = sent_bodies(sent)
     assert read_receipt == {"messaging_product": "whatsapp", "status": "read", "message_id": "wamid.1",
                             "typing_indicator": {"type": "text"}}
-    assert reply["to"] == "919847012345" and reply["text"]["body"] == "Namaskaram! Ethu car aanu nokkunnath?"
+    assert reply["to"] == "919847012345" and reply["text"]["body"] == "Hello! Which car are you looking for?"
     assert sent.calls[1].request.headers["Authorization"] == "Bearer wa-token"
     stored = repo.list_messages("truechoice", CUSTOMER)
     assert [(m.direction, m.id if m.direction == "in" else None) for m in stored] == [("in", "wamid.1"), ("out", None)]
@@ -154,8 +154,8 @@ def test_bad_signature_is_rejected(env) -> None:
 def test_duplicate_delivery_is_answered_once(env) -> None:
     client, llm, _, sent = env
     llm.script.append(MockLLM.text("Hello!"))
-    post(client, payload(text_msg("Hi")))
-    post(client, payload(text_msg("Hi")))
+    post(client, payload(text_msg("Which cars do you have?")))
+    post(client, payload(text_msg("Which cars do you have?")))
     assert len(llm.calls) == 1 and sent.calls.call_count == 2  # one read receipt + one reply
 
 
@@ -308,11 +308,11 @@ def test_failed_voice_note_falls_back_to_text(env_with_voice, stt) -> None:
 
 def test_profile_name_is_a_hint_for_sir_or_madam_but_never_written(env, stt) -> None:
     client, llm, _, sent = env
-    llm.script.append(MockLLM.text("Hello Arun sir! Ethu car aanu nokkunnath?"))
-    post(client, payload(text_msg("Hi")))
+    llm.script.append(MockLLM.text("Hello Arun sir! Which car are you looking for?"))
+    post(client, payload(text_msg("Which cars do you have?")))
     context = llm.calls[0].messages[-1].content
     assert "WhatsApp profile name Arun (NEVER write their name" in context
-    assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Ethu car aanu nokkunnath?"  # the name is cut, sir stays
+    assert sent_bodies(sent)[-1]["text"]["body"] == "Hello sir! Which car are you looking for?"  # the name is cut, sir stays
 
 
 def test_voice_replies_are_off_by_default(monkeypatch, clients_dir, tmp_path, clock, stt) -> None:
@@ -426,7 +426,7 @@ def test_several_numbers_one_bot_each_reply_from_its_own_number(monkeypatch, cli
 
 def test_restart_makes_the_bot_forget_but_keeps_the_chat(env) -> None:
     client, llm, repo, sent = env
-    llm.script.extend([MockLLM.text("Swift undo, 2019 model."), MockLLM.text("Namaskaram! Ethu car?")])
+    llm.script.extend([MockLLM.text("Swift undo, 2019 model."), MockLLM.text("Which SUV would you like?")])
     post(client, payload(text_msg("Swift undo?", "wamid.r1")))
     restart = post(client, payload(text_msg("RESTART", "wamid.r2")))
     assert restart.status_code == 200
@@ -434,6 +434,16 @@ def test_restart_makes_the_bot_forget_but_keeps_the_chat(env) -> None:
                for b in sent_bodies(sent))
     stored = [m.text for m in repo.list_messages("truechoice", CUSTOMER, limit=50)]
     assert "Swift undo?" in stored and "— conversation restarted —" in stored  # nothing deleted
-    post(client, payload(text_msg("Hi", "wamid.r3")))
+    post(client, payload(text_msg("Any SUV options?", "wamid.r3")))
     seen = " ".join(m.content for m in llm.calls[-1].messages if isinstance(m.content, str))
     assert "Swift undo" not in seen  # the earlier chat is forgotten
+
+
+def test_a_hello_with_a_question_sends_the_welcome_then_the_answer(env) -> None:
+    # User, 2027-01-01: the dealer's welcome (with the app links) first, then the answer to their question.
+    client, llm, _, sent = env
+    llm.script.append(MockLLM.text("Yes, we have Swift cars. What's your budget?"))
+    post(client, payload(text_msg("Hi, do you have a Swift?")))
+    texts = [b["text"]["body"] for b in sent_bodies(sent) if "text" in b]
+    assert texts[0].startswith("Hi! Welcome to True Choice.") and "play.google.com" in texts[0]
+    assert texts[1] == "Yes, we have Swift cars. What's your budget?"

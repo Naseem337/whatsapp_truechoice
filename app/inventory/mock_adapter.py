@@ -33,10 +33,11 @@ class MockInventoryAdapter(InventoryAdapter):
         """Returns booked/sold cars too (with their status), so callers can say why."""
         return self._cars.get(car_id)
 
-    def get_car_photos(self, car_id: str) -> list[str]:
-        """The car's image_url first, then its extra `photos` (no duplicates); [] if unknown or not available."""
+    def get_car_photos(self, car_id: str, part: str | None = None) -> list[str]:
+        """The car's image_url first, then its extra `photos` (no duplicates); [] if unknown or not available.
+        Mock stock has no photos by part, so a part gives []."""
         car = self._cars.get(car_id)
-        if car is None or not car.is_available:
+        if car is None or not car.is_available or part:
             return []
         urls = ([car.image_url] if car.image_url else []) + self._photos.get(car_id, [])
         return list(dict.fromkeys(urls))

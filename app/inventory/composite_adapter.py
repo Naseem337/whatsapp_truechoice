@@ -174,14 +174,26 @@ class CompositeInventoryAdapter(InventoryAdapter):
                 return self.get_car(yard_car_to_car(yc).id)
         return None
 
-    def get_car_photos(self, car_id: str) -> list[str]:
+    def find_cars_by_plate_end(self, digits: str) -> list[Car]:
+        """App cars and yard cars whose plate ends with these digits, still offered here."""
+        digits = "".join(ch for ch in str(digits) if ch.isdigit()).zfill(4)
+        found = [c for c in (self.get_car(c.id) for c in self._base.find_cars_by_plate_end(digits)) if c]
+        list_yard = getattr(self._repo, "list_yard_cars", None)
+        for yc in list_yard(self._client_id) if list_yard else []:
+            if yc.reg_no and clean_plate(yc.reg_no).endswith(digits):
+                car = self.get_car(yard_car_to_car(yc).id)
+                if car is not None and car.is_available:
+                    found.append(car)
+        return list({c.id: c for c in found}.values())
+
+    def get_car_photos(self, car_id: str, part: str | None = None) -> list[str]:
         """Yard cars have no gallery; app cars ask the base adapter (only if the car is still offered here)."""
         if car_id.startswith("yard:"):
             return []
         car = self.get_car(car_id)
         if car is None or not car.is_available:
             return []
-        return self._base.get_car_photos(car_id)
+        return self._base.get_car_photos(car_id, part=part) if part else self._base.get_car_photos(car_id)
 
     def get_car(self, car_id: str) -> Car | None:
         claim_fn = getattr(self._repo, "list_claimed_sold_vehicle_ids", None)

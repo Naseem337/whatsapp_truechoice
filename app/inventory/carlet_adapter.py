@@ -144,6 +144,18 @@ def parse_cars(rows: list[dict[str, Any]], *, id_prefix: str = "TC-",
     return cars, warnings
 
 
+PHOTO_PARTS = {"exterior": "exteriorImages", "interior": "interiorImages", "engine": "engineImages",
+               "tyres": "tyreImages"}  # what a customer may ask for ("engine photo"); damage photos go with "all"
+
+
+def part_urls(row: dict[str, Any], part: str) -> list[str]:
+    """Only the photos of one part of the car (engine room, interior, …), as the dealer's app groups them."""
+    value = row.get(PHOTO_PARTS.get(part, ""))
+    urls = [img.get("original") for img in value if isinstance(img, dict)] if isinstance(value, list) else []
+    return list(dict.fromkeys(u.strip() for u in urls
+                              if isinstance(u, str) and u.strip().lower().startswith(("http://", "https://"))))
+
+
 def gallery_urls(row: dict[str, Any]) -> list[str]:
     """A Carlet gallery row → photo URLs: main image, then exterior, interior, engine, tyre and damage photos.
     Only each image's "original" http(s) URL; videos and every other field (the plate too) are never read."""
@@ -180,7 +192,7 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         # Carlet id → the app's own model string (stripped), the search word for that car's photo gallery.
         self._raw_models: dict[str, str] = {}
         # Carlet id → (time fetched, photo URLs). Filled only when a customer asks for more photos of a car.
-        self._photos: dict[str, tuple[float, list[str]]] = {}
+        self._photos: dict[str, tuple[float, list[str], dict[str, list[str]]]] = {}  # sid → (at, all, by part)
         self._sleep = sleep
         self._aliases = aliases or ModelAliases()
         self._id_prefix = id_prefix
@@ -212,9 +224,11 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
                             for r in rows if isinstance(r, dict)}
         return cars
 
-    def get_car_photos(self, car_id: str) -> list[str]:
-        """Every photo of one available car, main photo first. Only called when a customer asks for more photos:
-        one small request (cached 6 h per car). On any failure: just the main photo, not cached."""
+    def get_car_photos(self, car_id: str, part: str | None = None) -> list[str]:
+        """Every photo of one available car, main photo first; with `part` ("engine", "interior", "exterior",
+        "tyres") only that part's photos (user, 2027-01-01: "engine photo" → the engine room photos). Only called when
+        a customer asks for more photos: one small request (cached 6 h per car). On any failure: just the main photo
+        (none for a part), not cached."""
         car = self.get_car(car_id)
         if car is None or not car.is_available or not car.source_id:
             return []
@@ -222,8 +236,8 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         now = self._monotonic()
         hit = self._photos.get(sid)
         if hit is not None and now - hit[0] < GALLERY_CACHE_S:
-            return list(hit[1])
-        fallback = [car.image_url] if car.image_url else []
+            return list(hit[2].get(part, [])) if part else list(hit[1])
+        fallback = [] if part else ([car.image_url] if car.image_url else [])
         search = self._raw_models.get(sid) or car.model.strip()
         try:
             resp = self._http.get(self._base_url + GALLERY_PATH, params={"limit": 50, "search": search})
@@ -247,8 +261,10 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         urls = gallery_urls(row)
         if not urls:
             return fallback  # nothing usable: don't keep an empty list for 6 h
-        self._photos = {**{k: v for k, v in self._photos.items() if now - v[0] < GALLERY_CACHE_S}, sid: (now, urls)}
-        return list(urls)
+        parts = {name: part_urls(row, name) for name in PHOTO_PARTS}
+        self._photos = {**{k: v for k, v in self._photos.items() if now - v[0] < GALLERY_CACHE_S},
+                        sid: (now, urls, parts)}
+        return list(parts.get(part, [])) if part else list(urls)
 
     def refresh(self) -> None:
         """Background job only (never inside a customer's reply): new list, then the plates of new cars."""
@@ -304,6 +320,14 @@ class CarletInventoryAdapter(CachedDownload, InventoryAdapter):
         if not sid:
             return None
         return next((c for c in self._load().values() if c.source_id == sid), None)
+
+    def find_cars_by_plate_end(self, digits: str) -> list[Car]:
+        """'0041 vandi' (user, 2027-01-01): every available car whose plate ends with these digits."""
+        digits = "".join(ch for ch in str(digits) if ch.isdigit())
+        if not 3 <= len(digits) <= 4:
+            return []
+        sids = {sid for sid, p in self._plates.items() if p and p.endswith(digits.zfill(4))}
+        return [c for c in self._load().values() if c.source_id in sids and c.is_available]
 
     def search_cars(self, query: CarQuery) -> list[Car]:
         return apply_query(self._load().values(), query, self._aliases)

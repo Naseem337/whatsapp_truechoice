@@ -298,8 +298,12 @@ class InventoryAdapter(ABC):
         None when the plate is unknown or the source has no plates. The plate itself never goes on the Car."""
         return None
 
-    def get_car_photos(self, car_id: str) -> list[str]:
-        """Every photo URL of the car (main photo first when known), fetched only when a customer asks for more
+    def find_cars_by_plate_end(self, digits: str) -> list[Car]:
+        """Available cars whose number plate ends with these digits ("0041" → KL 10 AB 0041), from what is known."""
+        return []
+
+    def get_car_photos(self, car_id: str, part: str | None = None) -> list[str]:
+        """Every photo URL of the car (main photo first when known), or only one part's (engine, interior, …), fetched only when a customer asks for more
         photos. Nothing beyond that is guaranteed; empty when the car is unknown or the source has no gallery."""
         return []
 
