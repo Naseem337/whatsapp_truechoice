@@ -362,6 +362,21 @@ class InboxService:
                 return enq.name
         return None
 
+    def display_name(self, phone: str, cust: Customer | None) -> str:
+        """One name rule for the list and the open chat (audit 2027-01-01: they disagreed): the name the customer
+        gave us, else the name staff saved on a lead/enquiry, else their latest WhatsApp profile name, else the
+        number. ("~" and other names without a letter are not names.)"""
+        if cust and cust.name:
+            return cust.name
+        saved = self._fallback_name_for_phone(phone)
+        if saved:
+            return saved
+        for m in reversed(self.repo.list_messages(self.cid, phone, limit=60)):
+            hint = str((m.meta or {}).get("profile_name") or "").strip()
+            if m.direction == "in" and any(ch.isalpha() for ch in hint):
+                return hint
+        return format_phone_display(phone)
+
     def list_conversations(
         self,
         user: StaffUser,
@@ -423,12 +438,7 @@ class InboxService:
                 unread = r["unread_count"]
                 total_unread_v2 += unread
                 last_msg: Message | None = r["last_message"]
-                profile_hint = (last_msg.meta or {}).get("profile_name") if last_msg else None
-                display_name = (
-                    (cust.name if cust and cust.name else None)
-                    or profile_hint
-                    or format_phone_display(phone)
-                )
+                display_name = self.display_name(phone, cust)
                 last_at = (
                     (last_msg.ts if last_msg else None)
                     or (cust.last_inbound_at if cust else None)
@@ -480,6 +490,19 @@ class InboxService:
                     "temperature": qual["temperature"] if qual else None,
                     "qualification_reason": qual["reason"] if qual else None,
                 })
+            if not number_id:  # all numbers: one row per customer (the chat shows every message anyway)
+                merged: dict[str, dict[str, Any]] = {}
+                for it in v2_items:
+                    first = merged.get(it["phone"])
+                    if first is None:
+                        merged[it["phone"]] = it
+                    else:
+                        first["unread_count"] += it["unread_count"]
+                removed = len(v2_items) - len(merged)
+                v2_items = list(merged.values())
+                total_filtered -= removed
+                if removed and "all" in counts:
+                    counts = {**counts, "all": max(0, counts["all"] - removed)}
             return {
                 "conversations": v2_items,
                 "total": total_filtered,
@@ -538,13 +561,8 @@ class InboxService:
             ai_state, paused, paused_reason, _ = self._ai_state(cust, now)
 
             last_msg: Message | None = r["last_message"]
-            profile_hint = (last_msg.meta or {}).get("profile_name") if last_msg else None
-            display_name = (
-                (cust.name if cust and cust.name else None)
-                or r.get("fallback_name")
-                or (profile_hint if profile_hint else None)
-                or format_phone_display(phone)
-            )
+            display_name = (cust.name if cust and cust.name else None) or r.get("fallback_name") \
+                or self.display_name(phone, cust)
             last_at = (
                 (last_msg.ts if last_msg else None)
                 or (cust.last_inbound_at if cust else None)
@@ -737,12 +755,7 @@ class InboxService:
         if not _prefetched:
             cust = self.repo.get_customer(self.cid, phone)
             rating = self.repo.get_rating(self.cid, phone)
-        display_name = (cust.name if cust and cust.name else None) or self._fallback_name_for_phone(phone)
-        if not display_name:
-            recent = self.repo.list_messages(self.cid, phone, limit=5)
-            profile_hint = next(((m.meta or {}).get("profile_name") for m in reversed(recent)
-                                 if (m.meta or {}).get("profile_name")), None)
-            display_name = profile_hint or format_phone_display(phone)
+        display_name = self.display_name(phone, cust)
         words = [w for w in (display_name if not display_name.startswith("+") else "WA").replace(".", " ").split()
                  if w[:1].isalpha()]
         initials = ("".join(w[0] for w in words[:2]) or "WA").upper()
